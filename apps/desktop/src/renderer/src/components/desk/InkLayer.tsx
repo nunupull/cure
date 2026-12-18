@@ -31,7 +31,7 @@ export function getSvgPathFromStroke(stroke: number[][]): string {
 
 export function renderInkPath(points: readonly InkPoint[], size: number): string {
   if (points.length === 0) return '';
-  const outline = getStroke(points as number[][], {
+  const outline = getStroke(points as unknown as number[][], {
     size,
     thinning: 0.55,
     smoothing: 0.55,

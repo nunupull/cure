@@ -37,7 +37,17 @@ export function SyncSettingsModal() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [migrateLocalData, setMigrateLocalData] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  const syncStatusLabel: Record<typeof syncState.status, string> = {
+    idle: '就绪',
+    syncing: '同步中…',
+    synced: '已同步',
+    warning: '附件待同步 / 校验告警',
+    offline: '离线',
+    error: '错误'
+  };
 
   if (!open) return null;
 
@@ -198,7 +208,7 @@ export function SyncSettingsModal() {
                         已连接：{session.username}
                       </div>
                       <div className="truncate font-mono text-[11px] text-ink-muted">
-                        {session.serverUrl} · 状态：{syncState.status}
+                        {session.serverUrl} · 状态：{syncStatusLabel[syncState.status] ?? syncState.status}
                         {syncState.lastSyncedAt
                           ? ` · ${new Date(syncState.lastSyncedAt).toLocaleTimeString()}`
                           : ''}
@@ -227,6 +237,35 @@ export function SyncSettingsModal() {
                       </button>
                     </div>
                   </div>
+                  {(syncState.attachments.total > 0 ||
+                    syncState.attachments.pendingUploads > 0 ||
+                    syncState.attachments.pendingDownloads > 0 ||
+                    syncState.attachments.failed > 0) && (
+                    <div className="flex items-center justify-between rounded-[var(--radius-xs)] bg-paper/80 px-2.5 py-1.5 text-[11.5px] text-ink-secondary">
+                      <span className="cure-tabular">
+                        附件进度：已完成 {syncState.attachments.completed} / {syncState.attachments.total}
+                        {syncState.attachments.pendingUploads > 0
+                          ? ` · 待上传 ${syncState.attachments.pendingUploads}`
+                          : ''}
+                        {syncState.attachments.pendingDownloads > 0
+                          ? ` · 待下载 ${syncState.attachments.pendingDownloads}`
+                          : ''}
+                        {syncState.attachments.failed > 0
+                          ? ` · 失败 ${syncState.attachments.failed}`
+                          : ''}
+                      </span>
+                      {(syncState.status === 'warning' || syncState.attachments.failed > 0) && (
+                        <button
+                          type="button"
+                          disabled={syncState.status === 'syncing'}
+                          onClick={() => void syncController.syncNow()}
+                          className="font-medium text-[var(--accent-seal)] hover:underline disabled:opacity-50"
+                        >
+                          重试附件同步
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {syncState.lastError && (
                     <div className="rounded-[var(--radius-xs)] bg-[var(--sem-danger-soft)] px-2.5 py-1.5 text-[11.5px] text-[var(--sem-danger)]">
                       {syncState.lastError}
@@ -244,9 +283,11 @@ export function SyncSettingsModal() {
                         mode: authMode,
                         serverUrl,
                         username,
-                        password
+                        password,
+                        migrateLocalData
                       });
                       setPassword('');
+                      setMigrateLocalData(false);
                       toast.success(authMode === 'register' ? '注册并连接成功' : '登录并连接成功');
                     } catch (err) {
                       toast.error(`连接失败：${err instanceof Error ? err.message : String(err)}`);
@@ -280,6 +321,15 @@ export function SyncSettingsModal() {
                       className="rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper px-2.5 py-1.5 text-[12.5px] text-ink"
                     />
                   </div>
+                  <label className="flex cursor-pointer items-center gap-1.5 pt-0.5 text-[11.5px] text-ink-secondary">
+                    <input
+                      type="checkbox"
+                      checked={migrateLocalData}
+                      onChange={(e) => setMigrateLocalData(e.target.checked)}
+                      className="accent-[var(--accent-seal)]"
+                    />
+                    将当前本地数据迁移至该账号（默认关闭，切换账号自动打开独立本地库）
+                  </label>
                   <div className="flex items-center justify-between pt-0.5">
                     <button
                       type="button"

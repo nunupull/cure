@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { Toaster } from 'sonner';
 import {
   BookMarked,
@@ -49,6 +49,7 @@ export function App() {
   const bootstrap = useVaultStore((s) => s.bootstrap);
   const desks = useVaultStore((s) => s.desks);
   const outboxCount = useVaultStore((s) => s.outboxCount);
+  const syncState = useSyncExternalStore(syncController.subscribe, syncController.getState);
   const createDesk = useVaultStore((s) => s.createDesk);
   const removePlacements = useVaultStore((s) => s.removePlacements);
   const removeFolios = useVaultStore((s) => s.removeFolios);
@@ -82,11 +83,10 @@ export function App() {
     void bootstrap().then(() => syncController.hydrate());
   }, [bootstrap]);
 
-  // Auto-push local outbox changes 2s after edits when signed in to a sync server
+  // Safety fallback: if outboxCount increases while signed in, ensure unified 2s auto-sync timer is armed
   useEffect(() => {
     if (outboxCount <= 0 || !syncController.getSession()) return;
-    const t = window.setTimeout(() => void syncController.syncNow(), 2000);
-    return () => window.clearTimeout(t);
+    syncController.scheduleAutoSync();
   }, [outboxCount]);
 
   // Follow OS theme changes when set to `system`
@@ -469,13 +469,32 @@ export function App() {
 
           <button
             type="button"
-            title="同步与设置"
+            title={
+              syncState.status === 'warning'
+                ? `同步告警：${syncState.lastError ?? '部分附件待同步'}`
+                : '同步与设置'
+            }
             onClick={() => setSettingsOpen(true)}
             className="cure-wash inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] px-2 text-[12px] text-ink-secondary"
           >
-            <Cloud size={14} strokeWidth={1.65} />
-            {outboxCount > 0 && (
-              <span className="cure-tabular text-[11px] text-ink-muted">{outboxCount}</span>
+            <Cloud
+              size={14}
+              strokeWidth={1.65}
+              style={{
+                color:
+                  syncState.status === 'warning' || syncState.status === 'error'
+                    ? 'var(--accent-seal)'
+                    : undefined
+              }}
+            />
+            {(outboxCount > 0 ||
+              syncState.attachments.pendingUploads > 0 ||
+              syncState.attachments.pendingDownloads > 0) && (
+              <span className="cure-tabular text-[11px] text-ink-muted">
+                {outboxCount +
+                  syncState.attachments.pendingUploads +
+                  syncState.attachments.pendingDownloads}
+              </span>
             )}
             <Settings size={13.5} strokeWidth={1.65} className="ml-0.5 text-ink-muted" />
           </button>

@@ -228,13 +228,23 @@ export interface CureOperation<TInput extends z.ZodTypeAny = z.ZodTypeAny, TOutp
   execute: (input: z.infer<TInput>, ctx: OperationContext) => Promise<TOutput>;
 }
 
+export interface AnyCureOperation {
+  name: string;
+  title: string;
+  description: string;
+  kind: 'read' | 'write';
+  inputSchema: z.ZodTypeAny;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  execute: (input: any, ctx: OperationContext) => Promise<unknown>;
+}
+
 export function defineOperation<TInput extends z.ZodTypeAny, TOutput>(
   op: CureOperation<TInput, TOutput>
 ): CureOperation<TInput, TOutput> {
   return op;
 }
 
-export const CURE_OPERATIONS: ReadonlyArray<CureOperation<z.ZodTypeAny, unknown>> = [
+export const CURE_OPERATIONS: ReadonlyArray<AnyCureOperation> = [
   defineOperation({
     name: 'list_desks',
     title: '列出全部案台',

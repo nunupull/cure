@@ -22,6 +22,7 @@ export interface FieldMutation {
   entityId: string;
   field: string;
   value: unknown;
+  seed?: Record<string, unknown>;
 }
 
 export interface UpsertEntityPayload {
@@ -111,10 +112,45 @@ export interface CureDesktopApi {
   resolveBlobUrl: (blobId: string, mime: string) => Promise<string | null>;
   clipWebUrl: (url: string) => Promise<ClippedArticlePayload>;
   clipWebHtml: (html: string, sourceUrl?: string) => Promise<ClippedArticlePayload>;
-  countOutbox: () => Promise<number>;
-  peekOutbox: (limit: number) => Promise<import('@cure/sync-protocol').SyncOpEnvelope[]>;
-  removeOutbox: (clientOpIds: string[]) => Promise<void>;
+  countOutbox: (targetKey?: string) => Promise<number>;
+  peekOutbox: (limit: number, targetKey?: string) => Promise<import('@cure/sync-protocol').SyncOpEnvelope[]>;
+  removeOutbox: (clientOpIds: string[], targetKey?: string) => Promise<void>;
   applyRemoteOps: (ops: import('@cure/sync-protocol').SequencedOp[]) => Promise<{ applied: number }>;
+  switchSyncTarget: (params: {
+    targetKey: string;
+    serverUrl: string;
+    vaultId: string;
+    migrateLocalData?: boolean;
+  }) => Promise<{ switchedDb: boolean; dbFile: string; lastPulledSeq: number; outboxCount: number }>;
+  getSyncCursor: (targetKey: string) => Promise<number>;
+  setSyncCursor: (params: {
+    targetKey: string;
+    serverUrl: string;
+    vaultId: string;
+    seq: number;
+  }) => Promise<void>;
+  repairPlacements: () => Promise<{
+    rebuiltFromStaged: number;
+    clearedOrphanClocks: number;
+    resetCursors: boolean;
+  }>;
+  listPendingBlobUploads: () => Promise<import('@cure/sync-protocol').AttachmentRef[]>;
+  listMissingBlobDownloads: () => Promise<import('@cure/sync-protocol').AttachmentRef[]>;
+  uploadBlobToServer: (params: {
+    serverUrl: string;
+    vaultId: string;
+    blobId: string;
+    mime: string;
+    accessToken: string;
+  }) => Promise<{ ok: boolean; status: number; error?: string }>;
+  downloadBlobFromServer: (params: {
+    serverUrl: string;
+    vaultId: string;
+    blobId: string;
+    mime: string;
+    filename: string;
+    accessToken: string;
+  }) => Promise<{ ok: boolean; status: number; error?: string }>;
   saveSyncSession: (sessionJson: string | null) => Promise<void>;
   loadSyncSession: () => Promise<string | null>;
   saveAiConfig: (cfg: AiConfigPayload) => Promise<void>;

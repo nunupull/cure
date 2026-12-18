@@ -224,5 +224,30 @@ export const DB_MIGRATIONS: Migration[] = [
       ) STRICT;`,
       `CREATE INDEX IF NOT EXISTS idx_ink_strokes_desk ON ink_strokes(desk_id);`
     ]
+  },
+  {
+    version: 4,
+    statements: [
+      `ALTER TABLE sync_outbox ADD COLUMN target_key TEXT NOT NULL DEFAULT '';`,
+      `CREATE INDEX IF NOT EXISTS idx_sync_outbox_target_id ON sync_outbox(target_key, id);`,
+
+      `CREATE TABLE IF NOT EXISTS sync_cursors (
+        target_key TEXT PRIMARY KEY,
+        server_url TEXT NOT NULL,
+        vault_id TEXT NOT NULL,
+        last_pulled_seq INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      ) STRICT;`,
+
+      `CREATE TABLE IF NOT EXISTS staged_placement_fields (
+        entity_type TEXT NOT NULL DEFAULT 'placement',
+        entity_id TEXT NOT NULL,
+        field TEXT NOT NULL,
+        value_json TEXT NOT NULL,
+        hlc TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (entity_type, entity_id, field)
+      ) STRICT;`
+    ]
   }
 ];

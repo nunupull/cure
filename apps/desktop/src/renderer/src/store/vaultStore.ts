@@ -84,30 +84,164 @@ function makeId(prefix: string): string {
   return `${prefix}-${crypto.randomUUID()}`;
 }
 
-function makeFieldOps(
+const ENTITY_FIELD_ORDER: Partial<Record<EntityType, readonly string[]>> = {
+  placement: [
+    'deskId',
+    'leafId',
+    'x',
+    'y',
+    'width',
+    'height',
+    'folioId',
+    'isAutoHeight',
+    'isFolded',
+    'tint',
+    'flowRole',
+    'orderKey',
+    'bridgeNote',
+    'headingShift',
+    'zIndex',
+    'deletedAtHlc'
+  ],
+  folio: [
+    'deskId',
+    'parentFolioId',
+    'title',
+    'tint',
+    'x',
+    'y',
+    'width',
+    'height',
+    'isCollapsed',
+    'orderKey',
+    'zIndex',
+    'deletedAtHlc'
+  ],
+  thread: [
+    'deskId',
+    'kind',
+    'fromType',
+    'fromId',
+    'fromSide',
+    'toType',
+    'toId',
+    'toSide',
+    'routeStyle',
+    'label',
+    'tint',
+    'controlPoints',
+    'deletedAtHlc'
+  ],
+  annotation: [
+    'sourceId',
+    'kind',
+    'page',
+    'rotation',
+    'rects',
+    'quote',
+    'note',
+    'color',
+    'anchorPrefix',
+    'anchorSuffix',
+    'sortKey',
+    'leafId',
+    'createdAt',
+    'updatedAt',
+    'deletedAtHlc'
+  ],
+  ink_stroke: ['deskId', 'points', 'color', 'size', 'opacity', 'createdAt', 'deletedAtHlc']
+};
+
+function extractRequiredSeed(
+  entityType: EntityType,
+  fields: Record<string, unknown>,
+  explicitSeed?: Record<string, unknown>
+): Record<string, unknown> | undefined {
+  if (explicitSeed && Object.keys(explicitSeed).length > 0) return explicitSeed;
+  if (entityType === 'placement' && typeof fields.deskId === 'string' && typeof fields.leafId === 'string') {
+    return { deskId: fields.deskId, leafId: fields.leafId };
+  }
+  if (entityType === 'folio' && typeof fields.deskId === 'string') {
+    return { deskId: fields.deskId };
+  }
+  if (
+    entityType === 'thread' &&
+    typeof fields.deskId === 'string' &&
+    typeof fields.fromId === 'string' &&
+    typeof fields.toId === 'string'
+  ) {
+    return { deskId: fields.deskId, fromId: fields.fromId, toId: fields.toId };
+  }
+  if (entityType === 'annotation' && typeof fields.sourceId === 'string') {
+    return { sourceId: fields.sourceId };
+  }
+  if (entityType === 'ink_stroke' && typeof fields.deskId === 'string') {
+    return { deskId: fields.deskId };
+  }
+  return undefined;
+}
+
+export function makeFieldOps(
   entityType: EntityType,
   entityId: string,
-  fields: Record<string, unknown>
+  fields: Record<string, unknown>,
+  explicitSeed?: Record<string, unknown>
 ): FieldMutation[] {
+  const preferredOrder = ENTITY_FIELD_ORDER[entityType] ?? [];
+  const preferredIndex = new Map(preferredOrder.map((k, idx) => [k, idx]));
+  const keys = Object.keys(fields)
+    .filter((k) => k !== 'id' && fields[k] !== undefined)
+    .sort((a, b) => {
+      const ia = preferredIndex.get(a);
+      const ib = preferredIndex.get(b);
+      if (ia !== undefined && ib !== undefined) return ia - ib;
+      if (ia !== undefined) return -1;
+      if (ib !== undefined) return 1;
+      return a.localeCompare(b);
+    });
+
+  const seed = extractRequiredSeed(entityType, fields, explicitSeed);
   const ops: FieldMutation[] = [];
-  for (const [field, value] of Object.entries(fields)) {
+  for (const field of keys) {
     ops.push({
       clientOpId: crypto.randomUUID(),
       hlc: clock.tick(),
       entityType,
       entityId,
       field,
-      value
+      value: fields[field],
+      ...(seed ? { seed } : {})
     });
   }
   return ops;
 }
 
+const outboxEnqueueListeners = new Set<() => void>();
+
+export function onOutboxEnqueued(listener: () => void): () => void {
+  outboxEnqueueListeners.add(listener);
+  return () => outboxEnqueueListeners.delete(listener);
+}
+
+function notifyOutboxEnqueued(): void {
+  for (const fn of outboxEnqueueListeners) fn();
+}
+
 function persist(entities: UpsertEntityPayload[], fieldOps: FieldMutation[] = []): void {
   if (entities.length === 0 && fieldOps.length === 0) return;
-  void desktopApi.commitMutations({ entities, fieldOps }).catch((err) => {
-    console.error('[cure] persist failed:', err);
-  });
+  const enqueuedSyncOps = fieldOps.length > 0;
+  void desktopApi
+    .commitMutations({ entities, fieldOps })
+    .then(async () => {
+      if (enqueuedSyncOps) {
+        const outboxCount = await desktopApi.countOutbox();
+        useVaultStore.setState({ outboxCount });
+        notifyOutboxEnqueued();
+      }
+    })
+    .catch((err) => {
+      console.error('[cure] persist failed:', err);
+    });
 }
 
 function addToIndexSet(map: Map<string, Set<string>>, key: string, value: string): void {
@@ -291,7 +425,7 @@ export interface VaultState {
   ) => { leaf: Leaf; placement: Placement } | null;
 }
 
-let viewportTimer: number | null = null;
+let viewportTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
 
 export const useVaultStore = create<VaultState>((set, get) => ({
   ready: false,
@@ -415,7 +549,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     if (firstDesk) {
       useUiStore.getState().openDesk(firstDesk.id);
       cameraStore.setState(firstDesk.viewport);
-    } else {
+    } else if (leaves.size === 0 && sources.size === 0 && !snap.meta.syncEnabled) {
       const created = get().createDesk('我的第一个案台');
       useUiStore.getState().openDesk(created.id);
     }
@@ -513,8 +647,8 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     const next: Desk = { ...prev, viewport };
     // Direct non-notifying cache update in map + debounced SQLite persist
     prev.viewport = viewport;
-    if (viewportTimer !== null) window.clearTimeout(viewportTimer);
-    viewportTimer = window.setTimeout(() => {
+    if (viewportTimer !== null) globalThis.clearTimeout(viewportTimer);
+    viewportTimer = globalThis.setTimeout(() => {
       persist([{ desk: next }]);
       viewportTimer = null;
     }, 600);
@@ -574,8 +708,10 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     );
 
     const cam = cameraStore.getState();
-    const defaultX = Math.round((window.innerWidth / 2 - cam.x) / cam.zoom - CURE_CONSTANTS.LEAF_DEFAULT_WIDTH / 2);
-    const defaultY = Math.round((window.innerHeight / 2 - cam.y) / cam.zoom - 90);
+    const winW = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const winH = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const defaultX = Math.round((winW / 2 - cam.x) / cam.zoom - CURE_CONSTANTS.LEAF_DEFAULT_WIDTH / 2);
+    const defaultY = Math.round((winH / 2 - cam.y) / cam.zoom - 90);
     const width = opts.width ?? CURE_CONSTANTS.LEAF_DEFAULT_WIDTH;
     const x = Math.round(opts.x ?? defaultX);
     const y = Math.round(opts.y ?? defaultY);
@@ -814,8 +950,10 @@ export const useVaultStore = create<VaultState>((set, get) => ({
           contentMd,
           updatedAt
         })
-        .then(() => {
-          set((cur) => ({ outboxCount: cur.outboxCount + 1 }));
+        .then(async () => {
+          const outboxCount = await desktopApi.countOutbox();
+          set({ outboxCount });
+          notifyOutboxEnqueued();
         })
         .catch((err) => console.error('[cure] saveYjsUpdate failed:', err));
     }
@@ -854,7 +992,10 @@ export const useVaultStore = create<VaultState>((set, get) => ({
         });
         return { placements };
       });
-      persist([{ placement: val }], makeFieldOps('placement', id, fields));
+      persist(
+        [{ placement: val }],
+        makeFieldOps('placement', id, fields, { deskId: val.deskId, leafId: val.leafId })
+      );
     };
     apply(next, patch as Record<string, unknown>);
     if (opts?.recordUndo) {

@@ -14,9 +14,11 @@ function sanitizeMime(raw: string | null): string {
   return 'application/octet-stream';
 }
 
-export function registerCureBlobProtocol(blobsDir: string): void {
+export function registerCureBlobProtocol(blobsDirOrGetter: string | (() => string)): void {
   protocol.handle('cure-blob', async (request) => {
     try {
+      const blobsDir =
+        typeof blobsDirOrGetter === 'function' ? blobsDirOrGetter() : blobsDirOrGetter;
       const url = new URL(request.url);
       const blobId = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
       const filePath = resolveSafeChild(blobsDir, blobId);

@@ -1,8 +1,8 @@
 /**
  * Unified backend bridge: uses Electron's `window.cureApi` (native SQLite WAL worker pool,
  * CAS blobs via `cure-blob://` with 206 Range, SSRF-safe web clipper) when running inside
- * Electron, and falls back to an isolated localStorage + IndexedDB store for standalone
- * browser dev preview (`npm run dev:web`).
+ * Electron, and falls back to an isolated target-scoped localStorage + IndexedDB store for
+ * standalone browser dev preview (`npm run dev:web`).
  */
 
 import * as Y from 'yjs';
@@ -15,6 +15,11 @@ import {
   type SearchHit,
   type VaultSnapshot
 } from '@cure/core';
+import {
+  normalizeServerOrigin,
+  type AttachmentRef,
+  type SyncOpEnvelope
+} from '@cure/sync-protocol';
 import type { ClippedArticlePayload, CureDesktopApi } from '../../../shared/ipc';
 import { base64ToUint8, uint8ToBase64 } from './ydocHub';
 
@@ -24,9 +29,18 @@ declare global {
   }
 }
 
-const WEB_KEY = 'cure:web-preview-vault:v1';
+const WEB_DEFAULT_KEY = 'cure:web-preview-vault:v1';
+const WEB_REGISTRY_KEY = 'cure:web-preview-targets:v1';
 const WEB_BLOB_DB = 'cure-web-preview-blobs';
 const WEB_BLOB_STORE = 'blobs';
+
+function getStorage(): Storage | null {
+  try {
+    return typeof window !== 'undefined' && window.localStorage ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
 
 function openBlobDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -41,22 +55,22 @@ function openBlobDb(): Promise<IDBDatabase> {
   });
 }
 
-async function putWebBlob(blobId: string, bytes: ArrayBuffer): Promise<void> {
+async function putWebBlob(key: string, bytes: ArrayBuffer): Promise<void> {
   const db = await openBlobDb();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(WEB_BLOB_STORE, 'readwrite');
-    tx.objectStore(WEB_BLOB_STORE).put(bytes, blobId);
+    tx.objectStore(WEB_BLOB_STORE).put(bytes, key);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
   db.close();
 }
 
-async function getWebBlob(blobId: string): Promise<ArrayBuffer | null> {
+async function getWebBlob(key: string): Promise<ArrayBuffer | null> {
   const db = await openBlobDb();
   const data = await new Promise<ArrayBuffer | null>((resolve, reject) => {
     const tx = db.transaction(WEB_BLOB_STORE, 'readonly');
-    const req = tx.objectStore(WEB_BLOB_STORE).get(blobId);
+    const req = tx.objectStore(WEB_BLOB_STORE).get(key);
     req.onsuccess = () => resolve((req.result as ArrayBuffer | undefined) ?? null);
     req.onerror = () => reject(req.error);
   });
@@ -69,7 +83,10 @@ async function sha256HexBrowser(buf: ArrayBuffer): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function normalizeLeaf(l: Partial<Leaf> & Pick<Leaf, 'id' | 'title' | 'plainText' | 'contentMd' | 'createdAt' | 'updatedAt' | 'deletedAtHlc'>): Leaf {
+function normalizeLeaf(
+  l: Partial<Leaf> &
+    Pick<Leaf, 'id' | 'title' | 'plainText' | 'contentMd' | 'createdAt' | 'updatedAt' | 'deletedAtHlc'>
+): Leaf {
   return {
     ...l,
     tags: Array.isArray(l.tags) ? l.tags : [],
@@ -85,15 +102,67 @@ function normalizeLeaf(l: Partial<Leaf> & Pick<Leaf, 'id' | 'title' | 'plainText
   };
 }
 
+interface WebTargetSlot {
+  storageKey: string;
+  boundTargetKey: string;
+}
+
+interface WebVaultPayload extends VaultSnapshot {
+  boundTargetKey?: string;
+  cursorsByTarget?: Record<string, number>;
+  outboxByTarget?: Record<string, SyncOpEnvelope[]>;
+}
+
 function createWebFallbackApi(): CureDesktopApi {
   let zoom = 100;
   const objectUrlCache = new Map<string, string>();
+  const memFallback = new Map<string, string>();
 
-  const read = (): VaultSnapshot => {
+  const readRaw = (k: string): string | null => {
+    const ls = getStorage();
+    return ls ? ls.getItem(k) : (memFallback.get(k) ?? null);
+  };
+
+  const writeRaw = (k: string, v: string | null): void => {
+    const ls = getStorage();
+    if (v === null) {
+      ls?.removeItem(k);
+      memFallback.delete(k);
+      return;
+    }
     try {
-      const raw = localStorage.getItem(WEB_KEY);
+      if (ls) ls.setItem(k, v);
+      else memFallback.set(k, v);
+    } catch {
+      // quota guard
+    }
+  };
+
+  const readRegistry = (): { activeKey: string; targets: Record<string, WebTargetSlot> } => {
+    try {
+      const raw = readRaw(WEB_REGISTRY_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw) as Partial<VaultSnapshot>;
+        const parsed = JSON.parse(raw) as { activeKey?: string; targets?: Record<string, WebTargetSlot> };
+        if (parsed.activeKey) {
+          return { activeKey: parsed.activeKey, targets: parsed.targets ?? {} };
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return { activeKey: WEB_DEFAULT_KEY, targets: {} };
+  };
+
+  const writeRegistry = (reg: { activeKey: string; targets: Record<string, WebTargetSlot> }): void => {
+    writeRaw(WEB_REGISTRY_KEY, JSON.stringify(reg));
+  };
+
+  const read = (seedIfMissing = true): WebVaultPayload => {
+    const reg = readRegistry();
+    try {
+      const raw = readRaw(reg.activeKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<WebVaultPayload>;
         if (parsed && parsed.meta && Array.isArray(parsed.leaves)) {
           return {
             meta: { ...parsed.meta, schemaVersion: CURE_CONSTANTS.SCHEMA_VERSION },
@@ -106,15 +175,18 @@ function createWebFallbackApi(): CureDesktopApi {
             sources: parsed.sources ?? [],
             annotations: parsed.annotations ?? [],
             inkStrokes: parsed.inkStrokes ?? [],
-            yjsStates: parsed.yjsStates ?? {}
+            yjsStates: parsed.yjsStates ?? {},
+            boundTargetKey: parsed.boundTargetKey ?? '',
+            cursorsByTarget: parsed.cursorsByTarget ?? {},
+            outboxByTarget: parsed.outboxByTarget ?? {}
           };
         }
       }
     } catch {
       // ignore
     }
-    const seed = createWelcomeSeed(Date.now());
-    const snap: VaultSnapshot = {
+    const seed = seedIfMissing ? createWelcomeSeed(Date.now()) : null;
+    const snap: WebVaultPayload = {
       meta: {
         vaultId: 'web-preview-vault',
         deviceId: 'web-preview-device',
@@ -124,27 +196,32 @@ function createWebFallbackApi(): CureDesktopApi {
         serverUrl: null,
         syncEnabled: false
       },
-      leaves: seed.leaves,
-      desks: [seed.desk],
-      folios: seed.folios,
-      placements: seed.placements,
-      threads: seed.threads,
+      leaves: seed ? seed.leaves : [],
+      desks: seed ? [seed.desk] : [],
+      folios: seed ? seed.folios : [],
+      placements: seed ? seed.placements : [],
+      threads: seed ? seed.threads : [],
       blobs: [],
       sources: [],
       annotations: [],
       inkStrokes: [],
-      yjsStates: {}
+      yjsStates: {},
+      boundTargetKey: '',
+      cursorsByTarget: {},
+      outboxByTarget: {}
     };
-    localStorage.setItem(WEB_KEY, JSON.stringify(snap));
+    writeRaw(reg.activeKey, JSON.stringify(snap));
     return snap;
   };
 
-  const write = (snap: VaultSnapshot): void => {
-    try {
-      localStorage.setItem(WEB_KEY, JSON.stringify(snap));
-    } catch {
-      // quota guard
-    }
+  const write = (snap: WebVaultPayload): void => {
+    const reg = readRegistry();
+    writeRaw(reg.activeKey, JSON.stringify(snap));
+  };
+
+  const blobSlotKey = (blobId: string): string => {
+    const reg = readRegistry();
+    return `${reg.activeKey}:${blobId}`;
   };
 
   const upsert = <T extends { id: string }>(arr: T[], item: T): T[] => {
@@ -157,7 +234,7 @@ function createWebFallbackApi(): CureDesktopApi {
 
   const saveWebBuffer = async (filename: string, mime: string, buf: ArrayBuffer): Promise<BlobMeta> => {
     const blobId = await sha256HexBrowser(buf);
-    await putWebBlob(blobId, buf);
+    await putWebBlob(blobSlotKey(blobId), buf);
     const meta: BlobMeta = {
       blobId,
       mime: mime || 'application/octet-stream',
@@ -168,11 +245,10 @@ function createWebFallbackApi(): CureDesktopApi {
       createdAt: Date.now()
     };
     const snap = read();
-    const exists = snap.blobs.some((b) => b.blobId === blobId);
-    if (!exists) {
-      snap.blobs = [...snap.blobs, meta];
-      write(snap);
-    }
+    const idx = snap.blobs.findIndex((b) => b.blobId === blobId);
+    if (idx === -1) snap.blobs = [...snap.blobs, meta];
+    else snap.blobs[idx] = { ...snap.blobs[idx]!, localPresent: true };
+    write(snap);
     return meta;
   };
 
@@ -184,12 +260,15 @@ function createWebFallbackApi(): CureDesktopApi {
       return zoom;
     },
     setNativeTheme: async () => {},
-    getVaultPath: async () => 'Browser Preview (localStorage)',
-    loadVault: async () => read(),
-    commitMutations: async ({ entities }) => {
-      if (!entities || entities.length === 0) return;
+    getVaultPath: async () => `Browser Preview (${readRegistry().activeKey})`,
+    loadVault: async () => {
       const snap = read();
-      for (const e of entities) {
+      const { boundTargetKey: _b, cursorsByTarget: _c, outboxByTarget: _o, ...clean } = snap;
+      return clean;
+    },
+    commitMutations: async ({ entities, fieldOps }) => {
+      const snap = read();
+      for (const e of entities ?? []) {
         if (e.leaf) snap.leaves = upsert(snap.leaves, e.leaf);
         if (e.desk) snap.desks = upsert(snap.desks, e.desk);
         if (e.folio) snap.folios = upsert(snap.folios, e.folio);
@@ -198,6 +277,28 @@ function createWebFallbackApi(): CureDesktopApi {
         if (e.source) snap.sources = upsert(snap.sources, e.source);
         if (e.annotation) snap.annotations = upsert(snap.annotations, e.annotation);
         if (e.inkStroke) snap.inkStrokes = upsert(snap.inkStrokes ?? [], e.inkStroke);
+      }
+      if (fieldOps && fieldOps.length > 0) {
+        const tk = snap.boundTargetKey ?? '';
+        const outboxMap = { ...(snap.outboxByTarget ?? {}) };
+        const queue = [...(outboxMap[tk] ?? [])];
+        for (const op of fieldOps) {
+          const payloadObj: Record<string, unknown> = { field: op.field, value: op.value };
+          if (op.seed) payloadObj.seed = op.seed;
+          queue.push({
+            clientOpId: op.clientOpId,
+            hlc: op.hlc,
+            entityType: op.entityType,
+            entityId: op.entityId,
+            kind: 'field',
+            encryptionMode: 'none',
+            keyId: null,
+            nonce: null,
+            payload: uint8ToBase64(new TextEncoder().encode(JSON.stringify(payloadObj)))
+          });
+        }
+        outboxMap[tk] = queue;
+        snap.outboxByTarget = outboxMap;
       }
       write(snap);
     },
@@ -218,7 +319,6 @@ function createWebFallbackApi(): CureDesktopApi {
         ? (JSON.parse(snap.yjsStates[params.leafId]!) as string[])
         : [];
       prevList.push(params.updateBase64);
-      // Compact via Y.mergeUpdates instead of slicing off the head (which would drop the base state)
       if (prevList.length > 16) {
         try {
           const compacted = uint8ToBase64(Y.mergeUpdates(prevList.map(base64ToUint8)));
@@ -229,6 +329,23 @@ function createWebFallbackApi(): CureDesktopApi {
       } else {
         snap.yjsStates[params.leafId] = JSON.stringify(prevList);
       }
+      const tk = snap.boundTargetKey ?? '';
+      const outboxMap = { ...(snap.outboxByTarget ?? {}) };
+      outboxMap[tk] = [
+        ...(outboxMap[tk] ?? []),
+        {
+          clientOpId: params.clientOpId,
+          hlc: params.hlc,
+          entityType: 'leaf',
+          entityId: params.leafId,
+          kind: 'yjs_update',
+          encryptionMode: 'none',
+          keyId: null,
+          nonce: null,
+          payload: params.updateBase64
+        }
+      ];
+      snap.outboxByTarget = outboxMap;
       write(snap);
     },
     updateVaultMeta: async (patch) => {
@@ -299,12 +416,13 @@ function createWebFallbackApi(): CureDesktopApi {
       return saveWebBuffer(filename, mime, copy.buffer);
     },
     resolveBlobUrl: async (blobId, mime) => {
-      const cached = objectUrlCache.get(blobId);
+      const slot = blobSlotKey(blobId);
+      const cached = objectUrlCache.get(slot);
       if (cached) return cached;
-      const buf = await getWebBlob(blobId);
+      const buf = await getWebBlob(slot);
       if (!buf) return null;
       const url = URL.createObjectURL(new Blob([buf], { type: mime || 'application/octet-stream' }));
-      objectUrlCache.set(blobId, url);
+      objectUrlCache.set(slot, url);
       return url;
     },
     clipWebUrl: async () => {
@@ -333,23 +451,206 @@ function createWebFallbackApi(): CureDesktopApi {
         contentMd
       };
     },
-    countOutbox: async () => 0,
-    peekOutbox: async () => [],
-    removeOutbox: async () => {},
-    applyRemoteOps: async () => ({ applied: 0 }),
-    saveSyncSession: async (raw) => {
-      if (raw === null) localStorage.removeItem('cure:sync-session');
-      else localStorage.setItem('cure:sync-session', raw);
+    countOutbox: async (targetKey) => {
+      const snap = read();
+      const tk = targetKey !== undefined ? targetKey.trim() : (snap.boundTargetKey ?? '');
+      if (targetKey !== undefined && !tk) return 0;
+      return (snap.outboxByTarget?.[tk] ?? []).length;
     },
-    loadSyncSession: async () => localStorage.getItem('cure:sync-session'),
+    peekOutbox: async (limit, targetKey) => {
+      const snap = read();
+      const tk = (targetKey ?? snap.boundTargetKey ?? '').trim();
+      if (!tk) return [];
+      return (snap.outboxByTarget?.[tk] ?? []).slice(0, limit);
+    },
+    removeOutbox: async (ids, targetKey) => {
+      const snap = read();
+      const tk = (targetKey ?? snap.boundTargetKey ?? '').trim();
+      if (!tk) return;
+      const removeSet = new Set(ids);
+      const outboxMap = { ...(snap.outboxByTarget ?? {}) };
+      outboxMap[tk] = (outboxMap[tk] ?? []).filter((o) => !removeSet.has(o.clientOpId));
+      snap.outboxByTarget = outboxMap;
+      write(snap);
+    },
+    applyRemoteOps: async () => ({ applied: 0 }),
+    switchSyncTarget: async ({ targetKey, serverUrl, migrateLocalData }) => {
+      const tk = targetKey.trim();
+      const reg = readRegistry();
+      const existing = reg.targets[tk];
+      let switchedDb = false;
+      if (existing) {
+        if (reg.activeKey !== existing.storageKey) {
+          reg.activeKey = existing.storageKey;
+          writeRegistry(reg);
+          switchedDb = true;
+        }
+      } else {
+        const cur = read();
+        if (!cur.boundTargetKey) {
+          cur.boundTargetKey = tk;
+          const outboxMap = { ...(cur.outboxByTarget ?? {}) };
+          if (outboxMap['']?.length) {
+            outboxMap[tk] = [...(outboxMap[tk] ?? []), ...outboxMap['']];
+            delete outboxMap[''];
+            cur.outboxByTarget = outboxMap;
+          }
+          write(cur);
+          reg.targets[tk] = { storageKey: reg.activeKey, boundTargetKey: tk };
+          writeRegistry(reg);
+        } else {
+          const prevSnap = migrateLocalData ? cur : null;
+          const nextStorageKey = `cure:web-preview-vault:${encodeURIComponent(tk)}`;
+          reg.activeKey = nextStorageKey;
+          reg.targets[tk] = { storageKey: nextStorageKey, boundTargetKey: tk };
+          writeRegistry(reg);
+          const fresh = read(false);
+          fresh.boundTargetKey = tk;
+          if (prevSnap) {
+            fresh.leaves = prevSnap.leaves;
+            fresh.desks = prevSnap.desks;
+            fresh.folios = prevSnap.folios;
+            fresh.placements = prevSnap.placements;
+            fresh.threads = prevSnap.threads;
+            fresh.sources = prevSnap.sources;
+            fresh.annotations = prevSnap.annotations;
+          }
+          write(fresh);
+          switchedDb = true;
+        }
+      }
+      const snap = read(false);
+      snap.boundTargetKey = tk;
+      snap.meta = {
+        ...snap.meta,
+        serverUrl: normalizeServerOrigin(serverUrl),
+        syncEnabled: true,
+        lastPulledSeq: snap.cursorsByTarget?.[tk] ?? 0
+      };
+      write(snap);
+      return {
+        switchedDb,
+        dbFile: reg.activeKey,
+        lastPulledSeq: snap.cursorsByTarget?.[tk] ?? 0,
+        outboxCount: (snap.outboxByTarget?.[tk] ?? []).length
+      };
+    },
+    getSyncCursor: async (targetKey) => {
+      const snap = read();
+      return snap.cursorsByTarget?.[targetKey.trim()] ?? 0;
+    },
+    setSyncCursor: async ({ targetKey, seq }) => {
+      const snap = read();
+      const tk = targetKey.trim();
+      snap.cursorsByTarget = { ...(snap.cursorsByTarget ?? {}), [tk]: seq };
+      if (snap.boundTargetKey === tk) {
+        snap.meta = { ...snap.meta, lastPulledSeq: seq };
+      }
+      write(snap);
+    },
+    repairPlacements: async () => ({
+      rebuiltFromStaged: 0,
+      clearedOrphanClocks: 0,
+      resetCursors: false
+    }),
+    listPendingBlobUploads: async (): Promise<AttachmentRef[]> => {
+      const snap = read();
+      const blobMap = new Map(snap.blobs.map((b) => [b.blobId, b]));
+      const out: AttachmentRef[] = [];
+      for (const s of snap.sources) {
+        if (s.deletedAtHlc !== null || !s.blobId) continue;
+        const b = blobMap.get(s.blobId);
+        if (b && b.localPresent && !b.isUploaded) {
+          out.push({ blobId: b.blobId, mime: b.mime, filename: b.filename, size: b.size });
+        }
+      }
+      return out;
+    },
+    listMissingBlobDownloads: async (): Promise<AttachmentRef[]> => {
+      const snap = read();
+      const blobMap = new Map(snap.blobs.map((b) => [b.blobId, b]));
+      const out: AttachmentRef[] = [];
+      for (const s of snap.sources) {
+        if (s.deletedAtHlc !== null || !s.blobId) continue;
+        const b = blobMap.get(s.blobId);
+        if (!b || !b.localPresent) {
+          out.push({
+            blobId: s.blobId,
+            mime: b?.mime ?? 'application/pdf',
+            filename: b?.filename ?? `${s.title}.pdf`,
+            size: b?.size ?? 0
+          });
+        }
+      }
+      return out;
+    },
+    uploadBlobToServer: async ({ serverUrl, vaultId, blobId, mime, accessToken }) => {
+      const buf = await getWebBlob(blobSlotKey(blobId));
+      if (!buf) return { ok: false, status: 404, error: '本地附件缺失' };
+      const base = normalizeServerOrigin(serverUrl);
+      const url = `${base}/v1/vaults/${encodeURIComponent(vaultId)}/blobs/${encodeURIComponent(blobId)}`;
+      const res = await fetch(url, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/octet-stream',
+          'X-Cure-Mime': mime,
+          'X-Cure-Sha256': blobId.toLowerCase()
+        },
+        body: buf
+      });
+      if (!res.ok) return { ok: false, status: res.status, error: `HTTP ${res.status}` };
+      const snap = read();
+      snap.blobs = snap.blobs.map((b) => (b.blobId === blobId ? { ...b, isUploaded: true } : b));
+      write(snap);
+      return { ok: true, status: 200 };
+    },
+    downloadBlobFromServer: async ({ serverUrl, vaultId, blobId, mime, filename, accessToken }) => {
+      const base = normalizeServerOrigin(serverUrl);
+      const url = `${base}/v1/vaults/${encodeURIComponent(vaultId)}/blobs/${encodeURIComponent(blobId)}`;
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${accessToken}` }
+      });
+      if (!res.ok) return { ok: false, status: res.status, error: `HTTP ${res.status}` };
+      const buf = await res.arrayBuffer();
+      const sha = await sha256HexBrowser(buf);
+      if (sha !== blobId.toLowerCase()) {
+        return { ok: false, status: 422, error: '附件 SHA-256 摘要校验失败' };
+      }
+      await putWebBlob(blobSlotKey(blobId), buf);
+      const snap = read();
+      const meta: BlobMeta = {
+        blobId: blobId.toLowerCase(),
+        mime: mime || 'application/pdf',
+        size: buf.byteLength,
+        filename,
+        isUploaded: true,
+        localPresent: true,
+        createdAt: Date.now()
+      };
+      const idx = snap.blobs.findIndex((b) => b.blobId === meta.blobId);
+      if (idx === -1) snap.blobs = [...snap.blobs, meta];
+      else snap.blobs[idx] = meta;
+      write(snap);
+      return { ok: true, status: 200 };
+    },
+    saveSyncSession: async (raw) => writeRaw('cure:sync-session', raw),
+    loadSyncSession: async () => readRaw('cure:sync-session'),
     saveAiConfig: async (cfg) => {
-      sessionStorage.setItem('cure:ai-config', JSON.stringify(cfg));
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem('cure:ai-config', JSON.stringify(cfg));
+      }
     },
     loadAiConfig: async () => {
       try {
-        const raw = sessionStorage.getItem('cure:ai-config');
-        if (raw) return JSON.parse(raw);
-      } catch {}
+        if (typeof sessionStorage !== 'undefined') {
+          const raw = sessionStorage.getItem('cure:ai-config');
+          if (raw) return JSON.parse(raw);
+        }
+      } catch {
+        // fallback below
+      }
       return {
         baseUrl: 'http://127.0.0.1:11434/v1',
         model: 'qwen2.5:7b',
@@ -380,5 +681,19 @@ function createWebFallbackApi(): CureDesktopApi {
   };
 }
 
-export const desktopApi: CureDesktopApi = window.cureApi ?? createWebFallbackApi();
-export const isElectronEnv = Boolean(window.cureApi);
+const nativeCureApi = typeof window !== 'undefined' ? window.cureApi : undefined;
+const defaultApi: CureDesktopApi = nativeCureApi ?? createWebFallbackApi();
+let activeApi: CureDesktopApi = defaultApi;
+
+export const desktopApi: CureDesktopApi = new Proxy({} as CureDesktopApi, {
+  get(_target, prop, receiver) {
+    const fn = Reflect.get(activeApi, prop, receiver);
+    return typeof fn === 'function' ? fn.bind(activeApi) : fn;
+  }
+});
+
+export function setDesktopApiForTesting(customApi: CureDesktopApi | null): void {
+  activeApi = customApi ?? defaultApi;
+}
+
+export const isElectronEnv = Boolean(nativeCureApi);

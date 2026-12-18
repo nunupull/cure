@@ -4,7 +4,9 @@
     "jsx": "react-jsx",
     "baseUrl": ".",
     "paths": {
-      "@renderer/*": ["src/renderer/src/*"]
+      "@renderer/*": ["src/renderer/src/*"],
+      "@cure/core": ["../../packages/core/src/index.ts"],
+      "@cure/sync-protocol": ["../../packages/sync-protocol/src/index.ts"]
     },
     "noEmit": true
   },

@@ -23,6 +23,7 @@ import {
   type Source
 } from '@cure/core';
 import { desktopApi } from '../../store/api';
+import { syncController } from '../../store/syncClient';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   'pdfjs-dist/build/pdf.worker.min.mjs',
@@ -69,6 +70,7 @@ export default function PdfReader({
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [numPages, setNumPages] = useState(source.pageCount || 0);
   const [currentPage, setCurrentPage] = useState(1);
   const [scale, setScale] = useState(1.25);
@@ -129,7 +131,7 @@ export default function PdfReader({
       cancelled = true;
       void loadingTask?.destroy();
     };
-  }, [source.id, source.blobId]);
+  }, [source.id, source.blobId, reloadNonce]);
 
   const scrollToPage = useCallback((pageNum: number) => {
     const clamped = Math.max(1, Math.min(numPages || 1, pageNum));
@@ -362,8 +364,22 @@ export default function PdfReader({
           </div>
         )}
         {error && (
-          <div className="mx-auto mt-12 max-w-md rounded-[var(--radius-md)] border border-[var(--hairline)] bg-paper p-6 text-center text-[13px] text-[var(--sem-danger)]">
-            {error}
+          <div className="mx-auto mt-12 flex max-w-md flex-col items-center gap-3 rounded-[var(--radius-md)] border border-[var(--hairline)] bg-paper p-6 text-center text-[13px] text-[var(--sem-danger)]">
+            <div>{error}</div>
+            {syncController.getSession() && (
+              <button
+                type="button"
+                onClick={async () => {
+                  setLoading(true);
+                  setError(null);
+                  await syncController.syncNow();
+                  setReloadNonce((n) => n + 1);
+                }}
+                className="rounded-[var(--radius-xs)] bg-[var(--accent-seal)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)]"
+              >
+                同步并重新加载 PDF 附件
+              </button>
+            )}
           </div>
         )}
         {pdfDoc && (

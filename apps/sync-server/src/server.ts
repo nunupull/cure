@@ -345,14 +345,24 @@ export async function createSyncServer(cfg: ServerConfig) {
 
     const tmp = `${filePath}.${crypto.randomUUID()}.tmp`;
     const bodyStream = req.body as NodeJS.ReadableStream;
+    const expectedSha256 =
+      typeof req.headers['x-cure-sha256'] === 'string'
+        ? req.headers['x-cure-sha256'].trim().toLowerCase()
+        : null;
+    const hash = crypto.createHash('sha256');
     let written = 0;
     try {
       const ws = fs.createWriteStream(tmp, { flags: 'wx' });
       bodyStream.on('data', (chunk: Buffer) => {
         written += chunk.length;
+        hash.update(chunk);
         if (written > cfg.maxBlobBytes) ws.destroy(new Error('blob_too_large'));
       });
       await pipeline(bodyStream, ws);
+      if (expectedSha256 && hash.digest('hex') !== expectedSha256) {
+        fs.rmSync(tmp, { force: true });
+        return reply.code(400).send({ error: 'sha256_mismatch' });
+      }
       fs.renameSync(tmp, filePath);
     } catch (err) {
       if (fs.existsSync(tmp)) fs.rmSync(tmp, { force: true });

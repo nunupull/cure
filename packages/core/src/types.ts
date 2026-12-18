@@ -320,7 +320,7 @@ export const LEAF_STATUS_LIST: ReadonlyArray<{ id: LeafStatus; label: string }> 
 ];
 
 export const CURE_CONSTANTS = {
-  SCHEMA_VERSION: 3,
+  SCHEMA_VERSION: 4,
   MIN_ZOOM: 0.08,
   MAX_ZOOM: 2.2,
   DEFAULT_ZOOM: 0.9,

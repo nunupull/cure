@@ -16,6 +16,10 @@
     "skipLibCheck": true,
     "resolveJsonModule": true,
     "verbatimModuleSyntax": true,
-    "forceConsistentCasingInFileNames": true
+    "forceConsistentCasingInFileNames": true,
+    "paths": {
+      "@cure/core": ["./packages/core/src/index.ts"],
+      "@cure/sync-protocol": ["./packages/sync-protocol/src/index.ts"]
+    }
   }
 }

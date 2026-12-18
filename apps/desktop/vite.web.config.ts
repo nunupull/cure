@@ -7,7 +7,10 @@ export default defineConfig({
   root: resolve(__dirname, 'src/renderer'),
   resolve: {
     alias: {
-      '@renderer': resolve(__dirname, 'src/renderer/src')
+      '@renderer': resolve(__dirname, 'src/renderer/src'),
+      '@cure/core': resolve(__dirname, '../../packages/core/src/index.ts'),
+      '@cure/sync-protocol': resolve(__dirname, '../../packages/sync-protocol/src/index.ts'),
+      '@cure/design-tokens': resolve(__dirname, '../../packages/design-tokens')
     }
   },
   plugins: [react(), tailwindcss()],
