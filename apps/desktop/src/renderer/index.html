@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'unsafe-inline'; worker-src 'self' blob:; frame-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: cure-blob:; media-src 'self' blob: cure-blob:; font-src 'self' data:; connect-src 'self' blob: cure-blob: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* https: wss:;"
+    />
+    <title>Cure</title>
+    <style>
+      html {
+        background-color: #f8f5ef;
+        color-scheme: light;
+      }
+      html[data-theme='dark'] {
+        background-color: #1d1b19;
+        color-scheme: dark;
+      }
+    </style>
+    <script>
+      (() => {
+        try {
+          const saved = localStorage.getItem('cure:theme') || 'system';
+          const dark =
+            saved === 'dark' ||
+            (saved === 'system' &&
+              window.matchMedia &&
+              window.matchMedia('(prefers-color-scheme: dark)').matches);
+          const r = document.documentElement;
+          r.dataset.theme = dark ? 'dark' : 'light';
+          r.style.colorScheme = dark ? 'dark' : 'light';
+          r.style.backgroundColor = dark ? '#1d1b19' : '#f8f5ef';
+          const voice = localStorage.getItem('cure:reading-voice') || 'sans';
+          r.dataset.readingVoice = voice === 'serif' ? 'serif' : 'sans';
+        } catch {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

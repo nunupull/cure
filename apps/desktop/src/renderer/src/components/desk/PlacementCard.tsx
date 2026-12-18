@@ -1,0 +1,406 @@
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  BookOpen,
+  ChevronDown,
+  ChevronRight,
+  Code2,
+  EyeOff,
+  FileText,
+  Link2,
+  MessageSquareQuote,
+  Sparkles,
+  X
+} from 'lucide-react';
+import { CURE_CONSTANTS, type FlowRole, type Placement } from '@cure/core';
+import { activeDragStore, dragMetaStore, inertDragStore } from '../../store/dragStore';
+import { useUiStore } from '../../store/uiStore';
+import { effectivePlacementHeight, useVaultStore } from '../../store/vaultStore';
+import { CureEditor } from '../../editor/CureEditor';
+import { StaticLeafView } from '../../editor/StaticLeafView';
+import { InteractiveLeafSandbox } from '../widget/InteractiveLeafSandbox';
+
+interface PlacementCardProps {
+  placement: Placement;
+  isHydrated: boolean;
+  isLargeZoom: boolean;
+  onStartDrag: (e: React.PointerEvent, placementId: string) => void;
+  onStartResize: (e: React.PointerEvent, placementId: string, dir: string) => void;
+  onThreadClick: (e: React.PointerEvent, placementId: string) => boolean;
+}
+
+const FLOW_ROLE_META: Record<FlowRole, { label: string; icon: typeof FileText; next: FlowRole }> = {
+  body: { label: '正文', icon: FileText, next: 'aside' },
+  aside: { label: '眉批', icon: MessageSquareQuote, next: 'excluded' },
+  excluded: { label: '不入卷', icon: EyeOff, next: 'body' }
+};
+
+export const PlacementCard = memo(function PlacementCard({
+  placement,
+  isHydrated,
+  isLargeZoom,
+  onStartDrag,
+  onStartResize,
+  onThreadClick
+}: PlacementCardProps) {
+  const leaf = useVaultStore((s) => s.leaves.get(placement.leafId));
+  const sourceTitle = useVaultStore((s) =>
+    leaf?.sourceId ? s.sources.get(leaf.sourceId)?.title ?? null : null
+  );
+  const updatePlacement = useVaultStore((s) => s.updatePlacement);
+  const updatePlacementMeasuredHeight = useVaultStore((s) => s.updatePlacementMeasuredHeight);
+  const removePlacements = useVaultStore((s) => s.removePlacements);
+
+  const isSelected = useUiStore((s) => s.selectedPlacementIds.has(placement.id));
+  const isFocusing = useUiStore((s) => s.focusingPlacementId === placement.id);
+  const isResonating = useUiStore(
+    (s) => s.hoveredLeafId !== null && s.hoveredLeafId === placement.leafId && !isFocusing
+  );
+  const setFocusingPlacement = useUiStore((s) => s.setFocusingPlacement);
+  const setHoveredLeaf = useUiStore((s) => s.setHoveredLeaf);
+  const setTypingFocus = useUiStore((s) => s.setTypingFocus);
+  const tool = useUiStore((s) => s.tool);
+
+  const isMoving = dragMetaStore((s) => s.movingIds.has(placement.id));
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const [sourceMode, setSourceMode] = useState(false);
+  const [latchedEditor, setLatchedEditor] = useState(false);
+
+  // One-way latch prevents tearing down Tiptap/Yjs on brief blur/refocus while hydrated
+  useEffect(() => {
+    if (isFocusing && !latchedEditor) setLatchedEditor(true);
+    if (!isHydrated && latchedEditor && !isFocusing) setLatchedEditor(false);
+  }, [isFocusing, isHydrated, latchedEditor]);
+
+  // Zero-fanout direct DOM `style.translate` composition on top of React's `style.transform`
+  useLayoutEffect(() => {
+    const el = cardRef.current;
+    if (!el) return;
+    if (!isMoving) {
+      el.style.removeProperty('translate');
+      return;
+    }
+    const store = isMoving ? activeDragStore : inertDragStore;
+    const apply = (dx: number, dy: number): void => {
+      if (dx === 0 && dy === 0) el.style.removeProperty('translate');
+      else el.style.translate = `${dx}px ${dy}px`;
+    };
+    const cur = store.getState();
+    apply(cur.dx, cur.dy);
+    const unsub = store.subscribe((st) => apply(st.dx, st.dy));
+    return () => {
+      unsub();
+      el.style.removeProperty('translate');
+    };
+  }, [isMoving]);
+
+  // Measure natural content height when auto-height & unfolded
+  useEffect(() => {
+    if (!isHydrated || placement.isFolded || !placement.isAutoHeight || !cardRef.current) return;
+    const el = cardRef.current;
+    const ro = new ResizeObserver(() => {
+      const h = el.offsetHeight;
+      if (h > 0) updatePlacementMeasuredHeight(placement.id, h);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [isHydrated, placement.id, placement.isFolded, placement.isAutoHeight, updatePlacementMeasuredHeight]);
+
+  if (!leaf) return null;
+
+  const height = effectivePlacementHeight(placement);
+  const roleMeta = FLOW_ROLE_META[placement.flowRole];
+  const RoleIcon = roleMeta.icon;
+  const computedZ = isFocusing || isSelected ? 10000 + placement.zIndex : 100 + placement.zIndex;
+
+  if (!isHydrated) {
+    return (
+      <div
+        ref={cardRef}
+        data-placement-id={placement.id}
+        data-tint={placement.tint}
+        className="absolute rounded-[var(--radius-md)]"
+        style={{
+          transform: `translate(${placement.x}px, ${placement.y}px)`,
+          width: placement.width,
+          height,
+          zIndex: computedZ,
+          backgroundColor: 'var(--leaf-bg)',
+          boxShadow: 'var(--shadow-leaf)'
+        }}
+      />
+    );
+  }
+
+  return (
+    <div
+      ref={cardRef}
+      data-placement-id={placement.id}
+      data-tint={placement.tint}
+      className={`group/leaf absolute flex flex-col rounded-[var(--radius-md)] select-none ${
+        isResonating ? 'cure-resonance' : ''
+      }`}
+      style={{
+        transform: `translate(${placement.x}px, ${placement.y}px)`,
+        width: placement.width,
+        minHeight: placement.isFolded ? CURE_CONSTANTS.LEAF_FOLDED_HEIGHT : CURE_CONSTANTS.LEAF_MIN_HEIGHT,
+        height: placement.isFolded
+          ? CURE_CONSTANTS.LEAF_FOLDED_HEIGHT
+          : placement.isAutoHeight
+            ? 'auto'
+            : Math.max(CURE_CONSTANTS.LEAF_MIN_HEIGHT, placement.height),
+        maxHeight: placement.isAutoHeight && !placement.isFolded ? CURE_CONSTANTS.LEAF_AUTO_MAX_HEIGHT : undefined,
+        zIndex: computedZ,
+        backgroundColor: 'var(--leaf-bg)',
+        boxShadow: isFocusing || isSelected ? 'var(--shadow-leaf-active)' : 'var(--shadow-leaf)',
+        opacity: placement.flowRole === 'excluded' && !isSelected && !isFocusing ? 0.72 : 1,
+        transition: isMoving ? 'none' : 'box-shadow 140ms var(--ease-out-silk), opacity 140ms var(--ease-out-silk)'
+      }}
+      onPointerEnter={() => setHoveredLeaf(placement.leafId)}
+      onPointerLeave={() => {
+        if (useUiStore.getState().hoveredLeafId === placement.leafId) setHoveredLeaf(null);
+      }}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        if (onThreadClick(e, placement.id)) return;
+        if (tool === 'grab') return;
+        if (isFocusing) {
+          e.stopPropagation();
+          return;
+        }
+        onStartDrag(e, placement.id);
+      }}
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        if (tool !== 'select') return;
+        if (placement.isFolded) {
+          updatePlacement(placement.id, { isFolded: false });
+        }
+        setFocusingPlacement(placement.id);
+      }}
+    >
+      {/* Subtle top strip: visible on hover, selection, focus, or folded */}
+      <div
+        className={`flex h-7 shrink-0 items-center justify-between gap-1 px-2.5 pt-1 text-[11.5px] text-ink-muted transition-opacity duration-150 ${
+          placement.isFolded || isSelected || isFocusing
+            ? 'opacity-100'
+            : 'opacity-0 group-hover/leaf:opacity-100'
+        }`}
+        style={{ cursor: isFocusing ? 'grab' : 'inherit' }}
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          if ((e.target as HTMLElement).closest('button')) return;
+          if (onThreadClick(e, placement.id)) return;
+          onStartDrag(e, placement.id);
+        }}
+      >
+        <div className="flex min-w-0 items-center gap-1">
+          <button
+            type="button"
+            title={placement.isFolded ? '展开' : '折叠'}
+            className="cure-wash flex h-5 w-5 items-center justify-center rounded-[var(--radius-xs)] text-ink-muted"
+            onClick={(e) => {
+              e.stopPropagation();
+              updatePlacement(placement.id, { isFolded: !placement.isFolded });
+              if (!placement.isFolded && isFocusing) setFocusingPlacement(null);
+            }}
+          >
+            {placement.isFolded ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+          </button>
+          <button
+            type="button"
+            title={`当前：${roleMeta.label}（点击切换文卷角色）`}
+            className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-1.5 py-0.5 text-[11px] font-medium"
+            style={{
+              color:
+                placement.flowRole === 'aside'
+                  ? 'var(--accent-seal)'
+                  : placement.flowRole === 'excluded'
+                    ? 'var(--ink-faint)'
+                    : 'var(--ink-muted)',
+              backgroundColor:
+                placement.flowRole === 'aside' ? 'var(--accent-seal-soft)' : 'transparent'
+            }}
+            onClick={(e) => {
+              e.stopPropagation();
+              updatePlacement(
+                placement.id,
+                { flowRole: roleMeta.next },
+                { recordUndo: true, label: '切换文卷角色' }
+              );
+            }}
+          >
+            <RoleIcon size={11.5} strokeWidth={1.7} />
+            <span>{roleMeta.label}</span>
+          </button>
+          {leaf.createdBy === 'ai' && (
+            <span
+              title="由 AI 助手生成"
+              className="inline-flex shrink-0 items-center gap-0.5 rounded bg-[var(--accent-indigo-soft)] px-1 py-0.5 text-[9.5px] font-medium text-[var(--accent-indigo)]"
+            >
+              <Sparkles size={9} />
+              AI
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-0.5">
+          {isFocusing && (
+            <button
+              type="button"
+              title={sourceMode ? '切回富文本' : '切换 Markdown 源码'}
+              className="cure-wash flex h-5 w-5 items-center justify-center rounded-[var(--radius-xs)]"
+              style={{ color: sourceMode ? 'var(--accent-seal)' : 'var(--ink-muted)' }}
+              onClick={(e) => {
+                e.stopPropagation();
+                setSourceMode((v) => !v);
+              }}
+            >
+              <Code2 size={12.5} strokeWidth={1.7} />
+            </button>
+          )}
+          <button
+            type="button"
+            title="查看双向链接与溯源"
+            className="cure-wash flex h-5 w-5 items-center justify-center rounded-[var(--radius-xs)] text-ink-muted"
+            onClick={(e) => {
+              e.stopPropagation();
+              useUiStore.getState().setInspectorLeafId(placement.leafId);
+            }}
+          >
+            <Link2 size={12} strokeWidth={1.7} />
+          </button>
+          <button
+            type="button"
+            title="从案台移除（卡片保留在库中）"
+            className="cure-wash flex h-5 w-5 items-center justify-center rounded-[var(--radius-xs)] text-ink-muted hover:text-[var(--sem-danger)]"
+            onClick={(e) => {
+              e.stopPropagation();
+              removePlacements([placement.id]);
+            }}
+          >
+            <X size={12.5} strokeWidth={1.7} />
+          </button>
+        </div>
+      </div>
+
+      {/* Body */}
+      {placement.isFolded ? (
+        <div className="truncate px-3.5 pb-2 text-[13.5px] font-semibold text-ink">
+          {leaf.title || '未命名卡片'}
+        </div>
+      ) : (
+        <div
+          ref={contentRef}
+          className={`flex-1 px-4 pt-0.5 pb-3.5 ${
+            isFocusing ? 'cursor-text overflow-y-auto select-text' : 'cure-leaf-body--idle'
+          }`}
+          onWheel={(e) => {
+            if (!isFocusing || !contentRef.current) return;
+            const el = contentRef.current;
+            if (el.scrollHeight > el.clientHeight + 2 && !e.ctrlKey && !e.metaKey) {
+              e.stopPropagation();
+            }
+          }}
+        >
+          {leaf.kind === 'widget' ? (
+            <InteractiveLeafSandbox leaf={leaf} interactive={!isLargeZoom} />
+          ) : isLargeZoom && !isFocusing ? (
+            <StaticLeafView markdown={leaf.contentMd} variant="large" />
+          ) : latchedEditor ? (
+            <CureEditor
+              leafId={placement.leafId}
+              variant={placement.flowRole === 'aside' ? 'aside' : 'card'}
+              autoFocus={isFocusing}
+              sourceMode={sourceMode && isFocusing}
+              onFocus={() => {
+                setFocusingPlacement(placement.id);
+                setTypingFocus(true);
+              }}
+              onBlur={() => setTypingFocus(false)}
+            />
+          ) : (
+            <StaticLeafView
+              markdown={leaf.contentMd}
+              variant={placement.flowRole === 'aside' ? 'aside' : 'card'}
+            />
+          )}
+        </div>
+      )}
+
+      {/* Clickable PDF/web source provenance jump-back */}
+      {!placement.isFolded && leaf.sourceId && sourceTitle && (
+        <div className="px-3.5 pb-2.5">
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              useUiStore.getState().openSource(leaf.sourceId!, {
+                page: leaf.sourcePage ?? undefined,
+                annotationId: leaf.sourceAnnotationId ?? undefined
+              });
+            }}
+            className="inline-flex max-w-full items-center gap-1 rounded-[var(--radius-xs)] bg-[var(--accent-indigo-soft)] px-2 py-0.5 text-[11px] text-[var(--accent-indigo)] hover:underline"
+          >
+            <BookOpen size={10.5} className="shrink-0" />
+            <span className="truncate">
+              {sourceTitle}
+              {leaf.sourcePage ? ` · P.${leaf.sourcePage}` : ''}
+            </span>
+          </button>
+        </div>
+      )}
+
+      {/* Aside hairline indicator on left edge */}
+      {placement.flowRole === 'aside' && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute top-2.5 bottom-2.5 left-0 w-[2.5px] rounded-r-full"
+          style={{ backgroundColor: 'var(--accent-seal)' }}
+        />
+      )}
+
+      {/* Resize handles (only when selected & not dragging) */}
+      {(isSelected || isFocusing) && !isMoving && (
+        <>
+          <ResizeHandle dir="e" onDown={(e) => onStartResize(e, placement.id, 'e')} />
+          <ResizeHandle dir="w" onDown={(e) => onStartResize(e, placement.id, 'w')} />
+          {!placement.isFolded && (
+            <>
+              <ResizeHandle dir="s" onDown={(e) => onStartResize(e, placement.id, 's')} />
+              <ResizeHandle dir="se" onDown={(e) => onStartResize(e, placement.id, 'se')} />
+              <ResizeHandle dir="sw" onDown={(e) => onStartResize(e, placement.id, 'sw')} />
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
+});
+
+function ResizeHandle({
+  dir,
+  onDown
+}: {
+  dir: 'e' | 'w' | 's' | 'se' | 'sw';
+  onDown: (e: React.PointerEvent) => void;
+}) {
+  const styles: Record<typeof dir, React.CSSProperties> = {
+    e: { top: 8, bottom: 8, right: -4, width: 8, cursor: 'ew-resize' },
+    w: { top: 8, bottom: 8, left: -4, width: 8, cursor: 'ew-resize' },
+    s: { left: 8, right: 8, bottom: -4, height: 8, cursor: 'ns-resize' },
+    se: { right: -5, bottom: -5, width: 12, height: 12, cursor: 'nwse-resize' },
+    sw: { left: -5, bottom: -5, width: 12, height: 12, cursor: 'nesw-resize' }
+  };
+  return (
+    <div
+      className="absolute"
+      style={styles[dir]}
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        onDown(e);
+      }}
+    />
+  );
+}

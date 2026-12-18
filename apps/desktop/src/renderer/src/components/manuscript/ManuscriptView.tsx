@@ -1,0 +1,592 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  BookOpen,
+  Code2,
+  Compass,
+  Link2,
+  ListTree,
+  Lock,
+  Plus,
+  RefreshCw,
+  Unlock
+} from 'lucide-react';
+import {
+  projectDeskToManuscript,
+  solveMarginaliaLayout,
+  type Folio,
+  type ManuscriptAsideItem,
+  type Placement,
+  type Thread
+} from '@cure/core';
+import { useVaultStore } from '../../store/vaultStore';
+import { useUiStore } from '../../store/uiStore';
+import { CureEditor } from '../../editor/CureEditor';
+import { InteractiveLeafSandbox } from '../widget/InteractiveLeafSandbox';
+
+export function ManuscriptView({ deskId }: { deskId: string }) {
+  const desk = useVaultStore((s) => s.desks.get(deskId));
+  const leaves = useVaultStore((s) => s.leaves);
+  const placementIds = useVaultStore((s) => s.placementIdsByDesk.get(deskId));
+  const folioIds = useVaultStore((s) => s.folioIdsByDesk.get(deskId));
+  const threadIds = useVaultStore((s) => s.threadIdsByDesk.get(deskId));
+  const allPlacements = useVaultStore((s) => s.placements);
+  const allFolios = useVaultStore((s) => s.folios);
+  const allThreads = useVaultStore((s) => s.threads);
+  const sources = useVaultStore((s) => s.sources);
+
+  const renameDesk = useVaultStore((s) => s.renameDesk);
+  const setDeskFlowMode = useVaultStore((s) => s.setDeskFlowMode);
+  const reorderPlacementInManuscript = useVaultStore((s) => s.reorderPlacementInManuscript);
+  const updatePlacement = useVaultStore((s) => s.updatePlacement);
+  const createLeafOnDesk = useVaultStore((s) => s.createLeafOnDesk);
+  const splitPlacementAfter = useVaultStore((s) => s.splitPlacementAfter);
+
+  const outlineOpen = useUiStore((s) => s.outlineOpen);
+  const toggleOutline = useUiStore((s) => s.toggleOutline);
+  const hoveredLeafId = useUiStore((s) => s.hoveredLeafId);
+  const setHoveredLeaf = useUiStore((s) => s.setHoveredLeaf);
+  const requestScrollToPlacement = useUiStore((s) => s.requestScrollToPlacement);
+  const setViewMode = useUiStore((s) => s.setViewMode);
+  const setTypingFocus = useUiStore((s) => s.setTypingFocus);
+  const setInspectorLeafId = useUiStore((s) => s.setInspectorLeafId);
+  const openSource = useUiStore((s) => s.openSource);
+
+  const [sourceLeafIds, setSourceLeafIds] = useState<Set<string>>(() => new Set());
+  const [editingBridgeId, setEditingBridgeId] = useState<string | null>(null);
+  const [titleDraft, setTitleDraft] = useState(desk?.title ?? '');
+  const [marginaliaTops, setMarginaliaTops] = useState<Map<string, number>>(() => new Map());
+
+  const streamRef = useRef<HTMLDivElement | null>(null);
+  const titleRef = useRef<HTMLTextAreaElement | null>(null);
+  const bodyElMap = useRef<Map<string, HTMLElement>>(new Map());
+  const asideElMap = useRef<Map<string, HTMLElement>>(new Map());
+
+  useEffect(() => {
+    setTitleDraft(desk?.title ?? '');
+  }, [desk?.id, desk?.title]);
+
+  const resizeTitle = useCallback(() => {
+    const el = titleRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  }, []);
+
+  useEffect(() => {
+    resizeTitle();
+  }, [titleDraft, resizeTitle]);
+
+  const projection = useMemo(() => {
+    if (!desk) return null;
+    const placements: Placement[] = [];
+    for (const id of placementIds ?? []) {
+      const p = allPlacements.get(id);
+      if (p) placements.push(p);
+    }
+    const folios: Folio[] = [];
+    for (const id of folioIds ?? []) {
+      const f = allFolios.get(id);
+      if (f) folios.push(f);
+    }
+    const threads: Thread[] = [];
+    for (const id of threadIds ?? []) {
+      const t = allThreads.get(id);
+      if (t) threads.push(t);
+    }
+    return projectDeskToManuscript({ desk, placements, folios, threads, leavesById: leaves });
+  }, [desk, placementIds, folioIds, threadIds, allPlacements, allFolios, allThreads, leaves]);
+
+  const allAsides = useMemo(() => {
+    if (!projection) return [] as Array<{ aside: ManuscriptAsideItem; anchorId: string }>;
+    const list: Array<{ aside: ManuscriptAsideItem; anchorId: string }> = [];
+    for (const bi of projection.flatBody) {
+      for (const a of bi.asides) {
+        list.push({ aside: a, anchorId: bi.placement.id });
+      }
+    }
+    return list;
+  }, [projection]);
+
+  // 1D greedy collision-resolved positioning for right-gutter Tufte marginalia
+  const recomputeMarginalia = useCallback(() => {
+    const container = streamRef.current;
+    if (!container || allAsides.length === 0) {
+      setMarginaliaTops(new Map());
+      return;
+    }
+    const cRect = container.getBoundingClientRect();
+    const inputs = allAsides.map(({ aside, anchorId }) => {
+      const anchorEl = bodyElMap.current.get(anchorId);
+      const asideEl = asideElMap.current.get(aside.placement.id);
+      const anchorTop = anchorEl ? anchorEl.getBoundingClientRect().top - cRect.top : 0;
+      const height = asideEl ? asideEl.offsetHeight : 100;
+      return { id: aside.placement.id, anchorTop: Math.max(0, anchorTop), height };
+    });
+    const solved = solveMarginaliaLayout(inputs);
+    setMarginaliaTops(new Map(solved.map((s) => [s.id, s.top])));
+  }, [allAsides]);
+
+  useEffect(() => {
+    let rafId = requestAnimationFrame(() => {
+      resizeTitle();
+      recomputeMarginalia();
+    });
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        resizeTitle();
+        recomputeMarginalia();
+      });
+    });
+    if (streamRef.current) ro.observe(streamRef.current);
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
+  }, [recomputeMarginalia, resizeTitle, projection?.flatBody.length]);
+
+  const focusLeafByIndex = useCallback(
+    (idx: number) => {
+      if (!projection) return;
+      const target = projection.flatBody[idx];
+      if (!target) return;
+      const el = bodyElMap.current.get(target.placement.id);
+      const editable = el?.querySelector<HTMLElement>('.ProseMirror');
+      editable?.focus();
+    },
+    [projection]
+  );
+
+  if (!desk || !projection) return null;
+
+  const isCurated = desk.flowMode === 'curated';
+
+  return (
+    <div className="@container relative flex h-full w-full flex-col bg-paper">
+      {/* Subtle sticky status/order bar */}
+      <div className="cure-no-print cure-focus-fade flex h-10 shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-[var(--hairline)] bg-paper/92 px-3 text-[12px] whitespace-nowrap text-ink-muted backdrop-blur-md">
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={toggleOutline}
+            aria-pressed={outlineOpen}
+            className="cure-wash inline-flex shrink-0 items-center gap-1.5 rounded-[var(--radius-xs)] px-2 py-1 whitespace-nowrap text-ink-secondary"
+            style={{ backgroundColor: outlineOpen ? 'var(--wash-hover)' : undefined }}
+          >
+            <ListTree size={14} strokeWidth={1.65} />
+            <span>大纲</span>
+          </button>
+
+          <button
+            type="button"
+            title={
+              isCurated
+                ? '已锁定文序：拖动案台卡片不会打乱当前长文顺序（点击切回自动跟随）'
+                : '自动跟随案台：按文脉连线、分组与 Z 字排布实时生成顺序（点击锁定）'
+            }
+            onClick={() => setDeskFlowMode(desk.id, isCurated ? 'spatial' : 'curated', false)}
+            className="cure-wash inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-xs)] px-2 py-1 font-medium whitespace-nowrap"
+            style={{
+              color: isCurated ? 'var(--accent-seal)' : 'var(--ink-secondary)',
+              backgroundColor: isCurated ? 'var(--accent-seal-soft)' : 'var(--wash-subtle)'
+            }}
+          >
+            {isCurated ? <Lock size={12.5} /> : <Unlock size={12.5} />}
+            <span>{isCurated ? '文序已锁定' : '跟随案台'}</span>
+          </button>
+
+          {isCurated && (
+            <button
+              type="button"
+              title="按当前案台的空间位置与文脉重新排列"
+              onClick={() => setDeskFlowMode(desk.id, 'curated', true)}
+              className="cure-wash inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-xs)] px-2 py-1 whitespace-nowrap text-ink-muted"
+            >
+              <RefreshCw size={12} />
+              <span>按案台重排</span>
+            </button>
+          )}
+
+          {projection.hasSpineCycle && (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-xs)] bg-[var(--sem-warning-soft)] px-2 py-0.5 text-[11.5px] whitespace-nowrap text-[var(--sem-warning)]">
+              <AlertTriangle size={12} />
+              文脉存在环路，已按坐标断环
+            </span>
+          )}
+        </div>
+
+        <div className="cure-tabular flex shrink-0 items-center gap-2.5 whitespace-nowrap">
+          <span>
+            {projection.totalCjkChars} 字
+            {projection.totalLatinWords > 0 && (
+              <span className="hidden @[500px]:inline"> · {projection.totalLatinWords} 词</span>
+            )}
+          </span>
+          <span>{projection.flatBody.length} 节</span>
+          {allAsides.length > 0 && <span className="hidden @[440px]:inline">{allAsides.length} 眉批</span>}
+          {projection.excludedCount > 0 && <span className="hidden @[480px]:inline">{projection.excludedCount} 旁置</span>}
+        </div>
+      </div>
+
+      {/* Main area: optional outline + centered manuscript stream + Tufte marginalia gutter */}
+      <div className="relative flex min-h-0 flex-1">
+        {outlineOpen && (
+          <aside className="cure-no-print w-56 shrink-0 overflow-y-auto border-r border-[var(--hairline)] bg-shell/60 px-2.5 py-3">
+            <div className="mb-2 px-2 text-[11px] font-medium tracking-wider text-ink-muted uppercase">
+              文卷大纲（可调序）
+            </div>
+            {projection.chapters.map((chap) => (
+              <div key={chap.id} className="mb-3">
+                {chap.title && (
+                  <div className="mb-1 truncate px-2 text-[12px] font-semibold text-ink-secondary">
+                    {chap.title}
+                  </div>
+                )}
+                {chap.items.map((item) => (
+                  <div
+                    key={item.placement.id}
+                    className="group/out cure-wash flex items-center justify-between gap-1 rounded-[var(--radius-xs)] px-2 py-1 text-[12.5px] text-ink"
+                    onMouseEnter={() => setHoveredLeaf(item.leaf.id)}
+                    onMouseLeave={() => setHoveredLeaf(null)}
+                  >
+                    <button
+                      type="button"
+                      className="min-w-0 flex-1 truncate text-left"
+                      onClick={() => {
+                        bodyElMap.current
+                          .get(item.placement.id)
+                          ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        requestScrollToPlacement(item.placement.id);
+                      }}
+                    >
+                      <span className="cure-tabular mr-1.5 text-[11px] text-ink-faint">
+                        {item.index + 1}.
+                      </span>
+                      {item.leaf.title || '未命名卡片'}
+                    </button>
+                    <div className="flex shrink-0 items-center opacity-0 group-hover/out:opacity-100">
+                      <button
+                        type="button"
+                        disabled={item.index === 0}
+                        title="上移"
+                        className="p-0.5 text-ink-muted disabled:opacity-25"
+                        onClick={() =>
+                          reorderPlacementInManuscript(desk.id, item.placement.id, item.index - 1)
+                        }
+                      >
+                        <ArrowUp size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={item.index === projection.flatBody.length - 1}
+                        title="下移"
+                        className="p-0.5 text-ink-muted disabled:opacity-25"
+                        onClick={() =>
+                          reorderPlacementInManuscript(desk.id, item.placement.id, item.index + 1)
+                        }
+                      >
+                        <ArrowDown size={12} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </aside>
+        )}
+
+        {/* Scrollable editorial sheet */}
+        <div className="cure-manuscript-scroll flex-1">
+          <div className="mx-auto flex w-full max-w-[1040px] justify-center gap-10 px-6 pt-10 pb-32 @[640px]:px-8 @[640px]:pt-12">
+            {/* Primary 680px continuous manuscript column */}
+            <article ref={streamRef} className="relative w-full max-w-[680px] min-w-0">
+              {/* Editable auto-wrapping document title */}
+              <textarea
+                ref={titleRef}
+                rows={1}
+                aria-label="文卷标题"
+                value={titleDraft}
+                onChange={(e) => setTitleDraft(e.target.value)}
+                onBlur={() => renameDesk(desk.id, titleDraft.trim() || '未命名案台')}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    (e.target as HTMLTextAreaElement).blur();
+                    focusLeafByIndex(0);
+                  }
+                }}
+                placeholder="输入文卷标题…"
+                className="mb-7 block w-full resize-none overflow-hidden border-none bg-transparent text-[24px] leading-[1.3] font-semibold tracking-tight text-ink placeholder:text-ink-faint focus-visible:shadow-none focus-visible:outline-none @[560px]:mb-8 @[560px]:text-[30px] @[560px]:leading-[1.25]"
+                style={{ fontFamily: 'var(--font-reading)' }}
+              />
+
+              {projection.chapters.length === 0 ? (
+                <div className="rounded-[var(--radius-md)] border border-dashed border-[var(--hairline-strong)] px-6 py-12 text-center text-ink-muted">
+                  <p className="text-[14.5px]">当前案台尚无设为「正文」的卡片。</p>
+                  <button
+                    type="button"
+                    className="mt-4 inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-seal)] px-3.5 py-1.5 text-[13px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)]"
+                    onClick={() => createLeafOnDesk(desk.id, { flowRole: 'body', focus: false })}
+                  >
+                    <Plus size={14} />
+                    新建第一节
+                  </button>
+                </div>
+              ) : (
+                projection.chapters.map((chapter) => (
+                  <section key={chapter.id} className="mb-10">
+                    {chapter.title && (
+                      <h2
+                        className="mb-5 border-b border-[var(--hairline)] pb-2 text-[20px] font-semibold tracking-tight text-ink-secondary"
+                        style={{ fontFamily: 'var(--font-reading)' }}
+                      >
+                        {chapter.title}
+                      </h2>
+                    )}
+
+                    <div className="flex flex-col gap-6">
+                      {chapter.items.map((item) => {
+                        const isResonating = hoveredLeafId === item.leaf.id;
+                        const isSource = sourceLeafIds.has(item.leaf.id);
+                        return (
+                          <div
+                            key={item.placement.id}
+                            ref={(el) => {
+                              if (el) bodyElMap.current.set(item.placement.id, el);
+                              else bodyElMap.current.delete(item.placement.id);
+                            }}
+                            className="group/seg relative rounded-[var(--radius-sm)] px-3 py-1.5 -mx-3 transition-colors duration-150"
+                            style={{
+                              backgroundColor: isResonating ? 'var(--wash-subtle)' : 'transparent',
+                              boxShadow: isResonating
+                                ? 'inset 2.5px 0 0 var(--accent-seal)'
+                                : 'inset 2.5px 0 0 transparent'
+                            }}
+                            onMouseEnter={() => setHoveredLeaf(item.leaf.id)}
+                            onMouseLeave={() => {
+                              if (useUiStore.getState().hoveredLeafId === item.leaf.id) {
+                                setHoveredLeaf(null);
+                              }
+                            }}
+                          >
+                            {/* Subtle segment gutter actions on hover — parked above the card top-right so it never blocks prose */}
+                            <div className="cure-no-print pointer-events-none absolute -top-3.5 right-1.5 z-10 flex items-center gap-0.5 rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper/95 px-1 py-0.5 opacity-0 shadow-xs backdrop-blur-sm transition-opacity group-hover/seg:pointer-events-auto group-hover/seg:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
+                              <button
+                                type="button"
+                                title="添加本卷专属过渡句（不改原卡片）"
+                                className="cure-wash rounded px-1.5 py-0.5 text-[11px] text-ink-muted"
+                                onClick={() =>
+                                  setEditingBridgeId(
+                                    editingBridgeId === item.placement.id ? null : item.placement.id
+                                  )
+                                }
+                              >
+                                过渡句
+                              </button>
+                              <button
+                                type="button"
+                                title={isSource ? '切回富文本' : 'Markdown 源码'}
+                                className="cure-wash rounded p-1 text-ink-muted"
+                                style={{ color: isSource ? 'var(--accent-seal)' : undefined }}
+                                onClick={() =>
+                                  setSourceLeafIds((prev) => {
+                                    const next = new Set(prev);
+                                    if (next.has(item.leaf.id)) next.delete(item.leaf.id);
+                                    else next.add(item.leaf.id);
+                                    return next;
+                                  })
+                                }
+                              >
+                                <Code2 size={12.5} />
+                              </button>
+                              <button
+                                type="button"
+                                title="查看双向链接与溯源"
+                                className="cure-wash rounded p-1 text-ink-muted"
+                                onClick={() => setInspectorLeafId(item.leaf.id)}
+                              >
+                                <Link2 size={12.5} />
+                              </button>
+                              <button
+                                type="button"
+                                title="在案台上定位此卡片"
+                                className="cure-wash rounded p-1 text-ink-muted"
+                                onClick={() => {
+                                  if (useUiStore.getState().viewMode === 'manuscript') {
+                                    setViewMode('split');
+                                  }
+                                  requestScrollToPlacement(item.placement.id);
+                                }}
+                              >
+                                <Compass size={12.5} />
+                              </button>
+                            </div>
+
+                            {/* Optional per-manuscript bridgeNote */}
+                            {(item.placement.bridgeNote || editingBridgeId === item.placement.id) && (
+                              <input
+                                value={item.placement.bridgeNote}
+                                autoFocus={editingBridgeId === item.placement.id}
+                                placeholder="写一句仅属本篇文卷的过渡句…"
+                                onChange={(e) =>
+                                  updatePlacement(item.placement.id, { bridgeNote: e.target.value })
+                                }
+                                onBlur={() => setEditingBridgeId(null)}
+                                className="mb-2 w-full border-l-2 border-[var(--hairline-strong)] bg-transparent pl-3 text-[13.5px] italic text-ink-muted placeholder:text-ink-faint focus-visible:shadow-none focus-visible:outline-none"
+                              />
+                            )}
+
+                            {/* Live Yjs-bound editor (or sandboxed Interactive Leaf widget) */}
+                            {item.leaf.createdBy === 'ai' && (
+                              <span className="mb-1 inline-flex items-center rounded bg-[var(--accent-indigo-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-indigo)]">
+                                AI 生成
+                              </span>
+                            )}
+                            {item.leaf.kind === 'widget' ? (
+                              <div className="rounded-[var(--radius-md)] border border-[var(--hairline)] bg-paper p-3.5" style={{ boxShadow: 'var(--shadow-leaf)' }}>
+                                <InteractiveLeafSandbox leaf={item.leaf} />
+                              </div>
+                            ) : (
+                              <CureEditor
+                                leafId={item.leaf.id}
+                                variant="manuscript"
+                                sourceMode={isSource}
+                                placeholder="继续书写这一节（Ctrl+Shift+Enter 可在此拆为两张卡片）…"
+                                onFocus={() => setTypingFocus(true)}
+                                onBlur={() => setTypingFocus(false)}
+                                onNavigatePrev={() => focusLeafByIndex(item.index - 1)}
+                                onNavigateNext={() => focusLeafByIndex(item.index + 1)}
+                                onSplitAtCursor={(before, after) => {
+                                  splitPlacementAfter(item.placement.id, before, after);
+                                }}
+                              />
+                            )}
+
+                            {/* Clickable source provenance jump-back badge */}
+                            {item.leaf.sourceId && sources.get(item.leaf.sourceId) && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openSource(item.leaf.sourceId!, {
+                                    page: item.leaf.sourcePage ?? undefined,
+                                    annotationId: item.leaf.sourceAnnotationId ?? undefined
+                                  })
+                                }
+                                className="cure-no-print mt-1.5 inline-flex max-w-full items-center gap-1 rounded bg-[var(--accent-indigo-soft)] px-2 py-0.5 text-[11px] text-[var(--accent-indigo)] hover:underline"
+                              >
+                                <BookOpen size={11} className="shrink-0" />
+                                <span className="truncate">
+                                  溯源：{sources.get(item.leaf.sourceId)!.title}
+                                  {item.leaf.sourcePage ? ` · 第 ${item.leaf.sourcePage} 页` : ''}
+                                </span>
+                              </button>
+                            )}
+
+                            {/* Compact inline aside cards when manuscript pane is narrower than 960px */}
+                            {item.asides.length > 0 && (
+                              <div className="mt-3 flex flex-col gap-2 @[960px]:hidden">
+                                {item.asides.map((a) => (
+                                  <AsideCard key={a.placement.id} aside={a} />
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                ))
+              )}
+
+              {/* Quick append new Leaf at end of manuscript */}
+              <div className="cure-no-print mt-10 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const last = projection.flatBody[projection.flatBody.length - 1]?.placement;
+                    createLeafOnDesk(desk.id, {
+                      x: last ? last.x : 120,
+                      y: last ? last.y + (last.height > 0 ? last.height : 200) + 36 : 120,
+                      folioId: last?.folioId ?? null,
+                      flowRole: 'body',
+                      focus: false
+                    });
+                  }}
+                  className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--hairline)] px-3.5 py-1.5 text-[13px] text-ink-secondary"
+                >
+                  <Plus size={14} />
+                  续写新的一节
+                </button>
+              </div>
+            </article>
+
+            {/* Right-gutter Tufte-style Marginalia (visible when manuscript pane >= 960px) */}
+            {allAsides.length > 0 && (
+              <aside className="relative hidden w-[248px] shrink-0 @[960px]:block">
+                <div className="mb-3 text-[11px] font-medium tracking-wider text-ink-muted uppercase">
+                  眉批 · 旁注
+                </div>
+                {allAsides.map(({ aside }) => (
+                  <div
+                    key={aside.placement.id}
+                    ref={(el) => {
+                      if (el) asideElMap.current.set(aside.placement.id, el);
+                      else asideElMap.current.delete(aside.placement.id);
+                    }}
+                    className="absolute right-0 left-0 transition-[top] duration-200 ease-out"
+                    style={{ top: marginaliaTops.get(aside.placement.id) ?? 0 }}
+                    onMouseEnter={() => setHoveredLeaf(aside.leaf.id)}
+                    onMouseLeave={() => setHoveredLeaf(null)}
+                  >
+                    <AsideCard aside={aside} />
+                  </div>
+                ))}
+              </aside>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AsideCard({ aside }: { aside: ManuscriptAsideItem }) {
+  const sourceTitle = useVaultStore((s) =>
+    aside.leaf.sourceId ? s.sources.get(aside.leaf.sourceId)?.title ?? null : null
+  );
+  return (
+    <div
+      data-tint={aside.placement.tint}
+      className="rounded-[var(--radius-sm)] border-l-2 border-[var(--accent-seal)] px-3 py-2 text-[12.5px]"
+      style={{ backgroundColor: 'var(--leaf-bg)', boxShadow: 'var(--shadow-leaf)' }}
+    >
+      {aside.relationLabel && (
+        <div className="mb-1 text-[10.5px] font-semibold tracking-wide text-[var(--accent-seal)]">
+          {aside.relationLabel}
+        </div>
+      )}
+      <CureEditor leafId={aside.leaf.id} variant="aside" placeholder="写入眉批…" />
+      {aside.leaf.sourceId && sourceTitle && (
+        <button
+          type="button"
+          onClick={() =>
+            useUiStore.getState().openSource(aside.leaf.sourceId!, {
+              page: aside.leaf.sourcePage ?? undefined,
+              annotationId: aside.leaf.sourceAnnotationId ?? undefined
+            })
+          }
+          className="cure-no-print mt-1.5 inline-flex max-w-full items-center gap-1 text-[10.5px] text-[var(--accent-indigo)] hover:underline"
+        >
+          <BookOpen size={10} className="shrink-0" />
+          <span className="truncate">
+            {sourceTitle}
+            {aside.leaf.sourcePage ? ` · P.${aside.leaf.sourcePage}` : ''}
+          </span>
+        </button>
+      )}
+    </div>
+  );
+}

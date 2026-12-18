@@ -1,0 +1,44 @@
+import { resolve } from 'node:path';
+import { defineConfig } from 'electron-vite';
+import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
+
+export default defineConfig({
+  main: {
+    build: {
+      externalizeDeps: {
+        exclude: ['@cure/core', '@cure/sync-protocol']
+      },
+      rollupOptions: {
+        external: ['node:sqlite'],
+        input: {
+          index: resolve(__dirname, 'src/main/index.ts'),
+          dbWorker: resolve(__dirname, 'src/main/db/worker.ts')
+        }
+      }
+    }
+  },
+  preload: {
+    build: {
+      externalizeDeps: true,
+      rollupOptions: {
+        input: {
+          index: resolve(__dirname, 'src/preload/index.ts')
+        },
+        output: {
+          format: 'cjs',
+          entryFileNames: '[name].cjs'
+        }
+      }
+    }
+  },
+  renderer: {
+    root: resolve(__dirname, 'src/renderer'),
+    resolve: {
+      alias: {
+        '@renderer': resolve(__dirname, 'src/renderer/src')
+      }
+    },
+    plugins: [react(), tailwindcss()]
+  }
+});

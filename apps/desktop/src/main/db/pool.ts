@@ -1,0 +1,155 @@
+import { Worker } from 'node:worker_threads';
+import path from 'node:path';
+
+interface PendingJob {
+  id: number;
+  payload: Record<string, unknown>;
+  resolve: (value: unknown) => void;
+  reject: (err: Error) => void;
+}
+
+interface WorkerSlot {
+  role: 'reader' | 'writer';
+  worker: Worker;
+  busy: PendingJob | null;
+}
+
+/**
+ * 2 Reader + 1 Writer SQLite WAL worker_threads pool with automatic respawn
+ * and coordinated shutdown across every worker handle.
+ */
+export class SqlitePool {
+  private readonly workerScript: string;
+  private readonly dbPath: string;
+  private writer: WorkerSlot | null = null;
+  private readers: WorkerSlot[] = [];
+  private readQueue: PendingJob[] = [];
+  private writeQueue: PendingJob[] = [];
+  private nextId = 1;
+  private closed = false;
+
+  constructor(dbPath: string, workerScript = path.join(__dirname, 'dbWorker.js')) {
+    this.dbPath = dbPath;
+    this.workerScript = workerScript;
+  }
+
+  private spawn(role: 'reader' | 'writer'): WorkerSlot {
+    const worker = new Worker(this.workerScript, {
+      workerData: { role, dbPath: this.dbPath }
+    });
+    const slot: WorkerSlot = { role, worker, busy: null };
+
+    worker.on('message', (msg: { id: number; ok: boolean; result?: unknown; error?: string }) => {
+      const job = slot.busy;
+      if (!job || job.id !== msg.id) return;
+      slot.busy = null;
+      if (msg.ok) job.resolve(msg.result);
+      else job.reject(new Error(msg.error ?? 'SQLite worker error'));
+      this.pump();
+    });
+
+    worker.on('exit', (code) => {
+      if (slot.busy) {
+        slot.busy.reject(new Error(`SQLite ${role} worker exited unexpectedly (code ${code})`));
+        slot.busy = null;
+      }
+      if (this.closed) return;
+      if (role === 'writer') {
+        this.writer = this.spawn('writer');
+      } else {
+        const idx = this.readers.indexOf(slot);
+        if (idx !== -1) this.readers[idx] = this.spawn('reader');
+      }
+      this.pump();
+    });
+
+    worker.on('error', (err) => {
+      if (slot.busy) {
+        slot.busy.reject(err);
+        slot.busy = null;
+      }
+    });
+
+    return slot;
+  }
+
+  private sendDirect(slot: WorkerSlot, payload: Record<string, unknown>): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      const job: PendingJob = { id: this.nextId++, payload, resolve, reject };
+      slot.busy = job;
+      slot.worker.postMessage({ id: job.id, ...payload });
+    });
+  }
+
+  async open(): Promise<void> {
+    this.closed = false;
+    this.writer = this.spawn('writer');
+    // Writer must finish creating DB, setting WAL, and running migrations before readers attach
+    await this.sendDirect(this.writer, { op: 'open' });
+    this.readers = [this.spawn('reader'), this.spawn('reader')];
+    await Promise.all(this.readers.map((r) => this.sendDirect(r, { op: 'open' })));
+  }
+
+  private enqueue(role: 'reader' | 'writer', payload: Record<string, unknown>): Promise<unknown> {
+    if (this.closed) {
+      return Promise.reject(new Error('SqlitePool is closed'));
+    }
+    return new Promise((resolve, reject) => {
+      const job: PendingJob = { id: this.nextId++, payload, resolve, reject };
+      if (role === 'reader') this.readQueue.push(job);
+      else this.writeQueue.push(job);
+      this.pump();
+    });
+  }
+
+  private pump(): void {
+    if (this.writer && !this.writer.busy && this.writeQueue.length > 0) {
+      const job = this.writeQueue.shift()!;
+      this.writer.busy = job;
+      this.writer.worker.postMessage({ id: job.id, ...job.payload });
+    }
+    for (const reader of this.readers) {
+      if (!reader.busy && this.readQueue.length > 0) {
+        const job = this.readQueue.shift()!;
+        reader.busy = job;
+        reader.worker.postMessage({ id: job.id, ...job.payload });
+      }
+    }
+  }
+
+  query<T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> {
+    return this.enqueue('reader', { op: 'query', sql, params }) as Promise<T[]>;
+  }
+
+  queryOnWriter<T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> {
+    return this.enqueue('writer', { op: 'query', sql, params }) as Promise<T[]>;
+  }
+
+  run(sql: string, params: unknown[] = []): Promise<{ changes: number; lastInsertRowid: number }> {
+    return this.enqueue('writer', { op: 'run', sql, params }) as Promise<{
+      changes: number;
+      lastInsertRowid: number;
+    }>;
+  }
+
+  execute(statements: Array<{ sql: string; params?: unknown[] }>): Promise<void> {
+    if (statements.length === 0) return Promise.resolve();
+    return this.enqueue('writer', { op: 'execute', statements }) as Promise<void>;
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    const all = [...this.readers, ...(this.writer ? [this.writer] : [])];
+    await Promise.allSettled(
+      all.map(async (slot) => {
+        if (!slot.busy) {
+          await this.sendDirect(slot, { op: 'close' }).catch(() => {});
+        }
+        await slot.worker.terminate();
+      })
+    );
+    this.readers = [];
+    this.writer = null;
+  }
+}

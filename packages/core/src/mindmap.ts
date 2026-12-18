@@ -1,0 +1,330 @@
+/**
+ * Live horizontal tidy-tree Mindmap projection of a Cure Desk.
+ * Powered by `d3-hierarchy` (ISC) and `d3-path` (ISC).
+ *
+ * Hierarchy: Desk (root) -> nested Folios -> `spine` DAG forest of Placements
+ * (cycles broken deterministically via Z-order). Editing the mindmap mutates
+ * real Folios, Leaves, Placements, and `spine` Threads so Desk, Split,
+ * Manuscript, and Mindmap stay a single source of truth.
+ */
+
+import { hierarchy, tree } from 'd3-hierarchy';
+import { path as d3Path } from 'd3-path';
+import { CURE_CONSTANTS, type Desk, type FlowRole, type Folio, type Leaf, type LeafTint, type Placement, type Thread } from './types';
+
+export type MindmapNodeKind = 'desk' | 'folio' | 'placement';
+
+export interface MindmapNodeData {
+  id: string; // 'desk:<id>' | 'folio:<id>' | 'place:<id>'
+  entityId: string;
+  kind: MindmapNodeKind;
+  label: string;
+  subtitle?: string;
+  tint: LeafTint;
+  flowRole?: FlowRole;
+  leafId?: string;
+  depth: number;
+  width: number;
+  height: number;
+  collapsed: boolean;
+  hiddenChildCount: number;
+  children?: MindmapNodeData[];
+}
+
+export interface MindmapLayoutNode extends Omit<MindmapNodeData, 'children'> {
+  x: number; // left edge
+  y: number; // top edge
+  cx: number;
+  cy: number;
+}
+
+export interface MindmapLayoutEdge {
+  id: string;
+  sourceId: string;
+  targetId: string;
+  d: string;
+  tint: LeafTint;
+  isAside: boolean;
+}
+
+export interface MindmapProjection {
+  nodes: MindmapLayoutNode[];
+  edges: MindmapLayoutEdge[];
+  bounds: { minX: number; minY: number; maxX: number; maxY: number };
+}
+
+function estimateNodeSize(label: string, kind: MindmapNodeKind): { width: number; height: number } {
+  // Approximate visual width counting CJK glyphs as ~1.85 Latin chars
+  let units = 0;
+  for (const ch of label) {
+    units += /[\u3000-\u9fff\uf900-\ufaff\uff00-\uffef]/.test(ch) ? 1.85 : 1;
+  }
+  const minW = kind === 'desk' ? 180 : kind === 'folio' ? 156 : 168;
+  const maxW = kind === 'desk' ? 280 : 250;
+  const charPx = kind === 'desk' ? 8.8 : 7.6;
+  const padX = kind === 'desk' ? 40 : 32;
+  const rawW = Math.max(minW, units * charPx + padX);
+  const width = Math.min(maxW, Math.round(rawW));
+  const lines = Math.max(1, Math.min(3, Math.ceil(rawW / maxW)));
+  const height = (kind === 'desk' ? 48 : 36) + (lines - 1) * 18;
+  return { width, height };
+}
+
+function compareZOrder(a: { x: number; y: number }, b: { x: number; y: number }): number {
+  if (Math.abs(a.y - b.y) <= CURE_CONSTANTS.ROW_CLUSTER_TOLERANCE_PX) {
+    return a.x - b.x;
+  }
+  return a.y - b.y;
+}
+
+function countDescendants(node: MindmapNodeData): number {
+  if (!node.children || node.children.length === 0) return 0;
+  let total = node.children.length;
+  for (const c of node.children) total += countDescendants(c);
+  return total;
+}
+
+function applyCollapse(node: MindmapNodeData, collapsedIds: ReadonlySet<string>): MindmapNodeData {
+  if (!node.children || node.children.length === 0) return node;
+  if (collapsedIds.has(node.id)) {
+    return {
+      ...node,
+      collapsed: true,
+      hiddenChildCount: countDescendants(node),
+      children: []
+    };
+  }
+  return {
+    ...node,
+    children: node.children.map((c) => applyCollapse(c, collapsedIds))
+  };
+}
+
+export function projectDeskToMindmap(params: {
+  desk: Desk;
+  folios: readonly Folio[];
+  placements: readonly Placement[];
+  threads: readonly Thread[];
+  leavesById: ReadonlyMap<string, Leaf>;
+  collapsedIds?: ReadonlySet<string>;
+}): MindmapProjection {
+  const { desk, leavesById } = params;
+  const collapsedIds = params.collapsedIds ?? new Set<string>();
+  const activeFolios = params.folios.filter((f) => f.deskId === desk.id && f.deletedAtHlc === null);
+  const activePlacements = params.placements.filter(
+    (p) => p.deskId === desk.id && p.deletedAtHlc === null && p.flowRole !== 'excluded'
+  );
+  const activeSpines = params.threads.filter(
+    (t) =>
+      t.deskId === desk.id &&
+      t.deletedAtHlc === null &&
+      t.kind === 'spine' &&
+      t.fromType === 'placement' &&
+      t.toType === 'placement'
+  );
+
+  const placementById = new Map(activePlacements.map((p) => [p.id, p]));
+  const folioById = new Map(activeFolios.map((f) => [f.id, f]));
+
+  // Build spine parent -> children map scoped to active placements (single parent per node to stay a tree)
+  const spineChildren = new Map<string, Placement[]>();
+  const hasSpineParent = new Set<string>();
+  const sortedSpines = [...activeSpines].sort((a, b) => {
+    const pa = placementById.get(a.fromId);
+    const pb = placementById.get(b.fromId);
+    if (!pa || !pb) return 0;
+    return compareZOrder(pa, pb);
+  });
+  for (const t of sortedSpines) {
+    if (t.fromId === t.toId) continue;
+    const fromP = placementById.get(t.fromId);
+    const toP = placementById.get(t.toId);
+    if (!fromP || !toP) continue;
+    if (hasSpineParent.has(toP.id)) continue;
+    // Keep spine tree inside the same folio when both belong to different folios so chapters stay crisp
+    if (fromP.folioId !== toP.folioId) continue;
+    const list = spineChildren.get(fromP.id) ?? [];
+    list.push(toP);
+    spineChildren.set(fromP.id, list);
+    hasSpineParent.add(toP.id);
+  }
+
+  const visitedPlacements = new Set<string>();
+  const buildPlacementNode = (p: Placement, depth: number): MindmapNodeData => {
+    visitedPlacements.add(p.id);
+    const leaf = leavesById.get(p.leafId);
+    const label = (leaf?.title || '未命名卡片').trim();
+    const { width, height } = estimateNodeSize(label, 'placement');
+    const rawKids = [...(spineChildren.get(p.id) ?? [])].sort(compareZOrder);
+    const children: MindmapNodeData[] = [];
+    for (const kid of rawKids) {
+      if (visitedPlacements.has(kid.id)) continue;
+      children.push(buildPlacementNode(kid, depth + 1));
+    }
+    return {
+      id: `place:${p.id}`,
+      entityId: p.id,
+      kind: 'placement',
+      label,
+      tint: p.tint,
+      flowRole: p.flowRole,
+      leafId: p.leafId,
+      depth,
+      width,
+      height,
+      collapsed: false,
+      hiddenChildCount: 0,
+      children
+    };
+  };
+
+  const buildBucketNodes = (bucket: Placement[], depth: number): MindmapNodeData[] => {
+    const sorted = [...bucket].sort(compareZOrder);
+    const roots = sorted.filter((p) => !hasSpineParent.has(p.id));
+    const nodes: MindmapNodeData[] = [];
+    for (const r of roots) {
+      if (!visitedPlacements.has(r.id)) nodes.push(buildPlacementNode(r, depth));
+    }
+    // Break pure spine cycles by emitting any remaining unvisited placement in Z-order
+    for (const p of sorted) {
+      if (!visitedPlacements.has(p.id)) nodes.push(buildPlacementNode(p, depth));
+    }
+    return nodes;
+  };
+
+  const visitedFolios = new Set<string>();
+  const buildFolioNode = (f: Folio, depth: number): MindmapNodeData => {
+    visitedFolios.add(f.id);
+    const label = (f.title || '未命名分组').trim();
+    const { width, height } = estimateNodeSize(label, 'folio');
+    const subFolios = activeFolios
+      .filter((sf) => sf.parentFolioId === f.id && !visitedFolios.has(sf.id))
+      .sort(compareZOrder)
+      .map((sf) => buildFolioNode(sf, depth + 1));
+    const memberPlacements = activePlacements.filter((p) => p.folioId === f.id);
+    const memberNodes = buildBucketNodes(memberPlacements, depth + 1);
+    return {
+      id: `folio:${f.id}`,
+      entityId: f.id,
+      kind: 'folio',
+      label,
+      tint: f.tint,
+      depth,
+      width,
+      height,
+      collapsed: false,
+      hiddenChildCount: 0,
+      children: [...subFolios, ...memberNodes]
+    };
+  };
+
+  const topFolios = activeFolios
+    .filter((f) => !f.parentFolioId || !folioById.has(f.parentFolioId))
+    .sort(compareZOrder);
+  const rootChildren: MindmapNodeData[] = [];
+  for (const f of topFolios) {
+    if (!visitedFolios.has(f.id)) rootChildren.push(buildFolioNode(f, 1));
+  }
+  const loosePlacements = activePlacements.filter((p) => !p.folioId || !folioById.has(p.folioId));
+  rootChildren.push(...buildBucketNodes(loosePlacements, 1));
+
+  const rootLabel = (desk.title || '未命名案台').trim();
+  const rootSize = estimateNodeSize(rootLabel, 'desk');
+  const rawTree: MindmapNodeData = {
+    id: `desk:${desk.id}`,
+    entityId: desk.id,
+    kind: 'desk',
+    label: rootLabel,
+    tint: 'default',
+    depth: 0,
+    width: rootSize.width,
+    height: rootSize.height,
+    collapsed: false,
+    hiddenChildCount: 0,
+    children: rootChildren
+  };
+
+  const pruned = applyCollapse(rawTree, collapsedIds);
+  const root = hierarchy(pruned, (d) => d.children);
+
+  // Use d3-hierarchy tidy tree layout with vertical separation scaled by node height
+  const baseUnitY = 66;
+  const colGapX = 88;
+  const layout = tree<MindmapNodeData>()
+    .nodeSize([baseUnitY, 260])
+    .separation((a, b) => {
+      const needed = (a.data.height + b.data.height) / 2 + (a.parent === b.parent ? 18 : 34);
+      return Math.max(1, needed / baseUnitY);
+    });
+  layout(root);
+
+  // Assign deterministic horizontal column offsets from the widest node in each depth column
+  const maxWidthByDepth = new Map<number, number>();
+  root.each((n) => {
+    const prev = maxWidthByDepth.get(n.depth) ?? 0;
+    if (n.data.width > prev) maxWidthByDepth.set(n.depth, n.data.width);
+  });
+  const colLeft = new Map<number, number>();
+  let cursorX = 0;
+  const maxDepth = Math.max(0, ...maxWidthByDepth.keys());
+  for (let d = 0; d <= maxDepth; d++) {
+    colLeft.set(d, cursorX);
+    cursorX += (maxWidthByDepth.get(d) ?? 180) + colGapX;
+  }
+
+  const nodes: MindmapLayoutNode[] = [];
+  const posById = new Map<string, MindmapLayoutNode>();
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  root.each((n) => {
+    const x = colLeft.get(n.depth) ?? 0;
+    const cy = n.x ?? 0;
+    const y = cy - n.data.height / 2;
+    const { children: _ignored, ...rest } = n.data;
+    const item: MindmapLayoutNode = {
+      ...rest,
+      x,
+      y,
+      cx: x + n.data.width / 2,
+      cy
+    };
+    nodes.push(item);
+    posById.set(item.id, item);
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x + item.width > maxX) maxX = x + item.width;
+    if (y + item.height > maxY) maxY = y + item.height;
+  });
+
+  const edges: MindmapLayoutEdge[] = [];
+  for (const link of root.links()) {
+    const s = posById.get(link.source.data.id);
+    const t = posById.get(link.target.data.id);
+    if (!s || !t) continue;
+    const sx = s.x + s.width;
+    const sy = s.cy;
+    const tx = t.x;
+    const ty = t.cy;
+    const midX = sx + (tx - sx) * 0.5;
+    const p = d3Path();
+    p.moveTo(sx, sy);
+    p.bezierCurveTo(midX, sy, midX, ty, tx, ty);
+    edges.push({
+      id: `${s.id}->${t.id}`,
+      sourceId: s.id,
+      targetId: t.id,
+      d: p.toString(),
+      tint: t.tint,
+      isAside: t.flowRole === 'aside'
+    });
+  }
+
+  return {
+    nodes,
+    edges,
+    bounds: Number.isFinite(minX) ? { minX, minY, maxX, maxY } : { minX: 0, minY: 0, maxX: 400, maxY: 200 }
+  };
+}

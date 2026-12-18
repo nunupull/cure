@@ -1,0 +1,22 @@
+{
+  "name": "@cure/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "cure": "./dist/index.mjs"
+  },
+  "scripts": {
+    "build": "vite build",
+    "start": "node dist/index.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@cure/core": "*",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "vite": "^8.4.4"
+  }
+}

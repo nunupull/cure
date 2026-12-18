@@ -1,0 +1,331 @@
+@import 'tailwindcss';
+@import '@cure/design-tokens/tokens.css';
+@import '@cure/design-tokens/base.css';
+@import '@fontsource-variable/ibm-plex-sans';
+@import '@fontsource-variable/newsreader';
+@import '@fontsource-variable/jetbrains-mono';
+
+@theme inline {
+  --color-canvas: var(--surface-canvas);
+  --color-shell: var(--surface-shell);
+  --color-paper: var(--surface-paper);
+  --color-sunken: var(--surface-sunken);
+  --color-elevated: var(--surface-elevated);
+  --color-ink: var(--ink-primary);
+  --color-ink-secondary: var(--ink-secondary);
+  --color-ink-muted: var(--ink-muted);
+  --color-ink-faint: var(--ink-faint);
+  --color-seal: var(--accent-seal);
+  --color-indigo: var(--accent-indigo);
+  --font-sans: var(--font-ui);
+  --font-serif: var(--font-serif);
+  --font-mono: var(--font-mono);
+}
+
+/* ---------- ProseMirror / Tiptap Editorial Typography ---------- */
+.cure-prose {
+  font-family: var(--font-reading);
+  font-size: 16px;
+  line-height: 1.78;
+  color: var(--ink-primary);
+  outline: none;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  text-autospace: normal;
+}
+
+.cure-prose--card {
+  font-size: 14.5px;
+  line-height: 1.66;
+}
+
+.cure-prose--aside {
+  font-size: 13px;
+  line-height: 1.62;
+  color: var(--ink-secondary);
+}
+
+.cure-prose > *:first-child {
+  margin-top: 0;
+}
+
+.cure-prose > *:last-child {
+  margin-bottom: 0;
+}
+
+.cure-prose p {
+  margin: 0.45em 0;
+}
+
+.cure-prose h1 {
+  font-size: 1.85em;
+  line-height: 1.28;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  margin: 1.25em 0 0.35em;
+}
+
+.cure-prose h2 {
+  font-size: 1.38em;
+  line-height: 1.32;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  margin: 1.05em 0 0.3em;
+}
+
+.cure-prose h3 {
+  font-size: 1.15em;
+  line-height: 1.38;
+  font-weight: 600;
+  margin: 0.9em 0 0.25em;
+}
+
+.cure-prose--card h1 {
+  font-size: 1.32em;
+}
+
+.cure-prose--card h2 {
+  font-size: 1.14em;
+}
+
+.cure-prose--card h3 {
+  font-size: 1.04em;
+}
+
+.cure-prose strong {
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.cure-prose em {
+  font-style: italic;
+}
+
+.cure-prose a {
+  color: var(--accent-indigo);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in oklch, var(--accent-indigo) 32%, transparent);
+  text-underline-offset: 3px;
+}
+
+.cure-prose a:hover {
+  text-decoration-color: var(--accent-indigo);
+}
+
+.cure-prose ul,
+.cure-prose ol {
+  padding-left: 1.45em;
+  margin: 0.4em 0;
+}
+
+.cure-prose ul {
+  list-style-type: disc;
+}
+
+.cure-prose ol {
+  list-style-type: decimal;
+}
+
+.cure-prose li {
+  margin: 0.16em 0;
+}
+
+.cure-prose li > p {
+  margin: 0.12em 0;
+}
+
+.cure-prose ul[data-type='taskList'] {
+  list-style: none;
+  padding-left: 0.1em;
+}
+
+.cure-prose ul[data-type='taskList'] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55em;
+}
+
+.cure-prose ul[data-type='taskList'] li > label {
+  flex: 0 0 auto;
+  margin-top: 0.28em;
+  user-select: none;
+}
+
+.cure-prose ul[data-type='taskList'] li > label input[type='checkbox'] {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent-seal);
+  cursor: pointer;
+}
+
+.cure-prose ul[data-type='taskList'] li[data-checked='true'] > div {
+  color: var(--ink-muted);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in oklch, var(--ink-muted) 60%, transparent);
+}
+
+.cure-prose blockquote {
+  margin: 0.65em 0;
+  padding: 0.12em 0 0.12em 0.95em;
+  border-left: 2.5px solid var(--accent-seal);
+  color: var(--ink-secondary);
+}
+
+.cure-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  background-color: var(--wash-hover);
+  padding: 0.12em 0.36em;
+  border-radius: var(--radius-xs);
+}
+
+.cure-prose pre {
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  line-height: 1.58;
+  background-color: var(--surface-sunken);
+  padding: 0.75em 0.95em;
+  border-radius: var(--radius-sm);
+  overflow-x: auto;
+  margin: 0.65em 0;
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+.cure-prose pre code {
+  background: transparent;
+  padding: 0;
+  font-size: inherit;
+}
+
+.cure-prose hr {
+  border: none;
+  border-top: 1px solid var(--hairline-strong);
+  margin: 1.1em 0;
+}
+
+.cure-prose mark {
+  background-color: color-mix(in oklch, var(--hl-amber) 34%, transparent);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0.04em 0.12em;
+}
+
+.cure-prose mark[data-color='rose'] {
+  background-color: color-mix(in oklch, var(--hl-rose) 36%, transparent);
+}
+.cure-prose mark[data-color='moss'] {
+  background-color: color-mix(in oklch, var(--hl-moss) 36%, transparent);
+}
+.cure-prose mark[data-color='lake'] {
+  background-color: color-mix(in oklch, var(--hl-lake) 36%, transparent);
+}
+.cure-prose mark[data-color='plum'] {
+  background-color: color-mix(in oklch, var(--hl-plum) 36%, transparent);
+}
+
+/* Tiptap placeholder */
+.cure-prose .is-empty::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: var(--ink-faint);
+  pointer-events: none;
+  height: 0;
+}
+
+/* Non-editing card: clip inner overflow without creating scroll containers */
+.cure-leaf-body--idle {
+  overflow: clip;
+}
+
+/* CodeMirror 6 Markdown source mode */
+.cure-cm .cm-editor {
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--ink-primary);
+}
+.cure-cm .cm-editor.cm-focused {
+  outline: none;
+}
+.cure-cm .cm-scroller {
+  overflow: auto;
+  font-family: var(--font-mono);
+}
+.cure-cm .cm-content {
+  padding: 2px 0;
+  caret-color: var(--accent-seal);
+}
+.cure-cm .cm-selectionBackground {
+  background: var(--accent-indigo-selection) !important;
+}
+
+/* cmdk Command Palette */
+[cmdk-root] {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+[cmdk-group-heading] {
+  padding: 8px 14px 4px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--ink-muted);
+}
+[cmdk-item] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  margin: 1px 6px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  color: var(--ink-primary);
+  font-size: 13.5px;
+  transition: background-color 110ms var(--ease-out-silk);
+}
+[cmdk-item][data-selected='true'] {
+  background-color: var(--wash-hover);
+}
+[cmdk-empty] {
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+/* Manuscript centered symmetry with scrollbar compensation */
+.cure-manuscript-scroll {
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+/* Print / PDF export cleanliness */
+@media print {
+  .cure-no-print {
+    display: none !important;
+  }
+  html,
+  body,
+  #root {
+    overflow: visible !important;
+    height: auto !important;
+    background: #ffffff !important;
+  }
+  .cure-manuscript-scroll {
+    overflow: visible !important;
+  }
+}
+
+/* Suppress all focus outlines inside prose editor (caret indicates focus) */
+.ProseMirror:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+/* Split hover resonance */
+.cure-resonance {
+  box-shadow: 0 0 0 2px var(--accent-seal), 0 0 0 5px var(--accent-seal-ring) !important;
+}

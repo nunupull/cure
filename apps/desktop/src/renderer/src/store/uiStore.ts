@@ -1,0 +1,305 @@
+import { create } from 'zustand';
+import type { ReadingVoice, ThemePreference, ViewMode } from '@cure/core';
+import { desktopApi } from './api';
+
+export type DeskTool = 'select' | 'grab' | 'leaf' | 'widget' | 'folio' | 'thread-ref' | 'thread-spine' | 'ink' | 'eraser';
+export type PrimaryPage = 'desk' | 'daybook' | 'library' | 'ledger' | 'reading';
+
+export interface OpenTab {
+  id: string;
+  deskId: string;
+}
+
+interface UiState {
+  page: PrimaryPage;
+  tabs: OpenTab[];
+  activeDeskId: string | null;
+  viewMode: ViewMode;
+  sidebarOpen: boolean;
+  outlineOpen: boolean;
+  tool: DeskTool;
+  toolBeforeSpace: DeskTool | null;
+  showDotGrid: boolean;
+  showMinimap: boolean;
+  smartGuides: boolean;
+  gridSnap: boolean;
+  selectedPlacementIds: ReadonlySet<string>;
+  selectedFolioIds: ReadonlySet<string>;
+  selectedThreadId: string | null;
+  focusingPlacementId: string | null;
+  hoveredLeafId: string | null; // bidirectional resonance between Desk & Manuscript
+  theme: ThemePreference;
+  readingVoice: ReadingVoice;
+  commandPaletteOpen: boolean;
+  commandPaletteScope: 'global' | 'desk';
+  settingsOpen: boolean;
+  typingFocus: boolean;
+  scrollToPlacementRequest: { placementId: string; nonce: number } | null;
+  fitViewNonce: number;
+  inspectorLeafId: string | null;
+  daybookDate: string | null;
+  activeSourceId: string | null;
+  readingJumpRequest: { sourceId: string; page?: number; annotationId?: string; nonce: number } | null;
+  inkColor: string;
+  inkSize: number;
+  assistantOpen: boolean;
+
+  openDesk: (deskId: string) => void;
+  closeTab: (deskId: string) => void;
+  setPage: (page: PrimaryPage) => void;
+  setInspectorLeafId: (leafId: string | null) => void;
+  setDaybookDate: (iso: string) => void;
+  openSource: (sourceId: string | null, opts?: { page?: number; annotationId?: string }) => void;
+  setInkColor: (color: string) => void;
+  setInkSize: (size: number) => void;
+  setAssistantOpen: (open: boolean) => void;
+  setViewMode: (mode: ViewMode) => void;
+  toggleSidebar: () => void;
+  toggleOutline: () => void;
+  setTool: (tool: DeskTool) => void;
+  pushTempGrab: () => void;
+  popTempGrab: () => void;
+  toggleDotGrid: () => void;
+  toggleMinimap: () => void;
+  toggleSmartGuides: () => void;
+  toggleGridSnap: () => void;
+  selectSinglePlacement: (id: string | null, additive?: boolean) => void;
+  selectSingleFolio: (id: string | null, additive?: boolean) => void;
+  selectThread: (id: string | null) => void;
+  setSelection: (placements: Iterable<string>, folios?: Iterable<string>) => void;
+  clearSelection: () => void;
+  setFocusingPlacement: (id: string | null) => void;
+  setHoveredLeaf: (leafId: string | null) => void;
+  setTheme: (pref: ThemePreference) => void;
+  toggleReadingVoice: () => void;
+  openCommandPalette: (scope?: 'global' | 'desk') => void;
+  closeCommandPalette: () => void;
+  setSettingsOpen: (open: boolean) => void;
+  setTypingFocus: (active: boolean) => void;
+  requestScrollToPlacement: (placementId: string) => void;
+  requestFitView: () => void;
+}
+
+function readInitialTheme(): ThemePreference {
+  try {
+    const v = localStorage.getItem('cure:theme');
+    if (v === 'light' || v === 'dark' || v === 'system') return v;
+  } catch {
+    // ignore
+  }
+  return 'system';
+}
+
+function readInitialVoice(): ReadingVoice {
+  try {
+    return localStorage.getItem('cure:reading-voice') === 'serif' ? 'serif' : 'sans';
+  } catch {
+    return 'sans';
+  }
+}
+
+export function applyThemeToDom(pref: ThemePreference): void {
+  const dark =
+    pref === 'dark' ||
+    (pref === 'system' &&
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+  const resolved = dark ? 'dark' : 'light';
+  const root = document.documentElement;
+  root.dataset.theme = resolved;
+  root.style.colorScheme = resolved;
+  root.style.backgroundColor = dark ? '#1d1b19' : '#f8f5ef';
+}
+
+export const useUiStore = create<UiState>((set, get) => ({
+  page: 'desk',
+  tabs: [],
+  activeDeskId: null,
+  viewMode: 'split', // Showcase Cure's signature Desk | Manuscript experience right away
+  sidebarOpen: true,
+  outlineOpen: false,
+  tool: 'select',
+  toolBeforeSpace: null,
+  showDotGrid: false, // Snap is ON while dot grid stays quiet by default
+  showMinimap: false,
+  smartGuides: true,
+  gridSnap: true,
+  selectedPlacementIds: new Set(),
+  selectedFolioIds: new Set(),
+  selectedThreadId: null,
+  focusingPlacementId: null,
+  hoveredLeafId: null,
+  theme: readInitialTheme(),
+  readingVoice: readInitialVoice(),
+  commandPaletteOpen: false,
+  commandPaletteScope: 'global',
+  settingsOpen: false,
+  typingFocus: false,
+  scrollToPlacementRequest: null,
+  fitViewNonce: 0,
+  inspectorLeafId: null,
+  daybookDate: null,
+  activeSourceId: null,
+  readingJumpRequest: null,
+  inkColor: 'var(--ink-primary)',
+  inkSize: 6,
+  assistantOpen: false,
+
+  openDesk: (deskId) =>
+    set((s) => {
+      const exists = s.tabs.some((t) => t.deskId === deskId);
+      return {
+        page: 'desk',
+        activeDeskId: deskId,
+        tabs: exists ? s.tabs : [...s.tabs, { id: `tab:${deskId}`, deskId }],
+        selectedPlacementIds: new Set(),
+        selectedFolioIds: new Set(),
+        selectedThreadId: null,
+        focusingPlacementId: null
+      };
+    }),
+
+  closeTab: (deskId) =>
+    set((s) => {
+      if (s.tabs.length <= 1) return s;
+      const idx = s.tabs.findIndex((t) => t.deskId === deskId);
+      if (idx === -1) return s;
+      const nextTabs = s.tabs.filter((t) => t.deskId !== deskId);
+      const nextActive =
+        s.activeDeskId === deskId
+          ? (nextTabs[Math.max(0, idx - 1)]?.deskId ?? null)
+          : s.activeDeskId;
+      return { tabs: nextTabs, activeDeskId: nextActive };
+    }),
+
+  setPage: (page) => set({ page }),
+  setInspectorLeafId: (inspectorLeafId) => set({ inspectorLeafId }),
+  setDaybookDate: (daybookDate) => set({ daybookDate }),
+  setInkColor: (inkColor) => set({ inkColor }),
+  setInkSize: (inkSize) => set({ inkSize }),
+  setAssistantOpen: (assistantOpen) => set({ assistantOpen }),
+  openSource: (sourceId, opts) =>
+    set((s) => ({
+      page: 'reading',
+      activeSourceId: sourceId,
+      readingJumpRequest:
+        sourceId && (opts?.page !== undefined || opts?.annotationId !== undefined)
+          ? {
+              sourceId,
+              page: opts.page,
+              annotationId: opts.annotationId,
+              nonce: (s.readingJumpRequest?.nonce ?? 0) + 1
+            }
+          : s.readingJumpRequest
+    })),
+  setViewMode: (viewMode) => set({ viewMode }),
+  toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
+  toggleOutline: () => set((s) => ({ outlineOpen: !s.outlineOpen })),
+  setTool: (tool) => set({ tool }),
+
+  pushTempGrab: () =>
+    set((s) => {
+      if (s.toolBeforeSpace !== null || s.tool === 'grab') return s;
+      return { toolBeforeSpace: s.tool, tool: 'grab' };
+    }),
+
+  popTempGrab: () =>
+    set((s) => {
+      if (s.toolBeforeSpace === null) return s;
+      return { tool: s.toolBeforeSpace, toolBeforeSpace: null };
+    }),
+
+  toggleDotGrid: () => set((s) => ({ showDotGrid: !s.showDotGrid })),
+  toggleMinimap: () => set((s) => ({ showMinimap: !s.showMinimap })),
+  toggleSmartGuides: () => set((s) => ({ smartGuides: !s.smartGuides })),
+  toggleGridSnap: () => set((s) => ({ gridSnap: !s.gridSnap })),
+
+  selectSinglePlacement: (id, additive = false) =>
+    set((s) => {
+      if (!id) {
+        return { selectedPlacementIds: new Set(), selectedFolioIds: new Set(), selectedThreadId: null };
+      }
+      if (additive) {
+        const next = new Set(s.selectedPlacementIds);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return { selectedPlacementIds: next, selectedThreadId: null };
+      }
+      return { selectedPlacementIds: new Set([id]), selectedFolioIds: new Set(), selectedThreadId: null };
+    }),
+
+  selectSingleFolio: (id, additive = false) =>
+    set((s) => {
+      if (!id) {
+        return { selectedPlacementIds: new Set(), selectedFolioIds: new Set(), selectedThreadId: null };
+      }
+      if (additive) {
+        const next = new Set(s.selectedFolioIds);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return { selectedFolioIds: next, selectedThreadId: null };
+      }
+      return { selectedPlacementIds: new Set(), selectedFolioIds: new Set([id]), selectedThreadId: null };
+    }),
+
+  selectThread: (id) =>
+    set({ selectedPlacementIds: new Set(), selectedFolioIds: new Set(), selectedThreadId: id }),
+
+  setSelection: (placements, folios = []) =>
+    set({
+      selectedPlacementIds: new Set(placements),
+      selectedFolioIds: new Set(folios),
+      selectedThreadId: null
+    }),
+
+  clearSelection: () =>
+    set({
+      selectedPlacementIds: new Set(),
+      selectedFolioIds: new Set(),
+      selectedThreadId: null,
+      focusingPlacementId: null
+    }),
+
+  setFocusingPlacement: (id) => set({ focusingPlacementId: id }),
+  setHoveredLeaf: (leafId) => set({ hoveredLeafId: leafId }),
+
+  setTheme: (pref) => {
+    try {
+      localStorage.setItem('cure:theme', pref);
+    } catch {
+      // ignore
+    }
+    applyThemeToDom(pref);
+    void desktopApi.setNativeTheme(pref);
+    set({ theme: pref });
+  },
+
+  toggleReadingVoice: () => {
+    const next: ReadingVoice = get().readingVoice === 'sans' ? 'serif' : 'sans';
+    try {
+      localStorage.setItem('cure:reading-voice', next);
+    } catch {
+      // ignore
+    }
+    document.documentElement.dataset.readingVoice = next;
+    set({ readingVoice: next });
+  },
+
+  openCommandPalette: (scope = 'global') => set({ commandPaletteOpen: true, commandPaletteScope: scope }),
+  closeCommandPalette: () => set({ commandPaletteOpen: false }),
+  setSettingsOpen: (open) => set({ settingsOpen: open }),
+
+  setTypingFocus: (active) => {
+    if (get().typingFocus === active) return;
+    if (active) document.body.dataset.typingFocus = 'true';
+    else delete document.body.dataset.typingFocus;
+    set({ typingFocus: active });
+  },
+
+  requestScrollToPlacement: (placementId) =>
+    set((s) => ({
+      scrollToPlacementRequest: { placementId, nonce: (s.scrollToPlacementRequest?.nonce ?? 0) + 1 }
+    })),
+
+  requestFitView: () => set((s) => ({ fitViewNonce: s.fitViewNonce + 1 }))
+}));

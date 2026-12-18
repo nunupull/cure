@@ -1,0 +1,255 @@
+/* Cure Design Tokens — Original "宣纸与松烟" (Xuan Paper & Pine Soot)
+ * Every color is authored in perceptually uniform OKLCH, verified 100% inside sRGB gamut,
+ * and checked for WCAG 2.1 AA+ / AAA contrast via `npm run verify --workspace=@cure/design-tokens`.
+ */
+
+@layer theme {
+  :root,
+  [data-theme='light'] {
+    color-scheme: light;
+
+    /* Five-step warm cotton/xuan paper elevation (h ~ 82–86, ultra-low chroma) */
+    --surface-sunken: oklch(0.936 0.012 82);
+    --surface-canvas: oklch(0.954 0.011 84);
+    --surface-shell: oklch(0.971 0.008 84);
+    --surface-paper: oklch(0.990 0.005 86);
+    --surface-elevated: oklch(0.996 0.003 86);
+    --surface-overlay: oklch(0.994 0.004 86 / 0.88);
+    --surface-scrim: oklch(0.180 0.008 72 / 0.28);
+
+    /* Ink hierarchy (warm charcoal, h ~ 68–78) */
+    --ink-primary: oklch(0.250 0.011 68);
+    --ink-secondary: oklch(0.415 0.012 72);
+    --ink-muted: oklch(0.525 0.010 76);
+    --ink-faint: oklch(0.650 0.008 78);
+    --ink-on-seal: oklch(0.990 0.005 86);
+
+    /* Restrained editorial accents: Seal Vermilion + Indigo */
+    --accent-seal: oklch(0.490 0.162 26);
+    --accent-seal-hover: oklch(0.435 0.158 26);
+    --accent-seal-soft: oklch(0.490 0.162 26 / 0.11);
+    --accent-seal-ring: oklch(0.490 0.162 26 / 0.22);
+
+    --accent-indigo: oklch(0.460 0.102 248);
+    --accent-indigo-soft: oklch(0.460 0.102 248 / 0.12);
+    --accent-indigo-selection: oklch(0.460 0.102 248 / 0.19);
+
+    /* Semantics (all >= 5.2:1 on canvas and paper) */
+    --sem-success: oklch(0.475 0.092 162);
+    --sem-success-soft: oklch(0.475 0.092 162 / 0.12);
+    --sem-warning: oklch(0.505 0.098 72);
+    --sem-warning-soft: oklch(0.505 0.098 72 / 0.13);
+    --sem-danger: oklch(0.485 0.172 20);
+    --sem-danger-soft: oklch(0.485 0.172 20 / 0.12);
+
+    /* Adaptive OKLCH alpha interaction & hairline layers */
+    --wash-subtle: color-mix(in oklch, var(--ink-primary) 3%, transparent);
+    --wash-hover: color-mix(in oklch, var(--ink-primary) 5.5%, transparent);
+    --wash-active: color-mix(in oklch, var(--ink-primary) 9.5%, transparent);
+    --hairline: color-mix(in oklch, var(--ink-primary) 9%, transparent);
+    --hairline-strong: color-mix(in oklch, var(--ink-primary) 16%, transparent);
+    --grid-dot: color-mix(in oklch, var(--ink-primary) 22%, transparent);
+    --scrollbar-thumb: color-mix(in oklch, var(--ink-primary) 14%, transparent);
+    --scrollbar-thumb-hover: color-mix(in oklch, var(--ink-primary) 26%, transparent);
+    --elevated-inner-rim: transparent;
+
+    /* Six mineral/botanical leaf tints (equal L=0.938 -> CR 13.17–13.47:1 AAA) */
+    --tint-ginkgo-bg: oklch(0.938 0.044 92);
+    --tint-ginkgo-border: oklch(0.750 0.084 92);
+    --tint-ginkgo-folio: oklch(0.915 0.036 92 / 0.44);
+
+    --tint-camellia-bg: oklch(0.938 0.025 24);
+    --tint-camellia-border: oklch(0.750 0.052 24);
+    --tint-camellia-folio: oklch(0.915 0.022 24 / 0.44);
+
+    --tint-bamboo-bg: oklch(0.938 0.032 154);
+    --tint-bamboo-border: oklch(0.750 0.061 154);
+    --tint-bamboo-folio: oklch(0.915 0.026 154 / 0.44);
+
+    --tint-celadon-bg: oklch(0.938 0.026 232);
+    --tint-celadon-border: oklch(0.750 0.049 232);
+    --tint-celadon-folio: oklch(0.915 0.022 232 / 0.44);
+
+    --tint-wisteria-bg: oklch(0.938 0.032 304);
+    --tint-wisteria-border: oklch(0.750 0.061 304);
+    --tint-wisteria-folio: oklch(0.915 0.026 304 / 0.44);
+
+    --tint-walnut-bg: oklch(0.938 0.030 60);
+    --tint-walnut-border: oklch(0.750 0.057 60);
+    --tint-walnut-folio: oklch(0.915 0.025 60 / 0.44);
+
+    /* Five mineral highlight hues */
+    --hl-amber: oklch(0.84 0.125 90);
+    --hl-rose: oklch(0.84 0.082 26);
+    --hl-moss: oklch(0.84 0.098 156);
+    --hl-lake: oklch(0.84 0.072 236);
+    --hl-plum: oklch(0.84 0.092 308);
+
+    /* Elevation shadows */
+    --shadow-leaf: 0 0 0 1px color-mix(in oklch, var(--ink-primary) 9%, transparent),
+      0 1px 2px oklch(0.20 0.01 72 / 0.06),
+      0 4px 12px oklch(0.20 0.01 72 / 0.04);
+    --shadow-leaf-hover: 0 0 0 1px color-mix(in oklch, var(--ink-primary) 14%, transparent),
+      0 2px 6px oklch(0.20 0.01 72 / 0.08),
+      0 8px 20px oklch(0.20 0.01 72 / 0.06);
+    --shadow-leaf-active: 0 0 0 1.5px var(--accent-seal),
+      0 0 0 4px var(--accent-seal-ring),
+      0 8px 22px oklch(0.20 0.01 72 / 0.10);
+    --shadow-float: 0 0 0 1px color-mix(in oklch, var(--ink-primary) 10%, transparent),
+      0 6px 20px oklch(0.20 0.01 72 / 0.12),
+      0 1px 3px oklch(0.20 0.01 72 / 0.08);
+    --shadow-modal: 0 0 0 1px color-mix(in oklch, var(--ink-primary) 11%, transparent),
+      0 20px 52px oklch(0.18 0.01 72 / 0.22),
+      0 4px 14px oklch(0.18 0.01 72 / 0.10);
+
+    /* Shared geometry & layout */
+    --radius-xs: 3px;
+    --radius-sm: 6px;
+    --radius-md: 10px;
+    --radius-lg: 14px;
+    --radius-pill: 9999px;
+
+    --scrollbar-size: 11px;
+    --sidebar-default: 240px;
+    --topbar-height: 44px;
+    --manuscript-width: 680px;
+    --marginalia-width: 248px;
+    --leaf-default-width: 300px;
+    --leaf-auto-max-height: 640px;
+
+    /* Motion */
+    --ease-out-silk: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-out-pop: cubic-bezier(0.32, 1.38, 0.62, 1);
+    --dur-fast: 140ms;
+    --dur-base: 180ms;
+    --dur-panel: 260ms;
+    --dur-camera: 420ms;
+
+    /* Two-voice typography (CJK first-class) */
+    --font-ui: 'IBM Plex Sans Variable', 'IBM Plex Sans', 'PingFang SC', 'Hiragino Sans GB',
+      'Microsoft YaHei UI', 'Noto Sans CJK SC', system-ui, sans-serif;
+    --font-serif: 'Newsreader Variable', 'Newsreader', 'Songti SC', 'Noto Serif CJK SC',
+      'Source Han Serif SC', 'STSong', Georgia, serif;
+    --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', 'Cascadia Mono', 'SF Mono',
+      Menlo, Consolas, monospace;
+    --font-reading: var(--font-ui);
+
+    /* Z-index layers */
+    --z-canvas: 0;
+    --z-rail: 20;
+    --z-chrome: 30;
+    --z-popover: 100;
+    --z-modal: 200;
+    --z-toast: 300;
+    --z-tooltip: 400;
+  }
+
+  [data-theme='dark'] {
+    color-scheme: dark;
+
+    /* Warm pine-soot base (h=72) lifting toward cool-neutral inkstone slate (h=255) */
+    --surface-sunken: oklch(0.162 0.005 72);
+    --surface-canvas: oklch(0.190 0.006 72);
+    --surface-shell: oklch(0.222 0.005 72);
+    --surface-paper: oklch(0.256 0.007 255);
+    --surface-elevated: oklch(0.308 0.009 255);
+    --surface-overlay: oklch(0.285 0.008 255 / 0.88);
+    --surface-scrim: oklch(0.080 0.004 72 / 0.62);
+
+    /* Moon-white & ash ink hierarchy */
+    --ink-primary: oklch(0.915 0.009 85);
+    --ink-secondary: oklch(0.765 0.009 84);
+    --ink-muted: oklch(0.670 0.008 82);
+    --ink-faint: oklch(0.515 0.007 80);
+    --ink-on-seal: oklch(0.162 0.005 72);
+
+    /* Warm vermilion & celadon-indigo */
+    --accent-seal: oklch(0.710 0.140 28);
+    --accent-seal-hover: oklch(0.760 0.130 28);
+    --accent-seal-soft: oklch(0.710 0.140 28 / 0.16);
+    --accent-seal-ring: oklch(0.710 0.140 28 / 0.28);
+
+    --accent-indigo: oklch(0.745 0.095 240);
+    --accent-indigo-soft: oklch(0.745 0.095 240 / 0.16);
+    --accent-indigo-selection: oklch(0.745 0.095 240 / 0.26);
+
+    --sem-success: oklch(0.745 0.092 162);
+    --sem-success-soft: oklch(0.745 0.092 162 / 0.16);
+    --sem-warning: oklch(0.775 0.105 78);
+    --sem-warning-soft: oklch(0.775 0.105 78 / 0.16);
+    --sem-danger: oklch(0.720 0.148 22);
+    --sem-danger-soft: oklch(0.720 0.148 22 / 0.16);
+
+    --wash-subtle: color-mix(in oklch, var(--ink-primary) 3.5%, transparent);
+    --wash-hover: color-mix(in oklch, var(--ink-primary) 6.5%, transparent);
+    --wash-active: color-mix(in oklch, var(--ink-primary) 11%, transparent);
+    --hairline: color-mix(in oklch, var(--ink-primary) 10%, transparent);
+    --hairline-strong: color-mix(in oklch, var(--ink-primary) 18%, transparent);
+    --grid-dot: color-mix(in oklch, var(--ink-primary) 18%, transparent);
+    --scrollbar-thumb: color-mix(in oklch, var(--ink-primary) 16%, transparent);
+    --scrollbar-thumb-hover: color-mix(in oklch, var(--ink-primary) 28%, transparent);
+    --elevated-inner-rim: oklch(0.45 0.008 255 / 0.35);
+
+    /* Dark mineral tints (equal L=0.280 -> CR 11.24–11.55:1 AAA) */
+    --tint-ginkgo-bg: oklch(0.280 0.028 92);
+    --tint-ginkgo-border: oklch(0.500 0.056 92);
+    --tint-ginkgo-folio: oklch(0.255 0.022 92 / 0.48);
+
+    --tint-camellia-bg: oklch(0.280 0.034 24);
+    --tint-camellia-border: oklch(0.500 0.068 24);
+    --tint-camellia-folio: oklch(0.255 0.026 24 / 0.48);
+
+    --tint-bamboo-bg: oklch(0.280 0.026 154);
+    --tint-bamboo-border: oklch(0.500 0.052 154);
+    --tint-bamboo-folio: oklch(0.255 0.020 154 / 0.48);
+
+    --tint-celadon-bg: oklch(0.280 0.028 232);
+    --tint-celadon-border: oklch(0.500 0.056 232);
+    --tint-celadon-folio: oklch(0.255 0.022 232 / 0.48);
+
+    --tint-wisteria-bg: oklch(0.280 0.030 304);
+    --tint-wisteria-border: oklch(0.500 0.060 304);
+    --tint-wisteria-folio: oklch(0.255 0.024 304 / 0.48);
+
+    --tint-walnut-bg: oklch(0.280 0.022 60);
+    --tint-walnut-border: oklch(0.500 0.044 60);
+    --tint-walnut-folio: oklch(0.255 0.018 60 / 0.48);
+
+    --hl-amber: oklch(0.74 0.135 90);
+    --hl-rose: oklch(0.74 0.140 26);
+    --hl-moss: oklch(0.74 0.120 156);
+    --hl-lake: oklch(0.74 0.115 236);
+    --hl-plum: oklch(0.74 0.125 308);
+
+    --shadow-leaf: 0 0 0 1px color-mix(in oklch, var(--ink-primary) 10%, transparent),
+      inset 0 1px 0 oklch(0.60 0.008 255 / 0.08),
+      0 2px 6px oklch(0.06 0.004 72 / 0.35);
+    --shadow-leaf-hover: 0 0 0 1px color-mix(in oklch, var(--ink-primary) 16%, transparent),
+      inset 0 1px 0 oklch(0.60 0.008 255 / 0.12),
+      0 6px 18px oklch(0.06 0.004 72 / 0.45);
+    --shadow-leaf-active: 0 0 0 1.5px var(--accent-seal),
+      0 0 0 4px var(--accent-seal-ring),
+      0 10px 26px oklch(0.05 0.004 72 / 0.55);
+    --shadow-float: 0 0 0 1px oklch(0.06 0.004 72 / 0.65),
+      0 10px 28px oklch(0.05 0.004 72 / 0.55);
+    --shadow-modal: 0 0 0 1px oklch(0.06 0.004 72 / 0.72),
+      0 24px 60px oklch(0.04 0.004 72 / 0.68);
+  }
+
+  [data-reading-voice='serif'] {
+    --font-reading: var(--font-serif);
+  }
+
+  [data-reading-voice='sans'] {
+    --font-reading: var(--font-ui);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :root {
+      --dur-fast: 0ms;
+      --dur-base: 0ms;
+      --dur-panel: 0ms;
+      --dur-camera: 0ms;
+    }
+  }
+}
