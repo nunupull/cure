@@ -40,9 +40,8 @@ Cure 存在的意义，是在**本地优先与数据完全自主可控**的前�
 - **PDF 阅读、网页剪藏与知识网络。** 左侧提供“日笺”（月历 + 每日流 + 当日变动卡片，`Ctrl/Cmd + D`）、“书斋”（懒加载 PDF.js `206 Range` 流式阅读、划词与框选区域高亮、旋转坐标对齐，以及内置 SSRF/DNS Pinning 防护的离线网页剪藏与划线高亮）与“簿目”（可排序/筛选表格与四列拖拽看板，管理状态、标签与文献溯源，`Ctrl/Cmd + L`）；高亮摘录可一键送入案台（眉批或正文）并支持双向回跳原出处，右侧“连络”面板集中展示文献溯源、出现位置与 `[[双向链接]]`。
 - **浅色与暗色排版主题。** 内置浅色与暗色两套配色，所有文本与六种卡片底色均满足 WCAG 2.1 对比度要求（由 `npm run verify:tokens` 自动校验），支持无衬线与衬线两套中文字体切换。
 - **本地 SQLite 存储与全文检索。** 桌面端与服务端均直接使用 Node.js 24+ 内置的 `node:sqlite`，无需编译原生 C++ 扩展。本地采用 SQLite WAL 模式与读写分离工作线程保存卡片、画布与离线同步队列，配合 `U+3164` 分隔符与 FTS5 实现无需外部词典的中英文全文检索。
-- **AI-Native、活笺沙箱与自由手绘墨水。** 基于统一 `defineOperation` 能力层同时驱动内置 BYOK/本地模型 AI 助手（OpenAI 兼容接口、`safeStorage` 密钥加密、步数/Token/写入硬预算熔断、新建卡片自动标注「AI」，`Ctrl/Cmd + J`）与外部 `packages/cli`（CLI 与 MCP `stdio` / `127.0.0.1` HTTP 服务，`0o600` 令牌 + `timingSafeEqual` 校验，支持桌面端实时白板截图自检）；按 `W` 可新建运行在隔离 `about:srcdoc` 沙箱中的「活笺」JSX/TSX 交互卡（Sucrase 编译、零 `eval` DataField DAG 公式、自适应死循环插桩 + 看门狗强杀、主题热注入）；按 `I` 可开启 `perfect-freehand` 自由手绘墨水与橡皮擦。
-- **开放格式双向导入与导出。** 支持导入标准 JSON Canvas 1.0（`.canvas`，兼容 Obsidian 导出并自动重映射 UUID）与 Markdown（`.md`，按 `## ` 二级标题拆分为带顺序连线的卡片）为新案台，也可直接将 `.pdf`、`.md` 或 `.canvas` 文件拖入案台；导出支持整卷 Markdown（`.md`）、JSON Canvas 1.0（`.canvas`）、整库 JSON 备份与 PDF。
-- **单容器自托管同步服务（默认明文，可选 E2EE）。** `apps/sync-server` 基于 Fastify、WebSocket 与 `node:sqlite` 构建，单个 Docker 容器即可部署在个人服务器上，用于多设备间增量同步文本（Yjs CRDT）、结构化字段（HLC 字段级合并）与内容寻址 PDF 附件去重传输，无需额外部署外部数据库。默认以明文模式（`none`）存储；如需零知识加密，可在同步设置中按需开启端到端加密（WebCrypto `PBKDF2-SHA256` + `AES-256-GCM` / `HMAC-SHA256`，口令与盐值仅留存本机）。设置面板同时提供连通性测试、已登录设备列表与远程踢出功能，关闭窗口前若仍有未同步变更会自动提醒。
+- **开放格式导出。** 支持将当前文卷或案台导出为标准 Markdown（`.md`）、JSON Canvas 1.0（`.canvas`）或 PDF。
+- **单容器自托管同步服务。** `apps/sync-server` 基于 Fastify、WebSocket 与 `node:sqlite` 构建，单个 Docker 容器即可部署在个人服务器上，用于多设备间增量同步文本（Yjs CRDT）、结构化字段（HLC 字段级合并）与内容寻址附件，无需额外部署外部数据库。
 
 ## 本地运行与构建
 
@@ -55,21 +54,10 @@ npm run dev:web --workspace=@cure/desktop    # 仅在浏览器中预览前端界
 npm run dev:sync                             # 本地启动同步服务端（http://127.0.0.1:8787）
 npm run typecheck                            # 执行全仓 TypeScript 类型检查
 npm test                                     # 校验配色对比度并运行单元测试
-npm run build                                # 构建桌面端、同步服务端与 CLI/MCP 产物
-npm run dist:win --workspace=@cure/desktop   # 打包 Windows 安装版（NSIS）与便携版（依赖 electron-builder）
+npm run build                                # 构建桌面端与同步服务端产物
 ```
 
 浏览器预览模式下会自动使用独立的 `localStorage` 存储数据，不会影响桌面端本地数据库。
-
-### CLI 与 MCP 接入
-
-`packages/cli` 构建后可直接作为命令行工具或 MCP 服务器供外部 AI 客户端调用：
-
-```bash
-node packages/cli/dist/index.mjs desks                          # 列出本地案台
-node packages/cli/dist/index.mjs mcp                            # 启动 MCP stdio 服务
-node packages/cli/dist/index.mjs mcp --http --port 8791         # 启动仅监听 127.0.0.1 的 MCP HTTP 服务（令牌以 0o600 写入本地）
-```
 
 ## 部署自托管同步服务
 
@@ -99,8 +87,7 @@ cure/
 ├── packages/
 │   ├── core/             # 数据模型、空间索引、二维到一维文序投影、HLC 时钟、全文检索分词与导入导出
 │   ├── design-tokens/    # 浅色/暗色 OKLCH 样式变量、主题初始化脚本与 WCAG 对比度校验脚本
-│   ├── sync-protocol/    # 同步协议 Zod 数据契约、客户端增量同步状态机与可选 WebCrypto E2EE
-│   └── cli/              # 命令行工具与 MCP stdio / 本地 HTTP 服务
+│   └── sync-protocol/    # 同步协议 Zod 数据契约与客户端增量同步状态机
 └── docs/
     └── architecture.md   # 架构与设计说明
 ```
