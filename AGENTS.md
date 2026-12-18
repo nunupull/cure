@@ -1,6 +1,6 @@
 # AGENTS.md — Cure 开发与长期维护规范
 
-本文件供后续接手维护的人类开发者与 AI 编程助手（Codex / Claude / Antigravity 等）阅读。开始任何修改前，请先读完本文件、`BACKLOG.md` 与 `RELEASE.md`。
+本文件供后续接手维护的人类开发者与 AI 编程助手（Codex / Claude / Gemini / Antigravity 等）阅读。开始任何修改或跨代升级前，请先阅读全项目统一规范 **[docs/ENGINEERING_CONSTITUTION.md](./docs/ENGINEERING_CONSTITUTION.md)**，再阅读本文件、`docs/decisions/`、`BACKLOG.md` 与 `RELEASE.md`。
 
 ## 1. 产品定位与禁止破坏的边界
 
@@ -45,3 +45,16 @@ Cure 是一个**结合二维白板卡片排布与连续长文成稿的本地优�
 
 - **单任务开发指令**：
   > 本轮只处理我选定的这一项任务。先用临时 SQLite 数据库或模拟双端同步测试复现问题，再做最小范围的代码修改，依次运行 `npm run typecheck`、`npm test`、`npm run build` 与 `npm run verify:release`，核对 SQLite 迁移向后兼容性与版本号一致性。最后说明实际验证结果、尚未覆盖的风险、候选发布说明与回退方案。
+
+## 5. 面向新一代大模型的全面升级着手点
+
+Cure 是长期重点打磨的核心桌面应用。当未来由能力更强的新一代模型接手做架构与体验全面升级时，请严格遵循 `docs/ENGINEERING_CONSTITUTION.md` 第五节的接手协议，在绝对守住「多账号本地库隔离、跨分页暂存收敛、附件 SHA-256 完整性与 SQLite 只增不毁迁移」四条数据红线的基础上，优先从以下四个高价值切入点推进：
+
+1. **多设备弱网并发同步与冲突可视化审阅（`packages/sync-protocol/`、`apps/desktop/src/main/vaultService.ts`、`apps/sync-server/`）**：
+   - 着手点：构建多客户端随机断网、乱序分页重放、时钟偏移与大体积 PDF 断点续传的属性测试（Property-Based Testing）套件；在不破坏默认明文同步简单性的前提下，完善可选的客户端零知识端到端加密（E2EE）以及结构化字段冲突时的历史对比恢复能力。
+2. **万级卡片画布与二维到一维长文投影质量（`packages/core/src/flow.ts`、`spatial.ts`、`apps/desktop/src/renderer/src/components/desk/`）**：
+   - 着手点：基于 R-Tree 视口裁剪与细粒度订阅优化超大规模案台的缩放拖拽帧率；针对复杂多分组、交叉参考线与眉批旁注的二维拓扑结构，建立确定性的文序投影评测夹具，使「案台 ⇄ 对览 ⇄ 文卷」在复杂章节重组时更贴合人类自然写作直觉。
+3. **本地学术 PDF 双栏识别与知识溯源体验（`apps/desktop/src/renderer/src/components/reading/`）**：
+   - 着手点：优化双栏学术论文跨栏/跨页划词高亮的文本拼接准确度、数学公式与图表区域摘录保真度，以及从长文定稿一键回跳原文献精确坐标的响应速度。
+4. **本地优先的开放工具链与跨平台安装包交付（`packages/`、`apps/desktop/`）**：
+   - 着手点：在保持核心离线零外部依赖的前提下，提供清晰受控的本地命令行/自动化接口以及经过升级迁移冒烟测试的 Windows / macOS 桌面安装包构建流水线。
