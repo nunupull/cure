@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@cure/core": "*",
-    "zod": "^3.25.76"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
