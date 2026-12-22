@@ -35,7 +35,7 @@
     "@tiptap/extension-typography": "3.35.2",
     "@tiptap/pm": "3.35.2",
     "@tiptap/react": "3.35.2",
-    "@tiptap/starter-kit": "3.35.2",
+    "@tiptap/starter-kit": "3.35.3",
     "cmdk": "^1.1.1",
     "dompurify": "^3.5.1",
     "fflate": "^0.8.4",
