@@ -1,4 +1,4 @@
-FROM node:24-slim AS builder
+FROM node:26-slim AS builder
 WORKDIR /app
 
 COPY package.json package-lock.json ./
@@ -20,7 +20,7 @@ COPY apps/sync-server ./apps/sync-server
 
 RUN npm run build --workspace=@cure/mobile && npm run build --workspace=@cure/sync-server
 
-FROM node:24-alpine AS runner
+FROM node:26-alpine AS runner
 WORKDIR /app
 
 COPY apps/sync-server/package.json ./package.json
