@@ -70,11 +70,27 @@ function estimateNodeSize(label: string, kind: MindmapNodeKind): { width: number
   return { width, height };
 }
 
-function compareZOrder(a: { x: number; y: number }, b: { x: number; y: number }): number {
-  if (Math.abs(a.y - b.y) <= CURE_CONSTANTS.ROW_CLUSTER_TOLERANCE_PX) {
-    return a.x - b.x;
+function rowClusteredZSort<T extends { id: string; x: number; y: number }>(
+  items: readonly T[],
+  tolerance = CURE_CONSTANTS.ROW_CLUSTER_TOLERANCE_PX
+): T[] {
+  if (items.length <= 1) return [...items];
+  const byY = [...items].sort((a, b) => a.y - b.y || a.x - b.x || a.id.localeCompare(b.id));
+  const rows: T[][] = [];
+  for (const item of byY) {
+    const lastRow = rows[rows.length - 1];
+    if (!lastRow || Math.abs(item.y - lastRow[0]!.y) > tolerance) {
+      rows.push([item]);
+    } else {
+      lastRow.push(item);
+    }
   }
-  return a.y - b.y;
+  const out: T[] = [];
+  for (const row of rows) {
+    row.sort((a, b) => a.x - b.x || a.y - b.y || a.id.localeCompare(b.id));
+    out.push(...row);
+  }
+  return out;
 }
 
 function countDescendants(node: MindmapNodeData): number {
@@ -129,11 +145,13 @@ export function projectDeskToMindmap(params: {
   // Build spine parent -> children map scoped to active placements (single parent per node to stay a tree)
   const spineChildren = new Map<string, Placement[]>();
   const hasSpineParent = new Set<string>();
+  const sortedPlacementOrder = new Map(
+    rowClusteredZSort(activePlacements).map((p, idx) => [p.id, idx])
+  );
   const sortedSpines = [...activeSpines].sort((a, b) => {
-    const pa = placementById.get(a.fromId);
-    const pb = placementById.get(b.fromId);
-    if (!pa || !pb) return 0;
-    return compareZOrder(pa, pb);
+    const ia = sortedPlacementOrder.get(a.fromId) ?? Number.MAX_SAFE_INTEGER;
+    const ib = sortedPlacementOrder.get(b.fromId) ?? Number.MAX_SAFE_INTEGER;
+    return ia - ib || a.id.localeCompare(b.id);
   });
   for (const t of sortedSpines) {
     if (t.fromId === t.toId) continue;
@@ -155,7 +173,7 @@ export function projectDeskToMindmap(params: {
     const leaf = leavesById.get(p.leafId);
     const label = (leaf?.title || '未命名卡片').trim();
     const { width, height } = estimateNodeSize(label, 'placement');
-    const rawKids = [...(spineChildren.get(p.id) ?? [])].sort(compareZOrder);
+    const rawKids = rowClusteredZSort(spineChildren.get(p.id) ?? []);
     const children: MindmapNodeData[] = [];
     for (const kid of rawKids) {
       if (visitedPlacements.has(kid.id)) continue;
@@ -179,7 +197,7 @@ export function projectDeskToMindmap(params: {
   };
 
   const buildBucketNodes = (bucket: Placement[], depth: number): MindmapNodeData[] => {
-    const sorted = [...bucket].sort(compareZOrder);
+    const sorted = rowClusteredZSort(bucket);
     const roots = sorted.filter((p) => !hasSpineParent.has(p.id));
     const nodes: MindmapNodeData[] = [];
     for (const r of roots) {
@@ -197,10 +215,9 @@ export function projectDeskToMindmap(params: {
     visitedFolios.add(f.id);
     const label = (f.title || '未命名分组').trim();
     const { width, height } = estimateNodeSize(label, 'folio');
-    const subFolios = activeFolios
-      .filter((sf) => sf.parentFolioId === f.id && !visitedFolios.has(sf.id))
-      .sort(compareZOrder)
-      .map((sf) => buildFolioNode(sf, depth + 1));
+    const subFolios = rowClusteredZSort(
+      activeFolios.filter((sf) => sf.parentFolioId === f.id && !visitedFolios.has(sf.id))
+    ).map((sf) => buildFolioNode(sf, depth + 1));
     const memberPlacements = activePlacements.filter((p) => p.folioId === f.id);
     const memberNodes = buildBucketNodes(memberPlacements, depth + 1);
     return {
@@ -218,17 +235,21 @@ export function projectDeskToMindmap(params: {
     };
   };
 
-  const topFolios = activeFolios
-    .filter((f) => !f.parentFolioId || !folioById.has(f.parentFolioId))
-    .sort(compareZOrder);
+  const topFolios = rowClusteredZSort(
+    activeFolios.filter((f) => !f.parentFolioId || !folioById.has(f.parentFolioId))
+  );
   const rootChildren: MindmapNodeData[] = [];
   for (const f of topFolios) {
+    if (!visitedFolios.has(f.id)) rootChildren.push(buildFolioNode(f, 1));
+  }
+  // Break cyclic parentFolioId chains (possible after concurrent LWW sync) so no folio subtree is hidden
+  for (const f of rowClusteredZSort(activeFolios)) {
     if (!visitedFolios.has(f.id)) rootChildren.push(buildFolioNode(f, 1));
   }
   const loosePlacements = activePlacements.filter((p) => !p.folioId || !folioById.has(p.folioId));
   rootChildren.push(...buildBucketNodes(loosePlacements, 1));
 
-  const rootLabel = (desk.title || '未命名案台').trim();
+  const rootLabel = (desk.title || '未命名白板').trim();
   const rootSize = estimateNodeSize(rootLabel, 'desk');
   const rawTree: MindmapNodeData = {
     id: `desk:${desk.id}`,

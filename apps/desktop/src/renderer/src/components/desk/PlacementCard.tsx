@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Suspense, lazy, memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   BookOpen,
   ChevronDown,
@@ -15,9 +15,17 @@ import { CURE_CONSTANTS, type FlowRole, type Placement } from '@cure/core';
 import { activeDragStore, dragMetaStore, inertDragStore } from '../../store/dragStore';
 import { useUiStore } from '../../store/uiStore';
 import { effectivePlacementHeight, useVaultStore } from '../../store/vaultStore';
-import { CureEditor } from '../../editor/CureEditor';
 import { StaticLeafView } from '../../editor/StaticLeafView';
-import { InteractiveLeafSandbox } from '../widget/InteractiveLeafSandbox';
+
+const CureEditor = lazy(() =>
+  import('../../editor/CureEditor').then((m) => ({ default: m.CureEditor }))
+);
+const InteractiveLeafSandbox = lazy(() =>
+  import('../widget/InteractiveLeafSandbox').then((m) => ({ default: m.InteractiveLeafSandbox }))
+);
+const AssetCard = lazy(() =>
+  import('./AssetCard').then((m) => ({ default: m.AssetCard }))
+);
 
 interface PlacementCardProps {
   placement: Placement;
@@ -30,8 +38,8 @@ interface PlacementCardProps {
 
 const FLOW_ROLE_META: Record<FlowRole, { label: string; icon: typeof FileText; next: FlowRole }> = {
   body: { label: '正文', icon: FileText, next: 'aside' },
-  aside: { label: '眉批', icon: MessageSquareQuote, next: 'excluded' },
-  excluded: { label: '不入卷', icon: EyeOff, next: 'body' }
+  aside: { label: '旁注', icon: MessageSquareQuote, next: 'excluded' },
+  excluded: { label: '不入笔记', icon: EyeOff, next: 'body' }
 };
 
 export const PlacementCard = memo(function PlacementCard({
@@ -53,7 +61,11 @@ export const PlacementCard = memo(function PlacementCard({
   const isSelected = useUiStore((s) => s.selectedPlacementIds.has(placement.id));
   const isFocusing = useUiStore((s) => s.focusingPlacementId === placement.id);
   const isResonating = useUiStore(
-    (s) => s.hoveredLeafId !== null && s.hoveredLeafId === placement.leafId && !isFocusing
+    (s) =>
+      s.viewMode === 'split' &&
+      s.hoveredLeafId !== null &&
+      s.hoveredLeafId === placement.leafId &&
+      !isFocusing
   );
   const setFocusingPlacement = useUiStore((s) => s.setFocusingPlacement);
   const setHoveredLeaf = useUiStore((s) => s.setHoveredLeaf);
@@ -119,14 +131,13 @@ export const PlacementCard = memo(function PlacementCard({
         ref={cardRef}
         data-placement-id={placement.id}
         data-tint={placement.tint}
-        className="absolute rounded-[var(--radius-md)]"
+        className="cure-leaf-card absolute rounded-[12px]"
         style={{
           transform: `translate(${placement.x}px, ${placement.y}px)`,
           width: placement.width,
           height,
           zIndex: computedZ,
-          backgroundColor: 'var(--leaf-bg)',
-          boxShadow: 'var(--shadow-leaf)'
+          backgroundColor: 'var(--leaf-bg)'
         }}
       />
     );
@@ -137,7 +148,8 @@ export const PlacementCard = memo(function PlacementCard({
       ref={cardRef}
       data-placement-id={placement.id}
       data-tint={placement.tint}
-      className={`group/leaf absolute flex flex-col rounded-[var(--radius-md)] select-none ${
+      data-active={isFocusing || isSelected ? 'true' : undefined}
+      className={`cure-leaf-card group/leaf absolute flex flex-col rounded-[12px] select-none ${
         isResonating ? 'cure-resonance' : ''
       }`}
       style={{
@@ -152,9 +164,11 @@ export const PlacementCard = memo(function PlacementCard({
         maxHeight: placement.isAutoHeight && !placement.isFolded ? CURE_CONSTANTS.LEAF_AUTO_MAX_HEIGHT : undefined,
         zIndex: computedZ,
         backgroundColor: 'var(--leaf-bg)',
-        boxShadow: isFocusing || isSelected ? 'var(--shadow-leaf-active)' : 'var(--shadow-leaf)',
-        opacity: placement.flowRole === 'excluded' && !isSelected && !isFocusing ? 0.72 : 1,
-        transition: isMoving ? 'none' : 'box-shadow 140ms var(--ease-out-silk), opacity 140ms var(--ease-out-silk)'
+        opacity:
+          placement.flowRole === 'excluded' && leaf.kind !== 'widget' && !isSelected && !isFocusing
+            ? 0.72
+            : 1,
+        transition: isMoving ? 'none' : 'box-shadow 160ms var(--ease-out-silk), opacity 140ms var(--ease-out-silk)'
       }}
       onPointerEnter={() => setHoveredLeaf(placement.leafId)}
       onPointerLeave={() => {
@@ -176,6 +190,7 @@ export const PlacementCard = memo(function PlacementCard({
         if (placement.isFolded) {
           updatePlacement(placement.id, { isFolded: false });
         }
+        if (leaf.kind === 'asset') return;
         setFocusingPlacement(placement.id);
       }}
     >
@@ -188,7 +203,7 @@ export const PlacementCard = memo(function PlacementCard({
         }`}
         style={{ cursor: isFocusing ? 'grab' : 'inherit' }}
         onPointerDown={(e) => {
-          if (e.button !== 0) return;
+          if (e.button !== 0 || tool === 'grab') return;
           if ((e.target as HTMLElement).closest('button')) return;
           if (onThreadClick(e, placement.id)) return;
           onStartDrag(e, placement.id);
@@ -209,7 +224,7 @@ export const PlacementCard = memo(function PlacementCard({
           </button>
           <button
             type="button"
-            title={`当前：${roleMeta.label}（点击切换文卷角色）`}
+            title={`当前：${roleMeta.label}（点击切换笔记角色）`}
             className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-1.5 py-0.5 text-[11px] font-medium"
             style={{
               color:
@@ -226,7 +241,7 @@ export const PlacementCard = memo(function PlacementCard({
               updatePlacement(
                 placement.id,
                 { flowRole: roleMeta.next },
-                { recordUndo: true, label: '切换文卷角色' }
+                { recordUndo: true, label: '切换笔记角色' }
               );
             }}
           >
@@ -245,7 +260,7 @@ export const PlacementCard = memo(function PlacementCard({
         </div>
 
         <div className="flex items-center gap-0.5">
-          {isFocusing && (
+          {isFocusing && leaf.kind === 'note' && (
             <button
               type="button"
               title={sourceMode ? '切回富文本' : '切换 Markdown 源码'}
@@ -261,7 +276,7 @@ export const PlacementCard = memo(function PlacementCard({
           )}
           <button
             type="button"
-            title="查看双向链接与溯源"
+            title="查看反向链接与来源"
             className="cure-wash flex h-5 w-5 items-center justify-center rounded-[var(--radius-xs)] text-ink-muted"
             onClick={(e) => {
               e.stopPropagation();
@@ -272,7 +287,7 @@ export const PlacementCard = memo(function PlacementCard({
           </button>
           <button
             type="button"
-            title="从案台移除（卡片保留在库中）"
+            title="从白板移除（卡片保留在库中）"
             className="cure-wash flex h-5 w-5 items-center justify-center rounded-[var(--radius-xs)] text-ink-muted hover:text-[var(--sem-danger)]"
             onClick={(e) => {
               e.stopPropagation();
@@ -304,21 +319,40 @@ export const PlacementCard = memo(function PlacementCard({
           }}
         >
           {leaf.kind === 'widget' ? (
-            <InteractiveLeafSandbox leaf={leaf} interactive={!isLargeZoom} />
+            <Suspense
+              fallback={<div className="py-4 text-center text-[12px] text-ink-faint">载入交互卡片…</div>}
+            >
+              <InteractiveLeafSandbox leaf={leaf} interactive={!isLargeZoom} />
+            </Suspense>
+          ) : leaf.kind === 'asset' ? (
+            <Suspense
+              fallback={<div className="py-4 text-center text-[12px] text-ink-faint">载入内容…</div>}
+            >
+              <AssetCard leaf={leaf} compact={isLargeZoom} />
+            </Suspense>
           ) : isLargeZoom && !isFocusing ? (
             <StaticLeafView markdown={leaf.contentMd} variant="large" />
           ) : latchedEditor ? (
-            <CureEditor
-              leafId={placement.leafId}
-              variant={placement.flowRole === 'aside' ? 'aside' : 'card'}
-              autoFocus={isFocusing}
-              sourceMode={sourceMode && isFocusing}
-              onFocus={() => {
-                setFocusingPlacement(placement.id);
-                setTypingFocus(true);
-              }}
-              onBlur={() => setTypingFocus(false)}
-            />
+            <Suspense
+              fallback={
+                <StaticLeafView
+                  markdown={leaf.contentMd}
+                  variant={placement.flowRole === 'aside' ? 'aside' : 'card'}
+                />
+              }
+            >
+              <CureEditor
+                leafId={placement.leafId}
+                variant={placement.flowRole === 'aside' ? 'aside' : 'card'}
+                autoFocus={isFocusing}
+                sourceMode={sourceMode && isFocusing}
+                onFocus={() => {
+                  setFocusingPlacement(placement.id);
+                  setTypingFocus(true);
+                }}
+                onBlur={() => setTypingFocus(false)}
+              />
+            </Suspense>
           ) : (
             <StaticLeafView
               markdown={leaf.contentMd}
@@ -329,7 +363,7 @@ export const PlacementCard = memo(function PlacementCard({
       )}
 
       {/* Clickable PDF/web source provenance jump-back */}
-      {!placement.isFolded && leaf.sourceId && sourceTitle && (
+      {!placement.isFolded && leaf.kind !== 'asset' && leaf.sourceId && sourceTitle && (
         <div className="px-3.5 pb-2.5">
           <button
             type="button"

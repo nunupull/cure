@@ -1,6 +1,17 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseS3ConfigFromEnv } from './s3.ts';
 import { createSyncServer } from './server.ts';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const mobileDistDir =
+  [
+    process.env.CURE_MOBILE_DIST_DIR,
+    path.resolve(__dirname, '../mobile-dist'),
+    path.resolve(__dirname, '../../mobile/dist')
+  ].find((d): d is string => Boolean(d && fs.existsSync(path.join(d, 'index.html')))) ?? null;
 
 const port = Number.parseInt(process.env.PORT ?? '8787', 10);
 const host = process.env.HOST ?? '0.0.0.0';
@@ -14,6 +25,7 @@ if (!process.env.CURE_JWT_SECRET) {
 const allowSignup = process.env.CURE_ALLOW_SIGNUP !== 'false';
 const corsOrigin = process.env.CURE_CORS_ORIGIN ? process.env.CURE_CORS_ORIGIN : true;
 const maxBlobBytes = Number.parseInt(process.env.CURE_MAX_BLOB_BYTES ?? String(256 * 1024 * 1024), 10);
+const s3 = parseS3ConfigFromEnv(process.env);
 
 const server = await createSyncServer({
   port,
@@ -22,7 +34,9 @@ const server = await createSyncServer({
   jwtSecret,
   allowSignup,
   corsOrigin,
-  maxBlobBytes
+  maxBlobBytes,
+  s3,
+  mobileDistDir
 });
 
 await server.listen({ port, host });

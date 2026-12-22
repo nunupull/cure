@@ -1,26 +1,28 @@
 /**
  * Unified backend bridge: uses Electron's `window.cureApi` (native SQLite WAL worker pool,
  * CAS blobs via `cure-blob://` with 206 Range, SSRF-safe web clipper) when running inside
- * Electron, and falls back to an isolated target-scoped localStorage + IndexedDB store for
- * standalone browser dev preview (`npm run dev:web`).
+ * Electron, and falls back to an isolated localStorage + IndexedDB store for standalone
+ * browser dev preview (`npm run dev:web`).
  */
 
-import * as Y from 'yjs';
-import TurndownService from 'turndown';
 import {
   CURE_CONSTANTS,
+  classifyFile,
   createWelcomeSeed,
+  decodeTextBuffer,
   type BlobMeta,
   type Leaf,
   type SearchHit,
+  type SourceKind,
   type VaultSnapshot
 } from '@cure/core';
-import {
-  normalizeServerOrigin,
-  type AttachmentRef,
-  type SyncOpEnvelope
-} from '@cure/sync-protocol';
-import type { ClippedArticlePayload, CureDesktopApi } from '../../../shared/ipc';
+import type {
+  ClippedArticlePayload,
+  CureDesktopApi,
+  DeskBundleSlice,
+  ImportedDocumentPayload,
+  ParsedDocumentPayload
+} from '../../../shared/ipc';
 import { base64ToUint8, uint8ToBase64 } from './ydocHub';
 
 declare global {
@@ -29,18 +31,9 @@ declare global {
   }
 }
 
-const WEB_DEFAULT_KEY = 'cure:web-preview-vault:v1';
-const WEB_REGISTRY_KEY = 'cure:web-preview-targets:v1';
+const WEB_KEY = 'cure:web-preview-vault:v1';
 const WEB_BLOB_DB = 'cure-web-preview-blobs';
 const WEB_BLOB_STORE = 'blobs';
-
-function getStorage(): Storage | null {
-  try {
-    return typeof window !== 'undefined' && window.localStorage ? window.localStorage : null;
-  } catch {
-    return null;
-  }
-}
 
 function openBlobDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -55,22 +48,22 @@ function openBlobDb(): Promise<IDBDatabase> {
   });
 }
 
-async function putWebBlob(key: string, bytes: ArrayBuffer): Promise<void> {
+async function putWebBlob(blobId: string, bytes: ArrayBuffer): Promise<void> {
   const db = await openBlobDb();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(WEB_BLOB_STORE, 'readwrite');
-    tx.objectStore(WEB_BLOB_STORE).put(bytes, key);
+    tx.objectStore(WEB_BLOB_STORE).put(bytes, blobId);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
   db.close();
 }
 
-async function getWebBlob(key: string): Promise<ArrayBuffer | null> {
+async function getWebBlob(blobId: string): Promise<ArrayBuffer | null> {
   const db = await openBlobDb();
   const data = await new Promise<ArrayBuffer | null>((resolve, reject) => {
     const tx = db.transaction(WEB_BLOB_STORE, 'readonly');
-    const req = tx.objectStore(WEB_BLOB_STORE).get(key);
+    const req = tx.objectStore(WEB_BLOB_STORE).get(blobId);
     req.onsuccess = () => resolve((req.result as ArrayBuffer | undefined) ?? null);
     req.onerror = () => reject(req.error);
   });
@@ -83,10 +76,7 @@ async function sha256HexBrowser(buf: ArrayBuffer): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function normalizeLeaf(
-  l: Partial<Leaf> &
-    Pick<Leaf, 'id' | 'title' | 'plainText' | 'contentMd' | 'createdAt' | 'updatedAt' | 'deletedAtHlc'>
-): Leaf {
+function normalizeLeaf(l: Partial<Leaf> & Pick<Leaf, 'id' | 'title' | 'plainText' | 'contentMd' | 'createdAt' | 'updatedAt' | 'deletedAtHlc'>): Leaf {
   return {
     ...l,
     tags: Array.isArray(l.tags) ? l.tags : [],
@@ -96,73 +86,77 @@ function normalizeLeaf(
     sourceAnnotationId: l.sourceAnnotationId ?? null,
     daybookDate: l.daybookDate ?? null,
     createdBy: l.createdBy === 'ai' ? 'ai' : 'user',
-    kind: l.kind === 'widget' ? 'widget' : 'note',
+    kind: l.kind === 'widget' || l.kind === 'asset' ? l.kind : 'note',
     widgetCode: typeof l.widgetCode === 'string' ? l.widgetCode : '',
     widgetData: l.widgetData && typeof l.widgetData === 'object' ? l.widgetData : {}
   };
 }
 
-interface WebTargetSlot {
-  storageKey: string;
-  boundTargetKey: string;
+function escapeHtmlLite(s: string): string {
+  return s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
-interface WebVaultPayload extends VaultSnapshot {
-  boundTargetKey?: string;
-  cursorsByTarget?: Record<string, number>;
-  outboxByTarget?: Record<string, SyncOpEnvelope[]>;
+async function parseWebDocumentBytes(
+  bytes: Uint8Array,
+  filename: string,
+  mime?: string
+): Promise<ParsedDocumentPayload> {
+  const info = classifyFile(filename, mime);
+  const stem = filename.replace(/\.[^.]+$/, '').trim() || filename;
+  if (info.sourceKind === 'html') {
+    const html = decodeTextBuffer(bytes);
+    return {
+      sourceKind: 'html',
+      title: stem,
+      author: '',
+      excerpt: html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 220),
+      pageCount: 1,
+      contentHtml: html,
+      contentMd: '',
+      plainText: html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+      formatLabel: 'HTML'
+    };
+  }
+  if (info.isTextBased || info.ext === '.csv' || info.ext === '.tsv') {
+    const text = decodeTextBuffer(bytes);
+    const contentHtml =
+      info.sourceKind === 'markdown'
+        ? ((await import('marked')).marked.parse(text, { async: false, gfm: true, breaks: true }) as string)
+        : `<pre>${escapeHtmlLite(text)}</pre>`;
+    return {
+      sourceKind: info.sourceKind ?? 'text',
+      title: stem,
+      author: '',
+      excerpt: text.replace(/\s+/g, ' ').trim().slice(0, 220),
+      pageCount: 1,
+      contentHtml,
+      contentMd: text,
+      plainText: text,
+      formatLabel: info.formatLabel
+    };
+  }
+  return {
+    sourceKind: info.sourceKind ?? 'text',
+    title: stem,
+    author: '',
+    excerpt: `${info.formatLabel} 文件完整离线解析请在桌面端查看`,
+    pageCount: 1,
+    contentHtml: `<p>已保存原文件（${escapeHtmlLite(filename)}）。Word / EPUB / PPTX / XLSX 的离线解析请在 Cure 桌面端打开查看，或点击上方「导出原文件」。</p>`,
+    contentMd: '',
+    plainText: stem,
+    formatLabel: info.formatLabel
+  };
 }
 
 function createWebFallbackApi(): CureDesktopApi {
   let zoom = 100;
   const objectUrlCache = new Map<string, string>();
-  const memFallback = new Map<string, string>();
 
-  const readRaw = (k: string): string | null => {
-    const ls = getStorage();
-    return ls ? ls.getItem(k) : (memFallback.get(k) ?? null);
-  };
-
-  const writeRaw = (k: string, v: string | null): void => {
-    const ls = getStorage();
-    if (v === null) {
-      ls?.removeItem(k);
-      memFallback.delete(k);
-      return;
-    }
+  const read = (): VaultSnapshot => {
     try {
-      if (ls) ls.setItem(k, v);
-      else memFallback.set(k, v);
-    } catch {
-      // quota guard
-    }
-  };
-
-  const readRegistry = (): { activeKey: string; targets: Record<string, WebTargetSlot> } => {
-    try {
-      const raw = readRaw(WEB_REGISTRY_KEY);
+      const raw = localStorage.getItem(WEB_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw) as { activeKey?: string; targets?: Record<string, WebTargetSlot> };
-        if (parsed.activeKey) {
-          return { activeKey: parsed.activeKey, targets: parsed.targets ?? {} };
-        }
-      }
-    } catch {
-      // ignore
-    }
-    return { activeKey: WEB_DEFAULT_KEY, targets: {} };
-  };
-
-  const writeRegistry = (reg: { activeKey: string; targets: Record<string, WebTargetSlot> }): void => {
-    writeRaw(WEB_REGISTRY_KEY, JSON.stringify(reg));
-  };
-
-  const read = (seedIfMissing = true): WebVaultPayload => {
-    const reg = readRegistry();
-    try {
-      const raw = readRaw(reg.activeKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<WebVaultPayload>;
+        const parsed = JSON.parse(raw) as Partial<VaultSnapshot>;
         if (parsed && parsed.meta && Array.isArray(parsed.leaves)) {
           return {
             meta: { ...parsed.meta, schemaVersion: CURE_CONSTANTS.SCHEMA_VERSION },
@@ -175,18 +169,15 @@ function createWebFallbackApi(): CureDesktopApi {
             sources: parsed.sources ?? [],
             annotations: parsed.annotations ?? [],
             inkStrokes: parsed.inkStrokes ?? [],
-            yjsStates: parsed.yjsStates ?? {},
-            boundTargetKey: parsed.boundTargetKey ?? '',
-            cursorsByTarget: parsed.cursorsByTarget ?? {},
-            outboxByTarget: parsed.outboxByTarget ?? {}
+            yjsStates: parsed.yjsStates ?? {}
           };
         }
       }
     } catch {
       // ignore
     }
-    const seed = seedIfMissing ? createWelcomeSeed(Date.now()) : null;
-    const snap: WebVaultPayload = {
+    const seed = createWelcomeSeed(Date.now());
+    const snap: VaultSnapshot = {
       meta: {
         vaultId: 'web-preview-vault',
         deviceId: 'web-preview-device',
@@ -196,32 +187,27 @@ function createWebFallbackApi(): CureDesktopApi {
         serverUrl: null,
         syncEnabled: false
       },
-      leaves: seed ? seed.leaves : [],
-      desks: seed ? [seed.desk] : [],
-      folios: seed ? seed.folios : [],
-      placements: seed ? seed.placements : [],
-      threads: seed ? seed.threads : [],
+      leaves: seed.leaves,
+      desks: [seed.desk],
+      folios: seed.folios,
+      placements: seed.placements,
+      threads: seed.threads,
       blobs: [],
       sources: [],
       annotations: [],
       inkStrokes: [],
-      yjsStates: {},
-      boundTargetKey: '',
-      cursorsByTarget: {},
-      outboxByTarget: {}
+      yjsStates: {}
     };
-    writeRaw(reg.activeKey, JSON.stringify(snap));
+    localStorage.setItem(WEB_KEY, JSON.stringify(snap));
     return snap;
   };
 
-  const write = (snap: WebVaultPayload): void => {
-    const reg = readRegistry();
-    writeRaw(reg.activeKey, JSON.stringify(snap));
-  };
-
-  const blobSlotKey = (blobId: string): string => {
-    const reg = readRegistry();
-    return `${reg.activeKey}:${blobId}`;
+  const write = (snap: VaultSnapshot): void => {
+    try {
+      localStorage.setItem(WEB_KEY, JSON.stringify(snap));
+    } catch {
+      // quota guard
+    }
   };
 
   const upsert = <T extends { id: string }>(arr: T[], item: T): T[] => {
@@ -232,23 +218,32 @@ function createWebFallbackApi(): CureDesktopApi {
     return next;
   };
 
-  const saveWebBuffer = async (filename: string, mime: string, buf: ArrayBuffer): Promise<BlobMeta> => {
+  const saveWebBuffer = async (
+    filename: string,
+    mime: string,
+    buf: ArrayBuffer,
+    isUploaded = false
+  ): Promise<BlobMeta> => {
     const blobId = await sha256HexBrowser(buf);
-    await putWebBlob(blobSlotKey(blobId), buf);
+    await putWebBlob(blobId, buf);
     const meta: BlobMeta = {
       blobId,
       mime: mime || 'application/octet-stream',
       size: buf.byteLength,
       filename,
-      isUploaded: false,
+      isUploaded,
       localPresent: true,
       createdAt: Date.now()
     };
     const snap = read();
-    const idx = snap.blobs.findIndex((b) => b.blobId === blobId);
-    if (idx === -1) snap.blobs = [...snap.blobs, meta];
-    else snap.blobs[idx] = { ...snap.blobs[idx]!, localPresent: true };
-    write(snap);
+    const exists = snap.blobs.some((b) => b.blobId === blobId);
+    if (!exists) {
+      snap.blobs = [...snap.blobs, meta];
+      write(snap);
+    } else if (isUploaded) {
+      snap.blobs = snap.blobs.map((b) => (b.blobId === blobId ? { ...b, isUploaded: true } : b));
+      write(snap);
+    }
     return meta;
   };
 
@@ -260,15 +255,80 @@ function createWebFallbackApi(): CureDesktopApi {
       return zoom;
     },
     setNativeTheme: async () => {},
-    getVaultPath: async () => `Browser Preview (${readRegistry().activeKey})`,
-    loadVault: async () => {
+    getVaultPath: async () => 'Browser Preview (localStorage)',
+    loadVault: async () => read(),
+    loadVaultCore: async (preferredDeskId) => {
       const snap = read();
-      const { boundTargetKey: _b, cursorsByTarget: _c, outboxByTarget: _o, ...clean } = snap;
-      return clean;
+      const activeDesks = snap.desks.filter((d) => d.deletedAtHlc === null);
+      const chosen =
+        (preferredDeskId ? activeDesks.find((d) => d.id === preferredDeskId) : undefined) ??
+        [...activeDesks].sort((a, b) => a.createdAt - b.createdAt)[0] ??
+        null;
+      const sliceDesk = (deskId: string): DeskBundleSlice => {
+        const placements = snap.placements.filter((p) => p.deskId === deskId && p.deletedAtHlc === null);
+        const leafIdSet = new Set(placements.map((p) => p.leafId));
+        const leaves = snap.leaves.filter((l) => l.deletedAtHlc === null && leafIdSet.has(l.id));
+        const yjsStates: Record<string, string> = {};
+        for (const lid of leafIdSet) {
+          if (snap.yjsStates[lid]) yjsStates[lid] = snap.yjsStates[lid]!;
+        }
+        return {
+          deskId,
+          folios: snap.folios.filter((f) => f.deskId === deskId && f.deletedAtHlc === null),
+          placements,
+          threads: snap.threads.filter((t) => t.deskId === deskId && t.deletedAtHlc === null),
+          inkStrokes: (snap.inkStrokes ?? []).filter((k) => k.deskId === deskId && k.deletedAtHlc === null),
+          leaves,
+          yjsStates
+        };
+      };
+      return {
+        meta: snap.meta,
+        desks: snap.desks,
+        blobs: snap.blobs,
+        sources: snap.sources ?? [],
+        annotations: snap.annotations ?? [],
+        initialDesk: chosen ? sliceDesk(chosen.id) : null
+      };
     },
-    commitMutations: async ({ entities, fieldOps }) => {
+    loadDeskEntities: async (deskId) => {
       const snap = read();
-      for (const e of entities ?? []) {
+      const placements = snap.placements.filter((p) => p.deskId === deskId && p.deletedAtHlc === null);
+      const leafIdSet = new Set(placements.map((p) => p.leafId));
+      const leaves = snap.leaves.filter((l) => l.deletedAtHlc === null && leafIdSet.has(l.id));
+      const yjsStates: Record<string, string> = {};
+      for (const lid of leafIdSet) {
+        if (snap.yjsStates[lid]) yjsStates[lid] = snap.yjsStates[lid]!;
+      }
+      return {
+        deskId,
+        folios: snap.folios.filter((f) => f.deskId === deskId && f.deletedAtHlc === null),
+        placements,
+        threads: snap.threads.filter((t) => t.deskId === deskId && t.deletedAtHlc === null),
+        inkStrokes: (snap.inkStrokes ?? []).filter((k) => k.deskId === deskId && k.deletedAtHlc === null),
+        leaves,
+        yjsStates
+      };
+    },
+    loadAllLeaves: async () => {
+      const snap = read();
+      return {
+        leaves: snap.leaves.filter((l) => l.deletedAtHlc === null),
+        yjsStates: snap.yjsStates
+      };
+    },
+    findLeafDesks: async (leafId) => {
+      const snap = read();
+      const set = new Set<string>();
+      for (const p of snap.placements) {
+        if (p.leafId === leafId && p.deletedAtHlc === null) set.add(p.deskId);
+      }
+      return [...set];
+    },
+    commitMutations: async ({ entities }) => {
+      if (!entities || entities.length === 0) return;
+      const snap = read();
+      for (const e of entities) {
         if (e.leaf) snap.leaves = upsert(snap.leaves, e.leaf);
         if (e.desk) snap.desks = upsert(snap.desks, e.desk);
         if (e.folio) snap.folios = upsert(snap.folios, e.folio);
@@ -277,28 +337,6 @@ function createWebFallbackApi(): CureDesktopApi {
         if (e.source) snap.sources = upsert(snap.sources, e.source);
         if (e.annotation) snap.annotations = upsert(snap.annotations, e.annotation);
         if (e.inkStroke) snap.inkStrokes = upsert(snap.inkStrokes ?? [], e.inkStroke);
-      }
-      if (fieldOps && fieldOps.length > 0) {
-        const tk = snap.boundTargetKey ?? '';
-        const outboxMap = { ...(snap.outboxByTarget ?? {}) };
-        const queue = [...(outboxMap[tk] ?? [])];
-        for (const op of fieldOps) {
-          const payloadObj: Record<string, unknown> = { field: op.field, value: op.value };
-          if (op.seed) payloadObj.seed = op.seed;
-          queue.push({
-            clientOpId: op.clientOpId,
-            hlc: op.hlc,
-            entityType: op.entityType,
-            entityId: op.entityId,
-            kind: 'field',
-            encryptionMode: 'none',
-            keyId: null,
-            nonce: null,
-            payload: uint8ToBase64(new TextEncoder().encode(JSON.stringify(payloadObj)))
-          });
-        }
-        outboxMap[tk] = queue;
-        snap.outboxByTarget = outboxMap;
       }
       write(snap);
     },
@@ -319,33 +357,26 @@ function createWebFallbackApi(): CureDesktopApi {
         ? (JSON.parse(snap.yjsStates[params.leafId]!) as string[])
         : [];
       prevList.push(params.updateBase64);
+      // Compact via Y.mergeUpdates instead of slicing off the head (which would drop the base state)
       if (prevList.length > 16) {
         try {
+          const Y = await import('yjs');
           const compacted = uint8ToBase64(Y.mergeUpdates(prevList.map(base64ToUint8)));
           snap.yjsStates[params.leafId] = JSON.stringify([compacted]);
+          write(snap);
+          return { rowCount: 1, maxRowId: 1 };
         } catch {
           snap.yjsStates[params.leafId] = JSON.stringify(prevList);
         }
       } else {
         snap.yjsStates[params.leafId] = JSON.stringify(prevList);
       }
-      const tk = snap.boundTargetKey ?? '';
-      const outboxMap = { ...(snap.outboxByTarget ?? {}) };
-      outboxMap[tk] = [
-        ...(outboxMap[tk] ?? []),
-        {
-          clientOpId: params.clientOpId,
-          hlc: params.hlc,
-          entityType: 'leaf',
-          entityId: params.leafId,
-          kind: 'yjs_update',
-          encryptionMode: 'none',
-          keyId: null,
-          nonce: null,
-          payload: params.updateBase64
-        }
-      ];
-      snap.outboxByTarget = outboxMap;
+      write(snap);
+      return { rowCount: prevList.length, maxRowId: prevList.length };
+    },
+    compactYjsUpdates: async ({ leafId, mergedBase64 }) => {
+      const snap = read();
+      snap.yjsStates[leafId] = JSON.stringify([mergedBase64]);
       write(snap);
     },
     updateVaultMeta: async (patch) => {
@@ -373,6 +404,32 @@ function createWebFallbackApi(): CureDesktopApi {
       }
       return hits.sort((a, b) => a.rank - b.rank).slice(0, limit);
     },
+    searchSources: async (query, limit = 10) => {
+      const q = query.trim().toLowerCase();
+      if (!q) return [];
+      const snap = read();
+      const hits: Array<{ sourceId: string; title: string; kind: SourceKind; page: number; snippet: string; rank: number }> = [];
+      for (const s of snap.sources ?? []) {
+        if (s.deletedAtHlc !== null) continue;
+        const hay = `${s.title}\n${s.contentMd}\n${s.excerpt}`.toLowerCase();
+        const pos = hay.indexOf(q);
+        if (pos === -1) continue;
+        const bodyPos = (s.contentMd || s.excerpt).toLowerCase().indexOf(q);
+        const raw = s.contentMd || s.excerpt;
+        const snippet = bodyPos >= 0 ? raw.slice(Math.max(0, bodyPos - 20), bodyPos + 80).replace(/\n+/g, ' ') : raw.slice(0, 80);
+        hits.push({ sourceId: s.id, title: s.title, kind: s.kind, page: 0, snippet, rank: pos });
+      }
+      return hits.sort((a, b) => a.rank - b.rank).slice(0, limit);
+    },
+    getOcrStatus: async () => ({ available: false, platform: 'web', lang: null, langs: [] }),
+    getPdfPageOcr: async () => null,
+    runPdfPageOcr: async () => ({ ok: false, lang: '', text: '', words: [], error: '仅桌面端支持系统原生 OCR' }),
+    getEmbeddingStatus: async () => ({ enabled: false, model: '', indexed: 0, total: 0, indexing: false, lastError: null }),
+    rebuildEmbeddings: async () => ({ indexed: 0, skipped: 0, error: '仅桌面端支持本地向量索引' }),
+    getMirrorStatus: async () => ({ enabled: false, dir: null, leafCount: 0, deskCount: 0, lastSyncedAt: null, lastError: null }),
+    pickAndEnableMirror: async () => null,
+    syncMirrorNow: async () => ({ enabled: false, dir: null, leafCount: 0, deskCount: 0, lastSyncedAt: null, lastError: null }),
+    disableMirror: async () => ({ enabled: false, dir: null, leafCount: 0, deskCount: 0, lastSyncedAt: null, lastError: null }),
     exportFile: async ({ suggestedName, content }) => {
       const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
       const url = URL.createObjectURL(blob);
@@ -382,6 +439,34 @@ function createWebFallbackApi(): CureDesktopApi {
       a.click();
       URL.revokeObjectURL(url);
       return { saved: true, filePath: suggestedName };
+    },
+    pickAndImportTextFile: async ({ filters }) => {
+      return new Promise<{ filename: string; content: string } | null>((resolve, reject) => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = filters
+          .flatMap((f) => f.extensions)
+          .map((ext) => `.${ext.replace(/^\.+/, '')}`)
+          .join(',');
+        input.onchange = async () => {
+          const file = input.files?.[0];
+          if (!file) {
+            resolve(null);
+            return;
+          }
+          if (file.size > 5 * 1024 * 1024) {
+            reject(new Error('导入文件体积超过 5 MiB 上限'));
+            return;
+          }
+          try {
+            resolve({ filename: file.name, content: await file.text() });
+          } catch (err) {
+            reject(err);
+          }
+        };
+        input.oncancel = () => resolve(null);
+        input.click();
+      });
     },
     exportPdf: async () => {
       window.print();
@@ -409,27 +494,117 @@ function createWebFallbackApi(): CureDesktopApi {
         input.click();
       });
     },
-    saveBlobBytes: async ({ filename, mime, base64 }) => {
+    pickAndImportDocument: async (): Promise<ImportedDocumentPayload | null> => {
+      return new Promise<ImportedDocumentPayload | null>((resolve) => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = '.pdf,.docx,.epub,.pptx,.xlsx,.csv,.tsv,.html,.htm,.rtf,.md,.markdown,.txt,.srt,.vtt';
+        input.onchange = async () => {
+          const file = input.files?.[0];
+          if (!file) {
+            resolve(null);
+            return;
+          }
+          try {
+            const info = classifyFile(file.name, file.type);
+            const buf = await file.arrayBuffer();
+            const blob = await saveWebBuffer(file.name, info.mime, buf);
+            if (info.sourceKind === 'pdf') {
+              resolve({ blob, parsed: null });
+              return;
+            }
+            const parsed = await parseWebDocumentBytes(new Uint8Array(buf), file.name, info.mime);
+            resolve({ blob, parsed });
+          } catch {
+            resolve(null);
+          }
+        };
+        input.oncancel = () => resolve(null);
+        input.click();
+      });
+    },
+    parseDocumentBlob: async ({ blobId, filename, mime }): Promise<ParsedDocumentPayload> => {
+      const buf = await getWebBlob(blobId);
+      if (!buf) {
+        const stem = filename.replace(/\.[^.]+$/, '').trim() || filename;
+        return {
+          sourceKind: 'text',
+          title: stem,
+          author: '',
+          excerpt: '未找到本地文件内容',
+          pageCount: 1,
+          contentHtml: '<p>未找到本地文件内容</p>',
+          contentMd: '',
+          plainText: '',
+          formatLabel: 'FILE'
+        };
+      }
+      return parseWebDocumentBytes(new Uint8Array(buf), filename, mime);
+    },
+    openBlobExternal: async ({ blobId }) => {
+      const url = objectUrlCache.get(blobId) ?? (await (async () => {
+        const buf = await getWebBlob(blobId);
+        if (!buf) return null;
+        const u = URL.createObjectURL(new Blob([buf]));
+        objectUrlCache.set(blobId, u);
+        return u;
+      })());
+      if (!url) return { ok: false, error: '未找到本地附件' };
+      window.open(url, '_blank', 'noopener');
+      return { ok: true };
+    },
+    exportBlobFile: async ({ blobId, filename }) => {
+      const buf = await getWebBlob(blobId);
+      if (!buf) return { saved: false };
+      const url = URL.createObjectURL(new Blob([buf]));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename || 'attachment';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return { saved: true };
+    },
+    ocrImageBlob: async () => ({
+      ok: false,
+      lang: '',
+      text: '',
+      words: [],
+      error: '仅桌面端支持系统原生 OCR'
+    }),
+    saveBlobBytes: async ({ filename, mime, base64, isUploaded }) => {
       const bytes = base64ToUint8(base64);
       const copy = new Uint8Array(bytes.byteLength);
       copy.set(bytes);
-      return saveWebBuffer(filename, mime, copy.buffer);
+      return saveWebBuffer(filename, mime, copy.buffer, Boolean(isUploaded));
     },
     resolveBlobUrl: async (blobId, mime) => {
-      const slot = blobSlotKey(blobId);
-      const cached = objectUrlCache.get(slot);
+      const cached = objectUrlCache.get(blobId);
       if (cached) return cached;
-      const buf = await getWebBlob(slot);
+      const buf = await getWebBlob(blobId);
       if (!buf) return null;
       const url = URL.createObjectURL(new Blob([buf], { type: mime || 'application/octet-stream' }));
-      objectUrlCache.set(slot, url);
+      objectUrlCache.set(blobId, url);
       return url;
     },
+    listPendingBlobs: async () => read().blobs.filter((b) => b.localPresent && !b.isUploaded),
+    readBlobBase64: async (blobId) => {
+      const buf = await getWebBlob(blobId);
+      return buf ? uint8ToBase64(new Uint8Array(buf)) : null;
+    },
+    markBlobUploaded: async (blobId) => {
+      const snap = read();
+      snap.blobs = snap.blobs.map((b) => (b.blobId === blobId ? { ...b, isUploaded: true } : b));
+      write(snap);
+    },
+    hasLocalBlob: async (blobId) => (await getWebBlob(blobId)) !== null,
     clipWebUrl: async () => {
-      throw new Error('浏览器预览受 CORS 限制，无法直接跨站抓取 URL；请切至「粘贴 HTML / 正文」或在 Electron 桌面端使用。');
+      throw new Error('浏览器预览受安全策略限制，无法直接抓取外部网页；请切换到「粘贴 HTML / 正文」或在 Cure 桌面端使用。');
     },
     clipWebHtml: async (html, sourceUrl = 'https://offline.local/'): Promise<ClippedArticlePayload> => {
-      const { Readability } = await import('@mozilla/readability');
+      const [{ Readability }, { default: TurndownService }] = await Promise.all([
+        import('@mozilla/readability'),
+        import('turndown')
+      ]);
       const parser = new DOMParser();
       const doc = parser.parseFromString(html, 'text/html');
       const parsed = new Readability(doc.cloneNode(true) as Document, { charThreshold: 40 }).parse();
@@ -451,209 +626,43 @@ function createWebFallbackApi(): CureDesktopApi {
         contentMd
       };
     },
-    countOutbox: async (targetKey) => {
-      const snap = read();
-      const tk = targetKey !== undefined ? targetKey.trim() : (snap.boundTargetKey ?? '');
-      if (targetKey !== undefined && !tk) return 0;
-      return (snap.outboxByTarget?.[tk] ?? []).length;
-    },
-    peekOutbox: async (limit, targetKey) => {
-      const snap = read();
-      const tk = (targetKey ?? snap.boundTargetKey ?? '').trim();
-      if (!tk) return [];
-      return (snap.outboxByTarget?.[tk] ?? []).slice(0, limit);
-    },
-    removeOutbox: async (ids, targetKey) => {
-      const snap = read();
-      const tk = (targetKey ?? snap.boundTargetKey ?? '').trim();
-      if (!tk) return;
-      const removeSet = new Set(ids);
-      const outboxMap = { ...(snap.outboxByTarget ?? {}) };
-      outboxMap[tk] = (outboxMap[tk] ?? []).filter((o) => !removeSet.has(o.clientOpId));
-      snap.outboxByTarget = outboxMap;
-      write(snap);
-    },
+    countOutbox: async () => 0,
+    peekOutbox: async () => [],
+    removeOutbox: async () => {},
     applyRemoteOps: async () => ({ applied: 0 }),
-    switchSyncTarget: async ({ targetKey, serverUrl, migrateLocalData }) => {
-      const tk = targetKey.trim();
-      const reg = readRegistry();
-      const existing = reg.targets[tk];
-      let switchedDb = false;
-      if (existing) {
-        if (reg.activeKey !== existing.storageKey) {
-          reg.activeKey = existing.storageKey;
-          writeRegistry(reg);
-          switchedDb = true;
-        }
-      } else {
-        const cur = read();
-        if (!cur.boundTargetKey) {
-          cur.boundTargetKey = tk;
-          const outboxMap = { ...(cur.outboxByTarget ?? {}) };
-          if (outboxMap['']?.length) {
-            outboxMap[tk] = [...(outboxMap[tk] ?? []), ...outboxMap['']];
-            delete outboxMap[''];
-            cur.outboxByTarget = outboxMap;
-          }
-          write(cur);
-          reg.targets[tk] = { storageKey: reg.activeKey, boundTargetKey: tk };
-          writeRegistry(reg);
-        } else {
-          const prevSnap = migrateLocalData ? cur : null;
-          const nextStorageKey = `cure:web-preview-vault:${encodeURIComponent(tk)}`;
-          reg.activeKey = nextStorageKey;
-          reg.targets[tk] = { storageKey: nextStorageKey, boundTargetKey: tk };
-          writeRegistry(reg);
-          const fresh = read(false);
-          fresh.boundTargetKey = tk;
-          if (prevSnap) {
-            fresh.leaves = prevSnap.leaves;
-            fresh.desks = prevSnap.desks;
-            fresh.folios = prevSnap.folios;
-            fresh.placements = prevSnap.placements;
-            fresh.threads = prevSnap.threads;
-            fresh.sources = prevSnap.sources;
-            fresh.annotations = prevSnap.annotations;
-          }
-          write(fresh);
-          switchedDb = true;
-        }
-      }
-      const snap = read(false);
-      snap.boundTargetKey = tk;
-      snap.meta = {
-        ...snap.meta,
-        serverUrl: normalizeServerOrigin(serverUrl),
-        syncEnabled: true,
-        lastPulledSeq: snap.cursorsByTarget?.[tk] ?? 0
-      };
-      write(snap);
-      return {
-        switchedDb,
-        dbFile: reg.activeKey,
-        lastPulledSeq: snap.cursorsByTarget?.[tk] ?? 0,
-        outboxCount: (snap.outboxByTarget?.[tk] ?? []).length
-      };
+    bindSyncTarget: async (targetKey) => {
+      const prev = localStorage.getItem('cure:sync-target-key');
+      const switched = Boolean(prev && prev !== targetKey);
+      localStorage.setItem('cure:sync-target-key', targetKey);
+      return { switched };
     },
-    getSyncCursor: async (targetKey) => {
-      const snap = read();
-      return snap.cursorsByTarget?.[targetKey.trim()] ?? 0;
+    saveSyncSession: async (raw) => {
+      if (raw === null) localStorage.removeItem('cure:sync-session');
+      else localStorage.setItem('cure:sync-session', raw);
     },
-    setSyncCursor: async ({ targetKey, seq }) => {
-      const snap = read();
-      const tk = targetKey.trim();
-      snap.cursorsByTarget = { ...(snap.cursorsByTarget ?? {}), [tk]: seq };
-      if (snap.boundTargetKey === tk) {
-        snap.meta = { ...snap.meta, lastPulledSeq: seq };
-      }
-      write(snap);
-    },
-    repairPlacements: async () => ({
-      rebuiltFromStaged: 0,
-      clearedOrphanClocks: 0,
-      resetCursors: false
-    }),
-    listPendingBlobUploads: async (): Promise<AttachmentRef[]> => {
-      const snap = read();
-      const blobMap = new Map(snap.blobs.map((b) => [b.blobId, b]));
-      const out: AttachmentRef[] = [];
-      for (const s of snap.sources) {
-        if (s.deletedAtHlc !== null || !s.blobId) continue;
-        const b = blobMap.get(s.blobId);
-        if (b && b.localPresent && !b.isUploaded) {
-          out.push({ blobId: b.blobId, mime: b.mime, filename: b.filename, size: b.size });
-        }
-      }
-      return out;
-    },
-    listMissingBlobDownloads: async (): Promise<AttachmentRef[]> => {
-      const snap = read();
-      const blobMap = new Map(snap.blobs.map((b) => [b.blobId, b]));
-      const out: AttachmentRef[] = [];
-      for (const s of snap.sources) {
-        if (s.deletedAtHlc !== null || !s.blobId) continue;
-        const b = blobMap.get(s.blobId);
-        if (!b || !b.localPresent) {
-          out.push({
-            blobId: s.blobId,
-            mime: b?.mime ?? 'application/pdf',
-            filename: b?.filename ?? `${s.title}.pdf`,
-            size: b?.size ?? 0
-          });
-        }
-      }
-      return out;
-    },
-    uploadBlobToServer: async ({ serverUrl, vaultId, blobId, mime, accessToken }) => {
-      const buf = await getWebBlob(blobSlotKey(blobId));
-      if (!buf) return { ok: false, status: 404, error: '本地附件缺失' };
-      const base = normalizeServerOrigin(serverUrl);
-      const url = `${base}/v1/vaults/${encodeURIComponent(vaultId)}/blobs/${encodeURIComponent(blobId)}`;
-      const res = await fetch(url, {
-        method: 'PUT',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/octet-stream',
-          'X-Cure-Mime': mime,
-          'X-Cure-Sha256': blobId.toLowerCase()
-        },
-        body: buf
-      });
-      if (!res.ok) return { ok: false, status: res.status, error: `HTTP ${res.status}` };
-      const snap = read();
-      snap.blobs = snap.blobs.map((b) => (b.blobId === blobId ? { ...b, isUploaded: true } : b));
-      write(snap);
-      return { ok: true, status: 200 };
-    },
-    downloadBlobFromServer: async ({ serverUrl, vaultId, blobId, mime, filename, accessToken }) => {
-      const base = normalizeServerOrigin(serverUrl);
-      const url = `${base}/v1/vaults/${encodeURIComponent(vaultId)}/blobs/${encodeURIComponent(blobId)}`;
-      const res = await fetch(url, {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${accessToken}` }
-      });
-      if (!res.ok) return { ok: false, status: res.status, error: `HTTP ${res.status}` };
-      const buf = await res.arrayBuffer();
-      const sha = await sha256HexBrowser(buf);
-      if (sha !== blobId.toLowerCase()) {
-        return { ok: false, status: 422, error: '附件 SHA-256 摘要校验失败' };
-      }
-      await putWebBlob(blobSlotKey(blobId), buf);
-      const snap = read();
-      const meta: BlobMeta = {
-        blobId: blobId.toLowerCase(),
-        mime: mime || 'application/pdf',
-        size: buf.byteLength,
-        filename,
-        isUploaded: true,
-        localPresent: true,
-        createdAt: Date.now()
-      };
-      const idx = snap.blobs.findIndex((b) => b.blobId === meta.blobId);
-      if (idx === -1) snap.blobs = [...snap.blobs, meta];
-      else snap.blobs[idx] = meta;
-      write(snap);
-      return { ok: true, status: 200 };
-    },
-    saveSyncSession: async (raw) => writeRaw('cure:sync-session', raw),
-    loadSyncSession: async () => readRaw('cure:sync-session'),
+    loadSyncSession: async () => localStorage.getItem('cure:sync-session'),
     saveAiConfig: async (cfg) => {
-      if (typeof sessionStorage !== 'undefined') {
-        sessionStorage.setItem('cure:ai-config', JSON.stringify(cfg));
+      let prevEmbedding = '';
+      if (cfg.embeddingModel === undefined) {
+        try {
+          const prev = JSON.parse(sessionStorage.getItem('cure:ai-config') ?? '{}') as { embeddingModel?: string };
+          prevEmbedding = prev.embeddingModel ?? '';
+        } catch {}
       }
+      sessionStorage.setItem(
+        'cure:ai-config',
+        JSON.stringify({ ...cfg, embeddingModel: cfg.embeddingModel ?? prevEmbedding })
+      );
     },
     loadAiConfig: async () => {
       try {
-        if (typeof sessionStorage !== 'undefined') {
-          const raw = sessionStorage.getItem('cure:ai-config');
-          if (raw) return JSON.parse(raw);
-        }
-      } catch {
-        // fallback below
-      }
+        const raw = sessionStorage.getItem('cure:ai-config');
+        if (raw) return JSON.parse(raw);
+      } catch {}
       return {
         baseUrl: 'http://127.0.0.1:11434/v1',
         model: 'qwen2.5:7b',
+        embeddingModel: '',
         apiKey: '',
         maxSteps: 8,
         maxTotalTokens: 32000,
@@ -663,7 +672,7 @@ function createWebFallbackApi(): CureDesktopApi {
     runAiPrompt: async () => ({
       ok: false,
       reply: '',
-      error: '浏览器预览模式请改用 Electron 桌面端运行 AI 助手（桌面端内置 safeStorage 密钥加密与无 CORS 限制的 OpenAI 兼容调用）。',
+      error: '浏览器预览模式暂不支持直接调用 AI 接口，请在 Cure 桌面端使用 AI 助手。',
       steps: [],
       budget: {
         steps: 0,
@@ -676,24 +685,12 @@ function createWebFallbackApi(): CureDesktopApi {
       }
     }),
     getLocalBridgeInfo: async () => ({ running: false }),
+    getMobileBridgeInfo: async () => ({ running: false, connectedClients: 0, mobileDistReady: false }),
+    rotateMobileBridgeToken: async () => ({ running: false, connectedClients: 0, mobileDistReady: false }),
     captureScreenshot: async () => ({ available: false, note: '仅 Electron 桌面端支持窗口截图' }),
     onVaultExternalChange: () => () => {}
   };
 }
 
-const nativeCureApi = typeof window !== 'undefined' ? window.cureApi : undefined;
-const defaultApi: CureDesktopApi = nativeCureApi ?? createWebFallbackApi();
-let activeApi: CureDesktopApi = defaultApi;
-
-export const desktopApi: CureDesktopApi = new Proxy({} as CureDesktopApi, {
-  get(_target, prop, receiver) {
-    const fn = Reflect.get(activeApi, prop, receiver);
-    return typeof fn === 'function' ? fn.bind(activeApi) : fn;
-  }
-});
-
-export function setDesktopApiForTesting(customApi: CureDesktopApi | null): void {
-  activeApi = customApi ?? defaultApi;
-}
-
-export const isElectronEnv = Boolean(nativeCureApi);
+export const desktopApi: CureDesktopApi = window.cureApi ?? createWebFallbackApi();
+export const isElectronEnv = Boolean(window.cureApi);

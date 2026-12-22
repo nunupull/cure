@@ -25,32 +25,9 @@ export type SyncOpEnvelope = z.infer<typeof SyncOpEnvelopeSchema>;
 
 export const FieldDeltaPayloadSchema = z.object({
   field: z.string().min(1).max(64),
-  value: z.unknown(),
-  seed: z.record(z.string(), z.unknown()).optional()
+  value: z.unknown()
 });
 export type FieldDeltaPayload = z.infer<typeof FieldDeltaPayloadSchema>;
-
-export function normalizeServerOrigin(rawUrl: string): string {
-  const trimmed = rawUrl.trim().replace(/\/+$/, '');
-  try {
-    const parsed = new URL(trimmed);
-    const cleanPath = parsed.pathname.replace(/\/+$/, '');
-    return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${cleanPath}`;
-  } catch {
-    return trimmed.toLowerCase();
-  }
-}
-
-export function buildSyncTargetKey(params: {
-  serverUrl: string;
-  vaultId: string;
-  userId?: string | null;
-}): string {
-  const origin = normalizeServerOrigin(params.serverUrl);
-  const vaultPart = params.vaultId.trim();
-  const userPart = params.userId?.trim() ?? '';
-  return userPart ? `${origin}|${vaultPart}|${userPart}` : `${origin}|${vaultPart}`;
-}
 
 export const PushRequestSchema = z.object({
   deviceId: z.string().min(1).max(128),

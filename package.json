@@ -1,25 +1,24 @@
 {
   "name": "cure-monorepo",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "description": "结合白板排布与连续长文写作的本地优先桌面应用，包含可选的自托管同步服务端",
   "license": "MIT",
   "type": "module",
-  "engines": {
-    "node": ">=24.0.0"
-  },
   "workspaces": [
     "packages/*",
     "apps/*"
   ],
   "scripts": {
     "dev": "npm run dev --workspace=@cure/desktop",
+    "dev:mobile": "npm run dev --workspace=@cure/mobile",
     "dev:sync": "npm run dev --workspace=@cure/sync-server",
-    "build": "npm run build --workspace=@cure/desktop && npm run build --workspace=@cure/sync-server",
-    "typecheck": "npm run typecheck --workspace=@cure/core && npm run typecheck --workspace=@cure/sync-protocol && npm run typecheck --workspace=@cure/desktop && npm run typecheck --workspace=@cure/sync-server",
+    "cli": "node packages/cli/dist/index.mjs",
+    "build": "npm run build --workspace=@cure/mobile && npm run build --workspace=@cure/desktop && npm run build --workspace=@cure/sync-server && npm run build --workspace=@cure/cli",
+    "typecheck": "npm run typecheck --workspace=@cure/core && npm run typecheck --workspace=@cure/sync-protocol && npm run typecheck --workspace=@cure/mobile && npm run typecheck --workspace=@cure/desktop && npm run typecheck --workspace=@cure/sync-server && npm run typecheck --workspace=@cure/cli",
     "verify:tokens": "npm run verify --workspace=@cure/design-tokens",
-    "verify:release": "node ./scripts/check-release.mjs",
-    "test": "npm run verify:tokens && vitest run"
+    "test": "npm run verify:tokens && vitest run",
+    "verify:release": "node scripts/check-release.mjs"
   },
   "devDependencies": {
     "typescript": "^5.9.0",

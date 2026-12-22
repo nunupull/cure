@@ -1,7 +1,9 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { parseS3ConfigFromEnv, presignS3Url, type S3Config } from '../s3.ts';
 import { createSyncServer } from '../server.ts';
 
 describe('@cure/sync-server end-to-end HTTP', () => {
@@ -30,6 +32,7 @@ describe('@cure/sync-server end-to-end HTTP', () => {
       const health = await app.inject({ method: 'GET', url: '/health' });
       expect(health.statusCode).toBe(200);
       expect(health.json().ok).toBe(true);
+      expect(health.json().s3Enabled).toBe(false);
 
       // Register first owner
       const reg = await app.inject({
@@ -71,6 +74,7 @@ describe('@cure/sync-server end-to-end HTTP', () => {
       });
       expect(login.statusCode).toBe(200);
       const dev2Token = login.json().accessToken;
+      const dev2Refresh = login.json().refreshToken;
 
       // Push plaintext ops from dev-1 + duplicate retry
       const op = {
@@ -137,6 +141,405 @@ describe('@cure/sync-server end-to-end HTTP', () => {
       });
       expect(partial.statusCode).toBe(206);
       expect(partial.body).toBe('456789');
+
+      // Device listing & revocation
+      const devs = await app.inject({
+        method: 'GET',
+        url: '/v1/devices',
+        headers: { authorization: `Bearer ${accessToken}` }
+      });
+      expect(devs.statusCode).toBe(200);
+      expect(devs.json().devices).toHaveLength(2);
+
+      const revoke = await app.inject({
+        method: 'DELETE',
+        url: '/v1/devices/dev-2',
+        headers: { authorization: `Bearer ${accessToken}` }
+      });
+      expect(revoke.statusCode).toBe(200);
+
+      // Revoked device's access token & refresh token are both rejected
+      const dev2Pull = await app.inject({
+        method: 'GET',
+        url: `/v1/vaults/${defaultVaultId}/pull?sinceSeq=0`,
+        headers: { authorization: `Bearer ${dev2Token}` }
+      });
+      expect(dev2Pull.statusCode).toBe(401);
+
+      const dev2Ref = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/refresh',
+        payload: { refreshToken: dev2Refresh }
+      });
+      expect(dev2Ref.statusCode).toBe(401);
+
+      // Login a third device and revoke its family via POST /v1/auth/logout
+      const login3 = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/login',
+        payload: { username: 'alice', password: 'password1234', deviceId: 'dev-3', deviceName: 'Tablet' }
+      });
+      expect(login3.statusCode).toBe(200);
+      const dev3Refresh = login3.json().refreshToken;
+      const logout = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/logout',
+        payload: { refreshToken: dev3Refresh }
+      });
+      expect(logout.statusCode).toBe(200);
+      const dev3RefAfter = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/refresh',
+        payload: { refreshToken: dev3Refresh }
+      });
+      expect(dev3RefAfter.statusCode).toBe(401);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('parses S3 env config and presigns deterministic SigV4 URLs', () => {
+    expect(parseS3ConfigFromEnv({})).toBeNull();
+    expect(
+      parseS3ConfigFromEnv({
+        CURE_S3_ENDPOINT: 'https://acct.r2.cloudflarestorage.com',
+        CURE_S3_BUCKET: 'my-bucket',
+        CURE_S3_ACCESS_KEY_ID: 'test-access-key',
+        CURE_S3_SECRET_ACCESS_KEY: '   '
+      })
+    ).toBeNull();
+
+    const parsedDefaults = parseS3ConfigFromEnv({
+      CURE_S3_ENDPOINT: ' https://acct.r2.cloudflarestorage.com ',
+      CURE_S3_BUCKET: 'my-bucket',
+      CURE_S3_ACCESS_KEY_ID: 'test-access-key',
+      CURE_S3_SECRET_ACCESS_KEY: 'test-secret-key'
+    });
+    expect(parsedDefaults).toEqual({
+      endpoint: 'https://acct.r2.cloudflarestorage.com',
+      bucket: 'my-bucket',
+      region: 'auto',
+      accessKeyId: 'test-access-key',
+      secretAccessKey: 'test-secret-key',
+      forcePathStyle: true,
+      keyPrefix: 'cure-blobs/'
+    });
+
+    const parsedCustom = parseS3ConfigFromEnv({
+      CURE_S3_ENDPOINT: 'https://s3.us-east-1.amazonaws.com',
+      CURE_S3_BUCKET: 'My-Bucket',
+      CURE_S3_REGION: 'us-east-1',
+      CURE_S3_ACCESS_KEY_ID: 'test-access-key',
+      CURE_S3_SECRET_ACCESS_KEY: 'test-secret-key',
+      CURE_S3_FORCE_PATH_STYLE: 'false',
+      CURE_S3_KEY_PREFIX: '///cold/blobs/'
+    });
+    expect(parsedCustom).toMatchObject({
+      region: 'us-east-1',
+      forcePathStyle: false,
+      keyPrefix: 'cold/blobs/'
+    });
+
+    const fixedNow = new Date('2026-06-15T12:30:45.000Z');
+    const pathCfg: S3Config = parsedDefaults!;
+    const signed1 = presignS3Url(pathCfg, {
+      method: 'GET',
+      key: 'cure-blobs/vault-1234/abcd',
+      now: fixedNow
+    });
+    const signed2 = presignS3Url(pathCfg, {
+      method: 'GET',
+      key: 'cure-blobs/vault-1234/abcd',
+      now: fixedNow
+    });
+    expect(signed1).toBe(signed2);
+
+    const parsedUrl = new URL(signed1);
+    expect(parsedUrl.origin).toBe('https://acct.r2.cloudflarestorage.com');
+    expect(parsedUrl.pathname).toBe('/my-bucket/cure-blobs/vault-1234/abcd');
+    expect(parsedUrl.searchParams.get('X-Amz-Algorithm')).toBe('AWS4-HMAC-SHA256');
+    expect(parsedUrl.searchParams.get('X-Amz-Credential')).toBe(
+      'test-access-key/20260615/auto/s3/aws4_request'
+    );
+    expect(parsedUrl.searchParams.get('X-Amz-Date')).toBe('20260615T123045Z');
+    expect(parsedUrl.searchParams.get('X-Amz-Expires')).toBe('300');
+    expect(parsedUrl.searchParams.get('X-Amz-SignedHeaders')).toBe('host');
+    const sig = parsedUrl.searchParams.get('X-Amz-Signature') ?? '';
+    expect(sig).toMatch(/^[0-9a-f]{64}$/);
+    expect(sig).toBe('418860591918968a2d98f553fadfb2a929813ba51aba4a2d6674c0e129d90bf4');
+
+    // Query keys prior to X-Amz-Signature are sorted and slashes encoded as %2F
+    const rawQuery = signed1.slice(signed1.indexOf('?') + 1);
+    const paramNames = rawQuery.split('&').map((pair) => pair.split('=')[0]);
+    expect(paramNames).toEqual([
+      'X-Amz-Algorithm',
+      'X-Amz-Credential',
+      'X-Amz-Date',
+      'X-Amz-Expires',
+      'X-Amz-SignedHeaders',
+      'X-Amz-Signature'
+    ]);
+    expect(rawQuery).toContain('X-Amz-Credential=test-access-key%2F20260615%2Fauto%2Fs3%2Faws4_request');
+
+    // Expires clamping (10..3600)
+    const minExp = new URL(presignS3Url(pathCfg, { method: 'GET', key: 'k', expiresSec: 2, now: fixedNow }));
+    const maxExp = new URL(presignS3Url(pathCfg, { method: 'GET', key: 'k', expiresSec: 99999, now: fixedNow }));
+    expect(minExp.searchParams.get('X-Amz-Expires')).toBe('10');
+    expect(maxExp.searchParams.get('X-Amz-Expires')).toBe('3600');
+
+    // Virtual-hosted-style + endpoint trailing slash + lowercase bucket host
+    const vhostCfg: S3Config = {
+      ...parsedCustom!,
+      endpoint: 'https://s3.us-east-1.amazonaws.com/'
+    };
+    const vhostSigned = presignS3Url(vhostCfg, {
+      method: 'PUT',
+      key: '/cold/blobs/vault-1234/abcd',
+      now: fixedNow
+    });
+    const vhostUrl = new URL(vhostSigned);
+    expect(vhostUrl.origin).toBe('https://my-bucket.s3.us-east-1.amazonaws.com');
+    expect(vhostUrl.pathname).toBe('/cold/blobs/vault-1234/abcd');
+    expect(vhostUrl.searchParams.get('X-Amz-Credential')).toBe(
+      'test-access-key/20260615/us-east-1/s3/aws4_request'
+    );
+    expect(vhostUrl.searchParams.get('X-Amz-Signature')).toMatch(/^[0-9a-f]{64}$/);
+    expect(vhostUrl.searchParams.get('X-Amz-Signature')).not.toBe(sig);
+
+    // Non-default port preserved in path-style URL and RFC 3986 path encoding preserves '/'
+    const minioCfg: S3Config = {
+      ...pathCfg,
+      endpoint: 'http://127.0.0.1:9000'
+    };
+    const specialSigned = presignS3Url(minioCfg, {
+      method: 'HEAD',
+      key: "dir/a b!c'd(e)f*g~h_i-j.k/file.bin",
+      now: fixedNow
+    });
+    expect(specialSigned.startsWith('http://127.0.0.1:9000/my-bucket/dir/a%20b%21c%27d%28e%29f%2Ag~h_i-j.k/file.bin?')).toBe(
+      true
+    );
+    expect(new URL(specialSigned).searchParams.get('X-Amz-Signature')).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('redirects blob HEAD/PUT/GET to presigned S3 URLs while enforcing auth and blobId validation', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cure-sync-s3-test-'));
+    tmpDirs.push(dataDir);
+    const s3: S3Config = {
+      endpoint: 'https://acct.r2.cloudflarestorage.com',
+      bucket: 'cure-cold-bucket',
+      region: 'auto',
+      accessKeyId: 'test-access-key',
+      secretAccessKey: 'test-secret-key',
+      forcePathStyle: true,
+      keyPrefix: 'cure-blobs/'
+    };
+    const app = await createSyncServer({
+      port: 0,
+      host: '127.0.0.1',
+      dataDir,
+      jwtSecret: 'test-secret-at-least-32-characters-long',
+      allowSignup: true,
+      corsOrigin: true,
+      maxBlobBytes: 1024 * 1024,
+      s3
+    });
+
+    try {
+      const health = await app.inject({ method: 'GET', url: '/health' });
+      expect(health.statusCode).toBe(200);
+      expect(health.json().s3Enabled).toBe(true);
+
+      const reg = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/register',
+        payload: { username: 'alice', password: 'password1234', deviceId: 'dev-1', deviceName: 'Win11' }
+      });
+      expect(reg.statusCode).toBe(200);
+      const { accessToken, defaultVaultId } = reg.json() as { accessToken: string; defaultVaultId: string };
+
+      const blobId = 'b'.repeat(64);
+      const blobUrl = `/v1/vaults/${defaultVaultId}/blobs/${blobId}`;
+      const invalidBlobUrl = `/v1/vaults/${defaultVaultId}/blobs/not-valid-hex`;
+
+      // Unauthenticated requests are still rejected with 401
+      for (const method of ['HEAD', 'PUT', 'GET'] as const) {
+        const unauth = await app.inject({
+          method,
+          url: blobUrl,
+          headers: method === 'PUT' ? { 'content-type': 'application/octet-stream' } : undefined,
+          payload: method === 'PUT' ? Buffer.from('abc') : undefined
+        });
+        expect(unauth.statusCode).toBe(401);
+      }
+
+      // Invalid blobId is rejected with 400
+      for (const method of ['HEAD', 'PUT', 'GET'] as const) {
+        const invalid = await app.inject({
+          method,
+          url: invalidBlobUrl,
+          headers: {
+            authorization: `Bearer ${accessToken}`,
+            ...(method === 'PUT' ? { 'content-type': 'application/octet-stream' } : {})
+          },
+          payload: method === 'PUT' ? Buffer.from('abc') : undefined
+        });
+        expect(invalid.statusCode).toBe(400);
+      }
+
+      // Valid requests return 307 with distinct signed Location URLs and no-store caching
+      const signatures = new Set<string>();
+      for (const method of ['HEAD', 'PUT', 'GET'] as const) {
+        const res = await app.inject({
+          method,
+          url: blobUrl,
+          headers: {
+            authorization: `Bearer ${accessToken}`,
+            ...(method === 'PUT' ? { 'content-type': 'application/octet-stream' } : {})
+          },
+          payload: method === 'PUT' ? Buffer.from('offloaded-blob-payload') : undefined
+        });
+        expect(res.statusCode).toBe(307);
+        expect(res.headers['cache-control']).toBe('no-store');
+        const location = String(res.headers.location ?? '');
+        const parsed = new URL(location);
+        expect(parsed.origin).toBe('https://acct.r2.cloudflarestorage.com');
+        expect(parsed.pathname).toBe(`/cure-cold-bucket/cure-blobs/${defaultVaultId}/${blobId}`);
+        expect(parsed.searchParams.get('X-Amz-Algorithm')).toBe('AWS4-HMAC-SHA256');
+        expect(parsed.searchParams.get('X-Amz-Credential')).toMatch(
+          /^test-access-key\/\d{8}\/auto\/s3\/aws4_request$/
+        );
+        expect(parsed.searchParams.get('X-Amz-SignedHeaders')).toBe('host');
+        const sig = parsed.searchParams.get('X-Amz-Signature') ?? '';
+        expect(sig).toMatch(/^[0-9a-f]{64}$/);
+        signatures.add(sig);
+      }
+      expect(signatures.size).toBe(3);
+
+      // Nothing written to local blobs directory when S3 offloading is active
+      expect(fs.readdirSync(path.join(dataDir, 'blobs'))).toEqual([]);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('isolates deviceId across different users and rejects empty Range bytes=- with 416', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cure-sync-multiuser-'));
+    tmpDirs.push(dataDir);
+    const app = await createSyncServer({
+      port: 0,
+      host: '127.0.0.1',
+      dataDir,
+      jwtSecret: 'test-secret-key-at-least-32-chars-long-multiuser',
+      allowSignup: true,
+      corsOrigin: true,
+      maxBlobBytes: 1024 * 1024,
+      s3: null
+    });
+    try {
+      const regA = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/register',
+        payload: { username: 'userA', password: 'password1234', deviceId: 'shared-pc', deviceName: 'PC' }
+      });
+      expect(regA.statusCode).toBe(200);
+      const { accessToken: tokenA, defaultVaultId: vaultA } = regA.json();
+
+      // User B registers using the exact same client deviceId — must NOT overwrite User A's device!
+      const regB = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/register',
+        payload: { username: 'userB', password: 'password1234', deviceId: 'shared-pc', deviceName: 'PC' }
+      });
+      expect(regB.statusCode).toBe(200);
+
+      // User A's token remains valid and unaffected
+      const pullA = await app.inject({
+        method: 'GET',
+        url: `/v1/vaults/${vaultA}/pull?sinceSeq=0`,
+        headers: { authorization: `Bearer ${tokenA}` }
+      });
+      expect(pullA.statusCode).toBe(200);
+
+      // Upload a blob and verify Range: bytes=- returns 416 instead of 206
+      const blobId = 'b'.repeat(64);
+      const putRes = await app.inject({
+        method: 'PUT',
+        url: `/v1/vaults/${vaultA}/blobs/${blobId}`,
+        headers: {
+          authorization: `Bearer ${tokenA}`,
+          'content-type': 'application/octet-stream'
+        },
+        payload: Buffer.from('0123456789')
+      });
+      expect(putRes.statusCode).toBe(200);
+
+      const badRange = await app.inject({
+        method: 'GET',
+        url: `/v1/vaults/${vaultA}/blobs/${blobId}`,
+        headers: { authorization: `Bearer ${tokenA}`, range: 'bytes=-' }
+      });
+      expect(badRange.statusCode).toBe(416);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('verifies blob SHA-256 integrity on upload and accepts >16 MiB blobs within maxBlobBytes', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cure-sync-blob-integrity-'));
+    tmpDirs.push(dataDir);
+    const app = await createSyncServer({
+      port: 0,
+      host: '127.0.0.1',
+      dataDir,
+      jwtSecret: 'test-secret-key-at-least-32-chars-long-blob-check',
+      allowSignup: true,
+      corsOrigin: true,
+      maxBlobBytes: 24 * 1024 * 1024,
+      s3: null
+    });
+    try {
+      const reg = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/register',
+        payload: { username: 'blobuser', password: 'password1234', deviceId: 'dev-blob', deviceName: 'PC' }
+      });
+      expect(reg.statusCode).toBe(200);
+      const { accessToken, defaultVaultId } = reg.json();
+
+      // 1. Corrupted payload rejected with 400 blob_hash_mismatch
+      const goodBytes = Buffer.from('verified-pdf-bytes');
+      const goodHash = crypto.createHash('sha256').update(goodBytes).digest('hex');
+      const badPut = await app.inject({
+        method: 'PUT',
+        url: `/v1/vaults/${defaultVaultId}/blobs/${goodHash}`,
+        headers: {
+          authorization: `Bearer ${accessToken}`,
+          'content-type': 'application/octet-stream',
+          'x-cure-e2ee': '0',
+          'x-cure-sha256': goodHash
+        },
+        payload: Buffer.from('corrupted-bytes')
+      });
+      expect(badPut.statusCode).toBe(400);
+      expect(badPut.json().error).toBe('blob_hash_mismatch');
+
+      // 2. Large >16 MiB blob accepted when route bodyLimit uses maxBlobBytes
+      const bigPayload = Buffer.alloc(17 * 1024 * 1024, 0x42);
+      const bigHash = crypto.createHash('sha256').update(bigPayload).digest('hex');
+      const bigPut = await app.inject({
+        method: 'PUT',
+        url: `/v1/vaults/${defaultVaultId}/blobs/${bigHash}`,
+        headers: {
+          authorization: `Bearer ${accessToken}`,
+          'content-type': 'application/octet-stream',
+          'x-cure-e2ee': '0',
+          'x-cure-sha256': bigHash
+        },
+        payload: bigPayload
+      });
+      expect(bigPut.statusCode).toBe(200);
+      expect(bigPut.json().sha256).toBe(bigHash);
     } finally {
       await app.close();
     }

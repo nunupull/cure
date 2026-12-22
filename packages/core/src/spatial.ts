@@ -59,6 +59,31 @@ export class SpatialIndex {
     this.byKey.clear();
   }
 
+  /**
+   * STR bulk-pack many items into a freshly cleared or existing R-tree.
+   * ~10x faster than repeated `upsert()` for 10,000+ card desks and yields tighter bounding boxes.
+   */
+  loadMany(entries: ReadonlyArray<{ kind: SpatialItem['kind']; id: string; rect: Rect }>): void {
+    if (entries.length === 0) return;
+    const batch: SpatialItem[] = [];
+    for (const e of entries) {
+      const key = this.keyOf(e.kind, e.id);
+      const prev = this.byKey.get(key);
+      if (prev) this.tree.remove(prev);
+      const item: SpatialItem = {
+        minX: e.rect.x,
+        minY: e.rect.y,
+        maxX: e.rect.x + Math.max(0, e.rect.width),
+        maxY: e.rect.y + Math.max(0, e.rect.height),
+        id: e.id,
+        kind: e.kind
+      };
+      this.byKey.set(key, item);
+      batch.push(item);
+    }
+    this.tree.load(batch);
+  }
+
   queryRect(rect: Rect): SpatialItem[] {
     return this.tree.search({
       minX: rect.x,

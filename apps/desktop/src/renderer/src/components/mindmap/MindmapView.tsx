@@ -12,6 +12,7 @@ import {
 import { toast } from 'sonner';
 import {
   markdownToPlainText,
+  parseLeafAssetData,
   projectDeskToMindmap,
   type Folio,
   type MindmapLayoutNode,
@@ -149,20 +150,36 @@ export function MindmapView({ deskId }: { deskId: string }) {
       else if (node.leafId) {
         const leaf = useVaultStore.getState().leaves.get(node.leafId);
         if (leaf) {
-          const lines = leaf.contentMd.split(/\r?\n/);
-          const firstIdx = lines.findIndex((l) => l.trim().length > 0);
-          if (firstIdx === -1) {
-            lines.splice(0, lines.length, `## ${trimmed}`, '');
+          if (leaf.kind === 'asset') {
+            const asset = parseLeafAssetData(leaf.widgetData);
+            const ocrText = typeof leaf.widgetData.ocrText === 'string' ? leaf.widgetData.ocrText : '';
+            const preservedPlain = asset
+              ? [trimmed, asset.filename ?? '', asset.url ?? '', asset.caption ?? '', asset.previewText ?? '', ocrText]
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+                  .join('\n')
+              : [trimmed, leaf.plainText].filter(Boolean).join('\n');
+            useVaultStore.getState().updateAssetLeaf(leaf.id, {
+              title: trimmed,
+              plainText: preservedPlain
+            });
           } else {
-            const prefixMatch = /^(#{1,6}\s+)/.exec(lines[firstIdx]!.trimStart());
-            lines[firstIdx] = `${prefixMatch ? prefixMatch[1] : '## '}${trimmed}`;
-          }
-          const nextMd = lines.join('\n').trimEnd();
-          const nextPlain = markdownToPlainText(nextMd);
-          const yjsB64 = ydocHub.replaceFirstBlockText(leaf.id, trimmed);
-          updateLeafMeta(leaf.id, { title: trimmed, contentMd: nextMd, plainText: nextPlain });
-          if (yjsB64) {
-            updateLeafContentCache(leaf.id, nextMd, nextPlain, trimmed, yjsB64);
+            const lines = leaf.contentMd.split(/\r?\n/);
+            const firstIdx = lines.findIndex((l) => l.trim().length > 0);
+            if (firstIdx === -1) {
+              lines.splice(0, lines.length, `## ${trimmed}`, '');
+            } else {
+              const prefixMatch = /^(#{1,6}\s+)/.exec(lines[firstIdx]!.trimStart());
+              lines[firstIdx] = `${prefixMatch ? prefixMatch[1] : '## '}${trimmed}`;
+            }
+            const nextMd = lines.join('\n').trimEnd();
+            const nextPlain = markdownToPlainText(nextMd);
+            updateLeafMeta(leaf.id, { title: trimmed, contentMd: nextMd, plainText: nextPlain });
+            void ydocHub.replaceFirstBlockTextAsync(leaf.id, trimmed).then((yjsB64) => {
+              if (yjsB64) {
+                updateLeafContentCache(leaf.id, nextMd, nextPlain, trimmed, yjsB64);
+              }
+            });
           }
         } else {
           updateLeafMeta(node.leafId, { title: trimmed });
@@ -187,13 +204,13 @@ export function MindmapView({ deskId }: { deskId: string }) {
         const folio = createFolio(
           deskId,
           { x: 80, y: 120 + existingCount * 400, width: 680, height: 320 },
-          '新章节'
+          '新分组'
         );
         const nid = `folio:${folio.id}`;
         setSelectedId(nid);
         setEditingId(nid);
         setEditDraft(folio.title);
-        toast.success('已在案台同步新建分组');
+        toast.success('已在白板同步新建分组');
         return;
       }
 
@@ -257,6 +274,8 @@ export function MindmapView({ deskId }: { deskId: string }) {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
       if (editingId) return;
+      const ui = useUiStore.getState();
+      if (ui.settingsOpen || ui.commandPaletteOpen || ui.assistantOpen) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement | null)?.isContentEditable) return;
       if (!selectedNode) return;
@@ -281,6 +300,30 @@ export function MindmapView({ deskId }: { deskId: string }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [editingId, selectedNode, addChildOf, addSiblingOf, beginEdit, toggleCollapse, fitView]);
 
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent): void => {
+      e.preventDefault();
+      const middleHeld = (e.buttons & 4) !== 0;
+      if (e.ctrlKey || e.metaKey || middleHeld) {
+        const rect = el.getBoundingClientRect();
+        const factor = Math.exp(-e.deltaY * 0.002);
+        setCam((c) => {
+          const nextZoom = Math.max(0.2, Math.min(2, c.zoom * factor));
+          const mx = e.clientX - rect.left;
+          const my = e.clientY - rect.top;
+          const ratio = 1 - nextZoom / c.zoom;
+          return { zoom: nextZoom, x: c.x + (mx - c.x) * ratio, y: c.y + (my - c.y) * ratio };
+        });
+      } else {
+        setCam((c) => ({ ...c, x: c.x - e.deltaX, y: c.y - e.deltaY }));
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [deskId]);
+
   if (!desk || !projection) return null;
 
   return (
@@ -301,22 +344,8 @@ export function MindmapView({ deskId }: { deskId: string }) {
       onPointerUp={() => {
         panRef.current = null;
       }}
-      onWheel={(e) => {
-        if (e.ctrlKey || e.metaKey) {
-          e.preventDefault();
-          const rect = containerRef.current?.getBoundingClientRect();
-          if (!rect) return;
-          const factor = Math.exp(-e.deltaY * 0.002);
-          setCam((c) => {
-            const nextZoom = Math.max(0.2, Math.min(2, c.zoom * factor));
-            const mx = e.clientX - rect.left;
-            const my = e.clientY - rect.top;
-            const ratio = 1 - nextZoom / c.zoom;
-            return { zoom: nextZoom, x: c.x + (mx - c.x) * ratio, y: c.y + (my - c.y) * ratio };
-          });
-        } else {
-          setCam((c) => ({ ...c, x: c.x - e.deltaX, y: c.y - e.deltaY }));
-        }
+      onPointerCancel={() => {
+        panRef.current = null;
       }}
     >
       {/* World plane */}
@@ -436,7 +465,7 @@ export function MindmapView({ deskId }: { deskId: string }) {
         style={{ zIndex: 'var(--z-rail)' }}
       >
         <span className="mr-1 px-1 text-[11px] font-medium text-ink-muted">
-          脑图（与案台/文卷实时同源）
+          脑图（与白板、笔记实时同步）
         </span>
         <div className="h-3.5 w-px bg-[var(--hairline-strong)]" />
         <button
@@ -463,7 +492,7 @@ export function MindmapView({ deskId }: { deskId: string }) {
           <>
             <button
               type="button"
-              title="回到案台定位此卡片"
+              title="回到白板定位此卡片"
               onClick={() => {
                 setViewMode('desk');
                 selectSinglePlacement(selectedNode.entityId);
@@ -472,7 +501,7 @@ export function MindmapView({ deskId }: { deskId: string }) {
               className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-2 py-1"
             >
               <Compass size={13} />
-              <span>定位案台</span>
+              <span>定位白板</span>
             </button>
             {selectedNode.leafId && (
               <button

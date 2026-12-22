@@ -41,11 +41,12 @@ export function openServerDb(dataDir: string): ServerDb {
     ) STRICT;
 
     CREATE TABLE IF NOT EXISTS devices (
-      id TEXT PRIMARY KEY,
+      id TEXT NOT NULL,
       user_id TEXT NOT NULL,
       name TEXT NOT NULL,
       last_seen_at INTEGER NOT NULL,
       revoked_at INTEGER,
+      PRIMARY KEY (user_id, id),
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     ) STRICT;
 
@@ -90,6 +91,29 @@ export function openServerDb(dataDir: string): ServerDb {
       FOREIGN KEY (vault_id) REFERENCES vaults(id) ON DELETE CASCADE
     ) STRICT;
   `);
+
+  // Upgrade legacy `devices` table (single PRIMARY KEY (id)) to composite PRIMARY KEY (user_id, id)
+  const devCols = db.prepare('PRAGMA table_info(devices)').all() as Array<{ name: string; pk: number }>;
+  const userIdCol = devCols.find((c) => c.name === 'user_id');
+  if (userIdCol && userIdCol.pk === 0) {
+    db.exec(`
+      BEGIN IMMEDIATE;
+      CREATE TABLE devices_v2 (
+        id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        revoked_at INTEGER,
+        PRIMARY KEY (user_id, id),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) STRICT;
+      INSERT OR IGNORE INTO devices_v2(id, user_id, name, last_seen_at, revoked_at)
+        SELECT id, user_id, name, last_seen_at, revoked_at FROM devices;
+      DROP TABLE devices;
+      ALTER TABLE devices_v2 RENAME TO devices;
+      COMMIT;
+    `);
+  }
 
   const transaction = <T>(fn: () => T): T => {
     db.exec('BEGIN IMMEDIATE');

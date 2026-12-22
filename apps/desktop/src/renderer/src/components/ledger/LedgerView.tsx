@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   createColumnHelper,
   flexRender,
@@ -27,6 +27,7 @@ import {
   type Leaf,
   type LeafStatus
 } from '@cure/core';
+import { desktopApi } from '../../store/api';
 import { useVaultStore } from '../../store/vaultStore';
 import { useUiStore } from '../../store/uiStore';
 
@@ -78,13 +79,17 @@ export function LedgerView() {
   const updateLeafMeta = useVaultStore((s) => s.updateLeafMeta);
   const createStandaloneLeaf = useVaultStore((s) => s.createStandaloneLeaf);
   const placeExistingLeafOnDesk = useVaultStore((s) => s.placeExistingLeafOnDesk);
+  const ensureDeskLoaded = useVaultStore((s) => s.ensureDeskLoaded);
+  const jumpToLeafLocation = useVaultStore((s) => s.jumpToLeafLocation);
 
   const activeDeskId = useUiStore((s) => s.activeDeskId);
-  const openDesk = useUiStore((s) => s.openDesk);
-  const selectSinglePlacement = useUiStore((s) => s.selectSinglePlacement);
-  const requestScrollToPlacement = useUiStore((s) => s.requestScrollToPlacement);
   const setInspectorLeafId = useUiStore((s) => s.setInspectorLeafId);
   const openSource = useUiStore((s) => s.openSource);
+
+  useEffect(() => {
+    const ids = [...desks.keys()].filter((id) => !id.startsWith('bench-desk-')).slice(0, 20);
+    for (const id of ids) void ensureDeskLoaded(id);
+  }, [desks, ensureDeskLoaded]);
 
   const [mode, setMode] = useState<'table' | 'kanban'>('table');
   const [query, setQuery] = useState('');
@@ -153,16 +158,7 @@ export function LedgerView() {
   }, [allRows, statusFilter, tagFilter, query]);
 
   const jumpToRow = (row: LedgerRow): void => {
-    if (row.firstPlacementId) {
-      const p = placements.get(row.firstPlacementId);
-      if (p) {
-        openDesk(p.deskId);
-        selectSinglePlacement(p.id);
-        requestScrollToPlacement(p.id);
-        return;
-      }
-    }
-    setInspectorLeafId(row.leaf.id);
+    void jumpToLeafLocation(row.leaf.id);
   };
 
   const commitAddTag = (leaf: Leaf): void => {
@@ -291,7 +287,7 @@ export function LedgerView() {
       }),
       columnHelper.accessor((r) => r.deskNames.join('、'), {
         id: 'desks',
-        header: '所在案台',
+        header: '所在白板',
         cell: (info) => (
           <span className="block max-w-[160px] truncate text-[12px] whitespace-nowrap text-ink-muted">
             {info.getValue() || '未放入'}
@@ -363,14 +359,20 @@ export function LedgerView() {
               </button>
               <button
                 type="button"
-                title={row.firstPlacementId ? '在案台定位' : '放入当前案台'}
+                title={row.firstPlacementId ? '在白板定位' : '放入当前白板'}
                 onClick={() => {
                   if (row.firstPlacementId) {
                     jumpToRow(row);
-                  } else if (activeDeskId) {
-                    placeExistingLeafOnDesk(activeDeskId, row.leaf.id, 140, 140);
-                    toast.success('已引用放入当前案台');
+                    return;
                   }
+                  void desktopApi.findLeafDesks(row.leaf.id).then((deskIds) => {
+                    if (deskIds.length > 0) {
+                      void jumpToLeafLocation(row.leaf.id);
+                    } else if (activeDeskId) {
+                      placeExistingLeafOnDesk(activeDeskId, row.leaf.id, 140, 140);
+                      toast.success('已放入当前白板');
+                    }
+                  });
                 }}
                 className="cure-wash rounded p-1 text-ink-muted"
               >
@@ -381,7 +383,7 @@ export function LedgerView() {
         }
       })
     ],
-    [addingTagLeafId, tagDraft, activeDeskId]
+    [addingTagLeafId, tagDraft, activeDeskId, jumpToLeafLocation, placeExistingLeafOnDesk]
   );
 
   const table = useReactTable({
@@ -408,9 +410,9 @@ export function LedgerView() {
       {/* Header & view switcher */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] px-6 py-4">
         <div>
-          <h1 className="text-[19px] font-semibold text-ink">簿目</h1>
+          <h1 className="text-[19px] font-semibold text-ink">表格与看板</h1>
           <p className="cure-tabular text-[12px] text-ink-muted">
-            以表格与看板统一治理 {allRows.length} 张卡片的状态、标签与文献溯源
+            以表格与看板统一管理 {allRows.length} 张卡片的状态、标签与文献来源
           </p>
         </div>
 
@@ -430,7 +432,7 @@ export function LedgerView() {
 
           <div
             role="group"
-            aria-label="簿目视图"
+            aria-label="表格视图切换"
             className="flex items-center rounded-[var(--radius-sm)] bg-sunken p-0.5"
           >
             <button

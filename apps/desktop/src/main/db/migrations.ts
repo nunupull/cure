@@ -228,24 +228,46 @@ export const DB_MIGRATIONS: Migration[] = [
   {
     version: 4,
     statements: [
-      `ALTER TABLE sync_outbox ADD COLUMN target_key TEXT NOT NULL DEFAULT '';`,
-      `CREATE INDEX IF NOT EXISTS idx_sync_outbox_target_id ON sync_outbox(target_key, id);`,
-
-      `CREATE TABLE IF NOT EXISTS sync_cursors (
-        target_key TEXT PRIMARY KEY,
-        server_url TEXT NOT NULL,
-        vault_id TEXT NOT NULL,
-        last_pulled_seq INTEGER NOT NULL DEFAULT 0,
-        updated_at INTEGER NOT NULL
+      `CREATE TABLE IF NOT EXISTS source_page_ocr (
+        source_id TEXT NOT NULL,
+        page INTEGER NOT NULL,
+        lang TEXT NOT NULL DEFAULT '',
+        text TEXT NOT NULL,
+        words_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (source_id, page),
+        FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE
       ) STRICT;`,
 
-      `CREATE TABLE IF NOT EXISTS staged_placement_fields (
-        entity_type TEXT NOT NULL DEFAULT 'placement',
+      `CREATE VIRTUAL TABLE IF NOT EXISTS source_fts USING fts5(
+        source_id UNINDEXED,
+        page UNINDEXED,
+        title,
+        body,
+        tokenize="unicode61 separators 'ㅤ'"
+      );`,
+
+      `CREATE TABLE IF NOT EXISTS leaf_embeddings (
+        leaf_id TEXT PRIMARY KEY,
+        model TEXT NOT NULL,
+        dims INTEGER NOT NULL,
+        content_hash TEXT NOT NULL,
+        vector_blob BLOB NOT NULL,
+        updated_at INTEGER NOT NULL,
+        FOREIGN KEY (leaf_id) REFERENCES leaves(id) ON DELETE CASCADE
+      ) STRICT;`,
+      `CREATE INDEX IF NOT EXISTS idx_leaf_embeddings_model ON leaf_embeddings(model);`
+    ]
+  },
+  {
+    version: 5,
+    statements: [
+      `CREATE TABLE IF NOT EXISTS staged_remote_fields (
+        entity_type TEXT NOT NULL,
         entity_id TEXT NOT NULL,
         field TEXT NOT NULL,
-        value_json TEXT NOT NULL,
         hlc TEXT NOT NULL,
-        updated_at INTEGER NOT NULL,
+        value_json TEXT NOT NULL,
         PRIMARY KEY (entity_type, entity_id, field)
       ) STRICT;`
     ]

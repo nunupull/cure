@@ -41,7 +41,7 @@ export type ViewMode = z.infer<typeof ViewModeSchema>;
 export const LeafStatusSchema = z.enum(['inbox', 'note', 'draft', 'done']);
 export type LeafStatus = z.infer<typeof LeafStatusSchema>;
 
-export const LeafKindSchema = z.enum(['note', 'widget']);
+export const LeafKindSchema = z.enum(['note', 'widget', 'asset']);
 export type LeafKind = z.infer<typeof LeafKindSchema>;
 
 export const LeafActorSchema = z.enum(['user', 'ai']);
@@ -56,7 +56,7 @@ export type ReadingVoice = z.infer<typeof ReadingVoiceSchema>;
 export const ViewportSchema = z.object({
   x: z.number().finite(),
   y: z.number().finite(),
-  zoom: z.number().finite().min(0.05).max(2.5)
+  zoom: z.number().finite().min(0.02).max(2.5)
 });
 export type Viewport = z.infer<typeof ViewportSchema>;
 
@@ -181,7 +181,17 @@ export const BlobMetaSchema = z.object({
 });
 export type BlobMeta = z.infer<typeof BlobMetaSchema>;
 
-export const SourceKindSchema = z.enum(['pdf', 'web']);
+export const SourceKindSchema = z.enum([
+  'pdf',
+  'web',
+  'docx',
+  'epub',
+  'markdown',
+  'text',
+  'spreadsheet',
+  'slides',
+  'html'
+]);
 export type SourceKind = z.infer<typeof SourceKindSchema>;
 
 export const SourceSchema = z.object({
@@ -295,21 +305,21 @@ export const SearchHitSchema = z.object({
 export type SearchHit = z.infer<typeof SearchHitSchema>;
 
 export const LEAF_TINT_LIST: ReadonlyArray<{ id: LeafTint; label: string }> = [
-  { id: 'default', label: '素纸' },
-  { id: 'ginkgo', label: '鹅黄' },
-  { id: 'camellia', label: '浅绯' },
-  { id: 'bamboo', label: '竹青' },
-  { id: 'celadon', label: '天缥' },
-  { id: 'wisteria', label: '藕荷' },
-  { id: 'walnut', label: '胡桃' }
+  { id: 'default', label: '默认' },
+  { id: 'ginkgo', label: '浅黄' },
+  { id: 'camellia', label: '浅红' },
+  { id: 'bamboo', label: '浅绿' },
+  { id: 'celadon', label: '浅蓝' },
+  { id: 'wisteria', label: '浅紫' },
+  { id: 'walnut', label: '浅棕' }
 ];
 
 export const HIGHLIGHT_COLOR_LIST: ReadonlyArray<{ id: HighlightColor; label: string; cssVar: string }> = [
-  { id: 'amber', label: '藤黄', cssVar: '--hl-amber' },
-  { id: 'rose', label: '朱膘', cssVar: '--hl-rose' },
-  { id: 'moss', label: '石青', cssVar: '--hl-moss' },
-  { id: 'lake', label: '花青', cssVar: '--hl-lake' },
-  { id: 'plum', label: '紫棠', cssVar: '--hl-plum' }
+  { id: 'amber', label: '黄色', cssVar: '--hl-amber' },
+  { id: 'rose', label: '红色', cssVar: '--hl-rose' },
+  { id: 'moss', label: '绿色', cssVar: '--hl-moss' },
+  { id: 'lake', label: '蓝色', cssVar: '--hl-lake' },
+  { id: 'plum', label: '紫色', cssVar: '--hl-plum' }
 ];
 
 export const LEAF_STATUS_LIST: ReadonlyArray<{ id: LeafStatus; label: string }> = [
@@ -320,8 +330,8 @@ export const LEAF_STATUS_LIST: ReadonlyArray<{ id: LeafStatus; label: string }> 
 ];
 
 export const CURE_CONSTANTS = {
-  SCHEMA_VERSION: 4,
-  MIN_ZOOM: 0.08,
+  SCHEMA_VERSION: 5,
+  MIN_ZOOM: 0.025,
   MAX_ZOOM: 2.2,
   DEFAULT_ZOOM: 0.9,
   FIT_MAX_ZOOM: 1.0,

@@ -81,7 +81,7 @@ export function SelectionBar({ deskId }: { deskId: string }) {
             })
           }
         >
-          {activeThread.kind === 'spine' ? '文脉（定文序）' : '考脉（参考）'}
+          {activeThread.kind === 'spine' ? '顺序线（决定笔记顺序）' : '参考线（仅参考）'}
         </button>
         <button
           type="button"
@@ -170,15 +170,15 @@ export function SelectionBar({ deskId }: { deskId: string }) {
             <AlignStartHorizontal size={14} />
           </BarBtn>
           <BarBtn
-            title="网格整理 (potpack)"
+            title="自动网格整理"
             onClick={() => batchMoveObjects({ placements: arrangeAsGrid(rects, 28), folios: [], label: '网格整理' })}
           >
             <LayoutGrid size={14} />
           </BarBtn>
           <BarBtn
-            title="打包为新章节 (Ctrl+G)"
+            title="组合为新分组 (Ctrl+G)"
             onClick={() => {
-              wrapPlacementsInFolio(deskId, pList.map((p) => p.id), '新章节');
+              wrapPlacementsInFolio(deskId, pList.map((p) => p.id), '新分组');
             }}
           >
             <FolderPlus size={14} />
@@ -198,7 +198,7 @@ export function SelectionBar({ deskId }: { deskId: string }) {
       <div className="mx-0.5 h-4 w-px bg-[var(--hairline-strong)]" />
 
       <BarBtn
-        title="从案台移除 (Delete)"
+        title="从白板移除 (Delete)"
         danger
         onClick={() => {
           removePlacements(pList.map((p) => p.id));

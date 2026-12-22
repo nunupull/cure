@@ -35,13 +35,14 @@
 }
 
 .cure-prose--card {
-  font-size: 14.5px;
-  line-height: 1.66;
+  font-size: 13.75px;
+  line-height: 1.62;
+  color: color-mix(in oklch, var(--ink-primary) 92%, var(--ink-secondary));
 }
 
 .cure-prose--aside {
-  font-size: 13px;
-  line-height: 1.62;
+  font-size: 12.75px;
+  line-height: 1.6;
   color: var(--ink-secondary);
 }
 
@@ -54,7 +55,7 @@
 }
 
 .cure-prose p {
-  margin: 0.45em 0;
+  margin: 0.42em 0;
 }
 
 .cure-prose h1 {
@@ -81,15 +82,24 @@
 }
 
 .cure-prose--card h1 {
-  font-size: 1.32em;
+  font-size: 1.28em;
+  font-weight: 650;
+  letter-spacing: -0.018em;
+  color: var(--ink-primary);
 }
 
 .cure-prose--card h2 {
-  font-size: 1.14em;
+  font-size: 1.13em;
+  font-weight: 650;
+  letter-spacing: -0.016em;
+  color: var(--ink-primary);
+  margin: 0 0 0.46em;
 }
 
 .cure-prose--card h3 {
-  font-size: 1.04em;
+  font-size: 1.02em;
+  font-weight: 600;
+  color: var(--ink-primary);
 }
 
 .cure-prose strong {
@@ -112,10 +122,26 @@
   text-decoration-color: var(--accent-indigo);
 }
 
+.cure-prose .cure-wikilink {
+  pointer-events: auto;
+  cursor: pointer;
+  color: var(--accent-indigo);
+  background-color: var(--accent-indigo-soft);
+  border-radius: var(--radius-xs);
+  padding: 0.04em 0.28em;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in oklch, var(--accent-indigo) 38%, transparent);
+  text-underline-offset: 2px;
+}
+
+.cure-prose .cure-wikilink:hover {
+  text-decoration-color: var(--accent-indigo);
+}
+
 .cure-prose ul,
 .cure-prose ol {
-  padding-left: 1.45em;
-  margin: 0.4em 0;
+  padding-left: 1.35em;
+  margin: 0.36em 0;
 }
 
 .cure-prose ul {
@@ -127,11 +153,15 @@
 }
 
 .cure-prose li {
-  margin: 0.16em 0;
+  margin: 0.22em 0;
+}
+
+.cure-prose li::marker {
+  color: var(--ink-faint);
 }
 
 .cure-prose li > p {
-  margin: 0.12em 0;
+  margin: 0.1em 0;
 }
 
 .cure-prose ul[data-type='taskList'] {
@@ -165,18 +195,27 @@
 }
 
 .cure-prose blockquote {
-  margin: 0.65em 0;
-  padding: 0.12em 0 0.12em 0.95em;
+  margin: 0.55em 0;
+  padding: 0.38em 0.78em;
   border-left: 2.5px solid var(--accent-seal);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background-color: color-mix(in oklch, var(--accent-seal) 6.5%, transparent);
   color: var(--ink-secondary);
+}
+
+.cure-prose--card blockquote {
+  font-size: 0.94em;
+  line-height: 1.56;
 }
 
 .cure-prose code {
   font-family: var(--font-mono);
-  font-size: 0.86em;
-  background-color: var(--wash-hover);
-  padding: 0.12em 0.36em;
-  border-radius: var(--radius-xs);
+  font-size: 0.83em;
+  background-color: color-mix(in oklch, var(--ink-primary) 7%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--ink-primary) 10%, transparent);
+  color: var(--ink-primary);
+  padding: 0.08em 0.38em;
+  border-radius: 5px;
 }
 
 .cure-prose pre {
@@ -201,6 +240,45 @@
   border: none;
   border-top: 1px solid var(--hairline-strong);
   margin: 1.1em 0;
+}
+
+.cure-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.9em 0;
+  font-size: 0.9em;
+  display: block;
+  overflow-x: auto;
+}
+
+.cure-prose th,
+.cure-prose td {
+  border: 1px solid var(--hairline-strong);
+  padding: 0.42em 0.65em;
+  text-align: left;
+  vertical-align: top;
+}
+
+.cure-prose th {
+  background-color: var(--surface-sunken);
+  font-weight: 600;
+}
+
+.cure-prose .cure-doc-slide,
+.cure-prose .cure-doc-sheet,
+.cure-prose .cure-doc-chapter {
+  margin: 1.4em 0;
+  padding: 1.1em 1.25em;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--hairline);
+  background-color: color-mix(in oklch, var(--surface-sunken) 35%, var(--surface-paper));
+}
+
+.cure-prose .cure-doc-slide > h2,
+.cure-prose .cure-doc-sheet > h2 {
+  margin-top: 0;
+  font-size: 1.05em;
+  color: var(--ink-secondary);
 }
 
 .cure-prose mark {
@@ -235,6 +313,77 @@
 /* Non-editing card: clip inner overflow without creating scroll containers */
 .cure-leaf-body--idle {
   overflow: clip;
+}
+
+/* Calibrated ambient studio canvas depth (theme-adaptive, ultra-restrained) */
+.cure-canvas-surface {
+  background-color: var(--surface-canvas);
+  background-image:
+    radial-gradient(
+      ellipse 78% 52% at 50% 0%,
+      color-mix(in oklch, var(--accent-seal) 3.4%, transparent),
+      transparent 68%
+    ),
+    radial-gradient(
+      ellipse 88% 72% at 50% 42%,
+      color-mix(in oklch, var(--ink-primary) 2.2%, transparent),
+      transparent 74%
+    );
+}
+
+[data-theme='light'] .cure-canvas-surface {
+  background-image:
+    radial-gradient(
+      ellipse 82% 58% at 50% 0%,
+      color-mix(in oklch, var(--surface-elevated) 72%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(
+      ellipse 90% 70% at 50% 46%,
+      color-mix(in oklch, var(--accent-seal) 1.6%, transparent),
+      transparent 74%
+    );
+}
+
+/* Tactile card rim + gentle hover elevation without layout shift */
+.cure-leaf-card {
+  box-shadow: var(--shadow-leaf);
+}
+
+.cure-leaf-card[data-tint]:not([data-tint='default']) {
+  box-shadow:
+    0 0 0 1px color-mix(in oklch, var(--leaf-border) 42%, transparent),
+    inset 0 1px 0 color-mix(in oklch, white 7%, transparent),
+    0 3px 10px oklch(0.06 0.004 72 / 0.24);
+}
+
+[data-theme='light'] .cure-leaf-card[data-tint]:not([data-tint='default']) {
+  box-shadow:
+    0 0 0 1px color-mix(in oklch, var(--leaf-border) 48%, transparent),
+    inset 0 1px 0 color-mix(in oklch, white 65%, transparent),
+    0 2px 8px oklch(0.20 0.01 72 / 0.06);
+}
+
+@media (hover: hover) {
+  .cure-leaf-card:hover {
+    box-shadow: var(--shadow-leaf-hover);
+  }
+  .cure-leaf-card[data-tint]:not([data-tint='default']):hover {
+    box-shadow:
+      0 0 0 1px color-mix(in oklch, var(--leaf-border) 64%, transparent),
+      inset 0 1px 0 color-mix(in oklch, white 10%, transparent),
+      0 8px 22px oklch(0.06 0.004 72 / 0.34);
+  }
+  [data-theme='light'] .cure-leaf-card[data-tint]:not([data-tint='default']):hover {
+    box-shadow:
+      0 0 0 1px color-mix(in oklch, var(--leaf-border) 66%, transparent),
+      inset 0 1px 0 color-mix(in oklch, white 75%, transparent),
+      0 6px 18px oklch(0.20 0.01 72 / 0.09);
+  }
+}
+
+.cure-leaf-card[data-active='true'] {
+  box-shadow: var(--shadow-leaf-active) !important;
 }
 
 /* CodeMirror 6 Markdown source mode */
@@ -328,4 +477,18 @@
 /* Split hover resonance */
 .cure-resonance {
   box-shadow: 0 0 0 2px var(--accent-seal), 0 0 0 5px var(--accent-seal-ring) !important;
+}
+
+/* Transparent selectable OCR text overlay for scanned PDF pages */
+.cure-ocr-layer span {
+  color: transparent;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+  line-height: 1;
+  white-space: pre;
+}
+.cure-ocr-layer span::selection {
+  background: var(--accent-indigo-selection);
+  color: transparent;
 }

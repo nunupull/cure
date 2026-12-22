@@ -25,6 +25,7 @@ import {
   type Annotation,
   type AnnotationKind,
   type Desk,
+  type EncryptionMode,
   type EntityType,
   type FlowMode,
   type FlowRole,
@@ -40,6 +41,7 @@ import {
   type NormalizedRect,
   type Placement,
   type Rect,
+  type SeedData,
   type Source,
   type SourceKind,
   type Thread,
@@ -57,6 +59,12 @@ export const undoStack = new UndoStack(CURE_CONSTANTS.UNDO_LIMIT);
 
 let clock = new HlcClock('local');
 const spatialByDesk = new Map<string, SpatialIndex>();
+const loadedDeskIds = new Set<string>();
+const loadingDeskPromises = new Map<string, Promise<void>>();
+const ephemeralDeskIds = new Set<string>();
+const compactingLeafIds = new Set<string>();
+let allLeavesLoaded = false;
+let allLeavesPromise: Promise<void> | null = null;
 
 function getSpatialIndex(deskId: string): SpatialIndex {
   let idx = spatialByDesk.get(deskId);
@@ -84,164 +92,46 @@ function makeId(prefix: string): string {
   return `${prefix}-${crypto.randomUUID()}`;
 }
 
-const ENTITY_FIELD_ORDER: Partial<Record<EntityType, readonly string[]>> = {
-  placement: [
-    'deskId',
-    'leafId',
-    'x',
-    'y',
-    'width',
-    'height',
-    'folioId',
-    'isAutoHeight',
-    'isFolded',
-    'tint',
-    'flowRole',
-    'orderKey',
-    'bridgeNote',
-    'headingShift',
-    'zIndex',
-    'deletedAtHlc'
-  ],
-  folio: [
-    'deskId',
-    'parentFolioId',
-    'title',
-    'tint',
-    'x',
-    'y',
-    'width',
-    'height',
-    'isCollapsed',
-    'orderKey',
-    'zIndex',
-    'deletedAtHlc'
-  ],
-  thread: [
-    'deskId',
-    'kind',
-    'fromType',
-    'fromId',
-    'fromSide',
-    'toType',
-    'toId',
-    'toSide',
-    'routeStyle',
-    'label',
-    'tint',
-    'controlPoints',
-    'deletedAtHlc'
-  ],
-  annotation: [
-    'sourceId',
-    'kind',
-    'page',
-    'rotation',
-    'rects',
-    'quote',
-    'note',
-    'color',
-    'anchorPrefix',
-    'anchorSuffix',
-    'sortKey',
-    'leafId',
-    'createdAt',
-    'updatedAt',
-    'deletedAtHlc'
-  ],
-  ink_stroke: ['deskId', 'points', 'color', 'size', 'opacity', 'createdAt', 'deletedAtHlc']
-};
-
-function extractRequiredSeed(
-  entityType: EntityType,
-  fields: Record<string, unknown>,
-  explicitSeed?: Record<string, unknown>
-): Record<string, unknown> | undefined {
-  if (explicitSeed && Object.keys(explicitSeed).length > 0) return explicitSeed;
-  if (entityType === 'placement' && typeof fields.deskId === 'string' && typeof fields.leafId === 'string') {
-    return { deskId: fields.deskId, leafId: fields.leafId };
-  }
-  if (entityType === 'folio' && typeof fields.deskId === 'string') {
-    return { deskId: fields.deskId };
-  }
-  if (
-    entityType === 'thread' &&
-    typeof fields.deskId === 'string' &&
-    typeof fields.fromId === 'string' &&
-    typeof fields.toId === 'string'
-  ) {
-    return { deskId: fields.deskId, fromId: fields.fromId, toId: fields.toId };
-  }
-  if (entityType === 'annotation' && typeof fields.sourceId === 'string') {
-    return { sourceId: fields.sourceId };
-  }
-  if (entityType === 'ink_stroke' && typeof fields.deskId === 'string') {
-    return { deskId: fields.deskId };
-  }
-  return undefined;
-}
-
-export function makeFieldOps(
+function makeFieldOps(
   entityType: EntityType,
   entityId: string,
-  fields: Record<string, unknown>,
-  explicitSeed?: Record<string, unknown>
+  fields: Record<string, unknown>
 ): FieldMutation[] {
-  const preferredOrder = ENTITY_FIELD_ORDER[entityType] ?? [];
-  const preferredIndex = new Map(preferredOrder.map((k, idx) => [k, idx]));
-  const keys = Object.keys(fields)
-    .filter((k) => k !== 'id' && fields[k] !== undefined)
-    .sort((a, b) => {
-      const ia = preferredIndex.get(a);
-      const ib = preferredIndex.get(b);
-      if (ia !== undefined && ib !== undefined) return ia - ib;
-      if (ia !== undefined) return -1;
-      if (ib !== undefined) return 1;
-      return a.localeCompare(b);
-    });
-
-  const seed = extractRequiredSeed(entityType, fields, explicitSeed);
   const ops: FieldMutation[] = [];
-  for (const field of keys) {
+  for (const [field, value] of Object.entries(fields)) {
     ops.push({
       clientOpId: crypto.randomUUID(),
       hlc: clock.tick(),
       entityType,
       entityId,
       field,
-      value: fields[field],
-      ...(seed ? { seed } : {})
+      value
     });
   }
   return ops;
 }
 
-const outboxEnqueueListeners = new Set<() => void>();
-
-export function onOutboxEnqueued(listener: () => void): () => void {
-  outboxEnqueueListeners.add(listener);
-  return () => outboxEnqueueListeners.delete(listener);
-}
-
-function notifyOutboxEnqueued(): void {
-  for (const fn of outboxEnqueueListeners) fn();
+function isEphemeralEntity(e: UpsertEntityPayload): boolean {
+  if (ephemeralDeskIds.size === 0) return false;
+  if (e.desk && ephemeralDeskIds.has(e.desk.id)) return true;
+  if (e.folio && ephemeralDeskIds.has(e.folio.deskId)) return true;
+  if (e.placement && ephemeralDeskIds.has(e.placement.deskId)) return true;
+  if (e.thread && ephemeralDeskIds.has(e.thread.deskId)) return true;
+  if (e.inkStroke && ephemeralDeskIds.has(e.inkStroke.deskId)) return true;
+  if (e.leaf && e.leaf.id.startsWith('bench-leaf-')) return true;
+  return false;
 }
 
 function persist(entities: UpsertEntityPayload[], fieldOps: FieldMutation[] = []): void {
-  if (entities.length === 0 && fieldOps.length === 0) return;
-  const enqueuedSyncOps = fieldOps.length > 0;
-  void desktopApi
-    .commitMutations({ entities, fieldOps })
-    .then(async () => {
-      if (enqueuedSyncOps) {
-        const outboxCount = await desktopApi.countOutbox();
-        useVaultStore.setState({ outboxCount });
-        notifyOutboxEnqueued();
-      }
-    })
-    .catch((err) => {
-      console.error('[cure] persist failed:', err);
-    });
+  const safeEntities = ephemeralDeskIds.size > 0 ? entities.filter((e) => !isEphemeralEntity(e)) : entities;
+  const safeOps =
+    ephemeralDeskIds.size > 0
+      ? fieldOps.filter((op) => !op.entityId.startsWith('bench-') && !ephemeralDeskIds.has(op.entityId))
+      : fieldOps;
+  if (safeEntities.length === 0 && safeOps.length === 0) return;
+  void desktopApi.commitMutations({ entities: safeEntities, fieldOps: safeOps }).catch((err) => {
+    console.error('[cure] persist failed:', err);
+  });
 }
 
 function addToIndexSet(map: Map<string, Set<string>>, key: string, value: string): void {
@@ -267,6 +157,7 @@ function removeFromIndexSet(map: Map<string, Set<string>>, key: string, value: s
 
 export interface VaultState {
   ready: boolean;
+  allLeavesLoaded: boolean;
   meta: VaultMeta | null;
   vaultPath: string;
   outboxCount: number;
@@ -289,8 +180,14 @@ export interface VaultState {
 
   // Actions
   bootstrap: () => Promise<void>;
+  ensureDeskLoaded: (deskId: string) => Promise<void>;
+  ensureAllLeavesLoaded: () => Promise<void>;
+  jumpToLeafLocation: (leafId: string) => Promise<boolean>;
+  createBenchmarkDesk: (count?: number) => { desk: Desk; buildMs: number };
+  discardEphemeralDesk: (deskId: string) => void;
   refreshOutboxCount: () => Promise<void>;
   createDesk: (title?: string) => Desk;
+  importDeskBundle: (bundle: SeedData) => Desk;
   renameDesk: (deskId: string, title: string) => void;
   setDeskFlowMode: (deskId: string, mode: FlowMode, resnapSpatial?: boolean) => void;
   saveDeskViewport: (deskId: string, viewport: Viewport) => void;
@@ -302,6 +199,8 @@ export interface VaultState {
       x?: number;
       y?: number;
       width?: number;
+      title?: string;
+      plainText?: string;
       initialMd?: string;
       tint?: LeafTint;
       flowRole?: FlowRole;
@@ -323,11 +222,22 @@ export interface VaultState {
 
   createInteractiveLeaf: (deskId: string, opts?: { x?: number; y?: number; templateId?: string; title?: string; code?: string; data?: Record<string, unknown>; createdBy?: LeafActor }) => { leaf: Leaf; placement: Placement };
   updateWidgetLeaf: (leafId: string, patch: { widgetCode?: string; widgetData?: Record<string, unknown> }) => void;
+  updateAssetLeaf: (
+    leafId: string,
+    patch: {
+      title?: string;
+      plainText?: string;
+      contentMd?: string;
+      widgetData?: Record<string, unknown>;
+      sourceId?: string | null;
+    }
+  ) => void;
   addInkStroke: (deskId: string, params: { points: InkPoint[]; color: string; size: number; opacity?: number }) => InkStroke;
   removeInkStroke: (id: string) => void;
   clearDeskInk: (deskId: string) => void;
 
   createStandaloneLeaf: (opts?: {
+    id?: string;
     initialMd?: string;
     title?: string;
     tags?: string[];
@@ -364,7 +274,7 @@ export interface VaultState {
     label?: string;
   }) => void;
   updatePlacementMeasuredHeight: (id: string, height: number) => void;
-  removePlacements: (ids: string[]) => void;
+  removePlacements: (ids: string[], opts?: { recordUndo?: boolean }) => void;
   reorderPlacementInManuscript: (deskId: string, placementId: string, targetIndex: number) => void;
   splitPlacementAfter: (placementId: string, beforeMd: string, afterMd: string) => Placement | null;
   bringToFront: (placementIds: string[], folioIds?: string[]) => void;
@@ -388,7 +298,11 @@ export interface VaultState {
   updateThread: (id: string, patch: Partial<Thread>) => void;
   removeThread: (id: string) => void;
 
-  updateSyncSettings: (patch: { serverUrl?: string | null; syncEnabled?: boolean }) => Promise<void>;
+  updateSyncSettings: (patch: {
+    serverUrl?: string | null;
+    syncEnabled?: boolean;
+    encryptionMode?: EncryptionMode;
+  }) => Promise<void>;
 
   createSource: (params: {
     kind: SourceKind;
@@ -425,10 +339,11 @@ export interface VaultState {
   ) => { leaf: Leaf; placement: Placement } | null;
 }
 
-let viewportTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+let viewportTimer: number | null = null;
 
 export const useVaultStore = create<VaultState>((set, get) => ({
   ready: false,
+  allLeavesLoaded: false,
   meta: null,
   vaultPath: '',
   outboxCount: 0,
@@ -448,85 +363,118 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   inkStrokeIdsByDesk: new Map(),
 
   bootstrap: async () => {
-    const [snap, vaultPath, outboxCount] = await Promise.all([
-      desktopApi.loadVault(),
+    const uiState = useUiStore.getState();
+    const preferredDeskId = uiState.activeDeskId;
+    const wasReady = get().ready;
+    const hadAllLeaves = allLeavesLoaded;
+    const prevLoadedDesks = new Set(loadedDeskIds);
+    const shouldPreloadAllLeaves =
+      wasReady &&
+      (hadAllLeaves ||
+        uiState.page === 'daybook' ||
+        uiState.page === 'library' ||
+        uiState.page === 'ledger' ||
+        Boolean(uiState.inspectorLeafId));
+
+    const [core, vaultPath, outboxCount, preloadedLeaves] = await Promise.all([
+      desktopApi.loadVaultCore(preferredDeskId),
       desktopApi.getVaultPath(),
-      desktopApi.countOutbox()
+      desktopApi.countOutbox(),
+      shouldPreloadAllLeaves ? desktopApi.loadAllLeaves() : Promise.resolve(null)
     ]);
 
-    clock = new HlcClock(snap.meta.deviceId);
-    ydocHub.hydrateFromSnapshot(snap.yjsStates, snap.leaves);
+    clock = new HlcClock(core.meta.deviceId);
     spatialByDesk.clear();
-
-    const leaves = new Map<string, Leaf>();
-    for (const l of snap.leaves) if (l.deletedAtHlc === null) leaves.set(l.id, l);
+    loadedDeskIds.clear();
+    loadingDeskPromises.clear();
+    ephemeralDeskIds.clear();
+    allLeavesLoaded = Boolean(preloadedLeaves);
+    allLeavesPromise = null;
 
     const desks = new Map<string, Desk>();
-    for (const d of snap.desks) if (d.deletedAtHlc === null) desks.set(d.id, d);
-
-    const folios = new Map<string, Folio>();
-    const folioIdsByDesk = new Map<string, Set<string>>();
-    for (const f of snap.folios) {
-      if (f.deletedAtHlc !== null) continue;
-      folios.set(f.id, f);
-      addToIndexSet(folioIdsByDesk, f.deskId, f.id);
-      getSpatialIndex(f.deskId).upsert('folio', f.id, {
-        x: f.x,
-        y: f.y,
-        width: f.width,
-        height: effectiveFolioHeight(f)
-      });
-    }
-
-    const placements = new Map<string, Placement>();
-    const placementIdsByDesk = new Map<string, Set<string>>();
-    const placementIdsByLeaf = new Map<string, Set<string>>();
-    for (const p of snap.placements) {
-      if (p.deletedAtHlc !== null || !leaves.has(p.leafId)) continue;
-      placements.set(p.id, p);
-      addToIndexSet(placementIdsByDesk, p.deskId, p.id);
-      addToIndexSet(placementIdsByLeaf, p.leafId, p.id);
-      getSpatialIndex(p.deskId).upsert('placement', p.id, {
-        x: p.x,
-        y: p.y,
-        width: p.width,
-        height: effectivePlacementHeight(p)
-      });
-    }
-
-    const threads = new Map<string, Thread>();
-    const threadIdsByDesk = new Map<string, Set<string>>();
-    for (const t of snap.threads) {
-      if (t.deletedAtHlc !== null) continue;
-      threads.set(t.id, t);
-      addToIndexSet(threadIdsByDesk, t.deskId, t.id);
-    }
+    for (const d of core.desks) if (d.deletedAtHlc === null) desks.set(d.id, d);
 
     const sources = new Map<string, Source>();
-    for (const s of snap.sources ?? []) {
-      if (s.deletedAtHlc !== null) continue;
-      sources.set(s.id, s);
+    for (const s of core.sources ?? []) {
+      if (s.deletedAtHlc === null) sources.set(s.id, s);
     }
 
     const annotations = new Map<string, Annotation>();
     const annotationIdsBySource = new Map<string, Set<string>>();
-    for (const a of snap.annotations ?? []) {
+    for (const a of core.annotations ?? []) {
       if (a.deletedAtHlc !== null || !sources.has(a.sourceId)) continue;
       annotations.set(a.id, a);
       addToIndexSet(annotationIdsBySource, a.sourceId, a.id);
     }
 
+    const leaves = new Map<string, Leaf>();
+    const folios = new Map<string, Folio>();
+    const folioIdsByDesk = new Map<string, Set<string>>();
+    const placements = new Map<string, Placement>();
+    const placementIdsByDesk = new Map<string, Set<string>>();
+    const placementIdsByLeaf = new Map<string, Set<string>>();
+    const threads = new Map<string, Thread>();
+    const threadIdsByDesk = new Map<string, Set<string>>();
     const inkStrokes = new Map<string, InkStroke>();
     const inkStrokeIdsByDesk = new Map<string, Set<string>>();
-    for (const k of snap.inkStrokes ?? []) {
-      if (k.deletedAtHlc !== null) continue;
-      inkStrokes.set(k.id, k);
-      addToIndexSet(inkStrokeIdsByDesk, k.deskId, k.id);
+
+    const slice = core.initialDesk;
+    if (slice) {
+      if (wasReady) {
+        ydocHub.syncFromSnapshot(slice.yjsStates, slice.leaves);
+      } else {
+        ydocHub.hydrateFromSnapshot(slice.yjsStates, slice.leaves);
+      }
+      loadedDeskIds.add(slice.deskId);
+      for (const l of slice.leaves) if (l.deletedAtHlc === null) leaves.set(l.id, l);
+      const spatialBatch: Array<{ kind: 'folio' | 'placement'; id: string; rect: Rect }> = [];
+      for (const f of slice.folios) {
+        if (f.deletedAtHlc !== null) continue;
+        folios.set(f.id, f);
+        addToIndexSet(folioIdsByDesk, f.deskId, f.id);
+        spatialBatch.push({
+          kind: 'folio',
+          id: f.id,
+          rect: { x: f.x, y: f.y, width: f.width, height: effectiveFolioHeight(f) }
+        });
+      }
+      for (const p of slice.placements) {
+        if (p.deletedAtHlc !== null || !leaves.has(p.leafId)) continue;
+        placements.set(p.id, p);
+        addToIndexSet(placementIdsByDesk, p.deskId, p.id);
+        addToIndexSet(placementIdsByLeaf, p.leafId, p.id);
+        spatialBatch.push({
+          kind: 'placement',
+          id: p.id,
+          rect: { x: p.x, y: p.y, width: p.width, height: effectivePlacementHeight(p) }
+        });
+      }
+      getSpatialIndex(slice.deskId).loadMany(spatialBatch);
+      for (const t of slice.threads) {
+        if (t.deletedAtHlc !== null) continue;
+        threads.set(t.id, t);
+        addToIndexSet(threadIdsByDesk, t.deskId, t.id);
+      }
+      for (const k of slice.inkStrokes ?? []) {
+        if (k.deletedAtHlc !== null) continue;
+        inkStrokes.set(k.id, k);
+        addToIndexSet(inkStrokeIdsByDesk, k.deskId, k.id);
+      }
+    } else if (!wasReady) {
+      ydocHub.hydrateFromSnapshot({}, []);
+    }
+
+    if (preloadedLeaves) {
+      ydocHub.syncFromSnapshot(preloadedLeaves.yjsStates, preloadedLeaves.leaves);
+      for (const l of preloadedLeaves.leaves) {
+        if (l.deletedAtHlc === null && !leaves.has(l.id)) leaves.set(l.id, l);
+      }
     }
 
     set({
       ready: true,
-      meta: snap.meta,
+      allLeavesLoaded,
+      meta: core.meta,
       vaultPath,
       outboxCount,
       leaves,
@@ -545,14 +493,425 @@ export const useVaultStore = create<VaultState>((set, get) => ({
       inkStrokeIdsByDesk
     });
 
-    const firstDesk = [...desks.values()].sort((a, b) => a.createdAt - b.createdAt)[0];
-    if (firstDesk) {
-      useUiStore.getState().openDesk(firstDesk.id);
-      cameraStore.setState(firstDesk.viewport);
-    } else if (leaves.size === 0 && sources.size === 0 && !snap.meta.syncEnabled) {
-      const created = get().createDesk('我的第一个案台');
-      useUiStore.getState().openDesk(created.id);
+    if (wasReady) {
+      for (const did of prevLoadedDesks) {
+        if (did !== slice?.deskId && desks.has(did)) {
+          void get().ensureDeskLoaded(did);
+        }
+      }
     }
+
+    const curActiveDesk = useUiStore.getState().activeDeskId;
+    if (!curActiveDesk || !desks.has(curActiveDesk)) {
+      const firstDesk = [...desks.values()].sort((a, b) => a.createdAt - b.createdAt)[0];
+      if (firstDesk) {
+        useUiStore.getState().openDesk(firstDesk.id);
+        cameraStore.setState(firstDesk.viewport);
+      } else {
+        const created = get().createDesk('我的第一个白板');
+        useUiStore.getState().openDesk(created.id);
+      }
+    }
+  },
+
+  ensureDeskLoaded: async (deskId) => {
+    if (!deskId || loadedDeskIds.has(deskId) || ephemeralDeskIds.has(deskId)) return;
+    const inflight = loadingDeskPromises.get(deskId);
+    if (inflight) return inflight;
+    const task = (async () => {
+      const slice = await desktopApi.loadDeskEntities(deskId);
+      ydocHub.mergeLeafStates(slice.yjsStates, slice.leaves);
+      const spatialBatch: Array<{ kind: 'folio' | 'placement'; id: string; rect: Rect }> = [];
+      set((cur) => {
+        const leaves = new Map(cur.leaves);
+        const folios = new Map(cur.folios);
+        const folioIdsByDesk = new Map(cur.folioIdsByDesk);
+        const placements = new Map(cur.placements);
+        const placementIdsByDesk = new Map(cur.placementIdsByDesk);
+        const placementIdsByLeaf = new Map(cur.placementIdsByLeaf);
+        const threads = new Map(cur.threads);
+        const threadIdsByDesk = new Map(cur.threadIdsByDesk);
+        const inkStrokes = new Map(cur.inkStrokes);
+        const inkStrokeIdsByDesk = new Map(cur.inkStrokeIdsByDesk);
+
+        for (const l of slice.leaves) {
+          if (l.deletedAtHlc === null && !leaves.has(l.id)) leaves.set(l.id, l);
+        }
+        for (const f of slice.folios) {
+          if (f.deletedAtHlc !== null) continue;
+          folios.set(f.id, f);
+          addToIndexSet(folioIdsByDesk, f.deskId, f.id);
+          spatialBatch.push({
+            kind: 'folio',
+            id: f.id,
+            rect: { x: f.x, y: f.y, width: f.width, height: effectiveFolioHeight(f) }
+          });
+        }
+        for (const p of slice.placements) {
+          if (p.deletedAtHlc !== null || !leaves.has(p.leafId)) continue;
+          placements.set(p.id, p);
+          addToIndexSet(placementIdsByDesk, p.deskId, p.id);
+          addToIndexSet(placementIdsByLeaf, p.leafId, p.id);
+          spatialBatch.push({
+            kind: 'placement',
+            id: p.id,
+            rect: { x: p.x, y: p.y, width: p.width, height: effectivePlacementHeight(p) }
+          });
+        }
+        for (const t of slice.threads) {
+          if (t.deletedAtHlc !== null) continue;
+          threads.set(t.id, t);
+          addToIndexSet(threadIdsByDesk, t.deskId, t.id);
+        }
+        for (const k of slice.inkStrokes ?? []) {
+          if (k.deletedAtHlc !== null) continue;
+          inkStrokes.set(k.id, k);
+          addToIndexSet(inkStrokeIdsByDesk, k.deskId, k.id);
+        }
+        return {
+          leaves,
+          folios,
+          folioIdsByDesk,
+          placements,
+          placementIdsByDesk,
+          placementIdsByLeaf,
+          threads,
+          threadIdsByDesk,
+          inkStrokes,
+          inkStrokeIdsByDesk
+        };
+      });
+      getSpatialIndex(deskId).loadMany(spatialBatch);
+      loadedDeskIds.add(deskId);
+    })().finally(() => {
+      loadingDeskPromises.delete(deskId);
+    });
+    loadingDeskPromises.set(deskId, task);
+    return task;
+  },
+
+  ensureAllLeavesLoaded: async () => {
+    if (allLeavesLoaded) return;
+    if (allLeavesPromise) return allLeavesPromise;
+    allLeavesPromise = (async () => {
+      const res = await desktopApi.loadAllLeaves();
+      ydocHub.mergeLeafStates(res.yjsStates, res.leaves);
+      set((cur) => {
+        const leaves = new Map(cur.leaves);
+        for (const l of res.leaves) {
+          if (l.deletedAtHlc === null && !leaves.has(l.id)) leaves.set(l.id, l);
+        }
+        return { leaves, allLeavesLoaded: true };
+      });
+      allLeavesLoaded = true;
+    })().finally(() => {
+      allLeavesPromise = null;
+    });
+    return allLeavesPromise;
+  },
+
+  jumpToLeafLocation: async (leafId) => {
+    const ui = useUiStore.getState();
+    let pids = [...(get().placementIdsByLeaf.get(leafId) ?? [])];
+    if (pids.length === 0) {
+      const deskIds = await desktopApi.findLeafDesks(leafId);
+      if (deskIds.length > 0) {
+        const preferred =
+          ui.activeDeskId && deskIds.includes(ui.activeDeskId) ? ui.activeDeskId : deskIds[0]!;
+        await get().ensureDeskLoaded(preferred);
+        pids = [...(get().placementIdsByLeaf.get(leafId) ?? [])];
+      }
+    }
+    const inActive = pids.find((pid) => get().placements.get(pid)?.deskId === ui.activeDeskId);
+    const targetPid = inActive ?? pids[0];
+    if (targetPid) {
+      const p = get().placements.get(targetPid)!;
+      ui.openDesk(p.deskId);
+      ui.selectSinglePlacement(p.id);
+      ui.requestScrollToPlacement(p.id);
+      return true;
+    }
+    await get().ensureAllLeavesLoaded();
+    if (get().leaves.has(leafId)) {
+      ui.setAssistantOpen(false);
+      ui.setInspectorLeafId(leafId);
+      return true;
+    }
+    return false;
+  },
+
+  createBenchmarkDesk: (count = 10000) => {
+    const t0 = performance.now();
+    const n = Math.max(100, Math.min(50000, Math.floor(count)));
+    const tag = crypto.randomUUID().slice(0, 8);
+    const deskId = `bench-desk-${tag}`;
+    const now = Date.now();
+    const cols = Math.ceil(Math.sqrt(n));
+    const rows = Math.ceil(n / cols);
+    const cardW = 300;
+    const cardH = 160;
+    const stepX = 350;
+    const stepY = 210;
+    const groupSpan = 10;
+    const tints: LeafTint[] = ['default', 'ginkgo', 'camellia', 'bamboo', 'celadon', 'wisteria', 'walnut'];
+
+    const gCols = Math.ceil(cols / groupSpan);
+    const gRows = Math.ceil(rows / groupSpan);
+    const newFolios: Folio[] = [];
+    const folioIdAt = (gx: number, gy: number): string => `bench-folio-${tag}-${gy * gCols + gx}`;
+    for (let gy = 0; gy < gRows; gy++) {
+      for (let gx = 0; gx < gCols; gx++) {
+        const gi = gy * gCols + gx;
+        const cCount = Math.min(groupSpan, cols - gx * groupSpan);
+        const rCount = Math.min(groupSpan, rows - gy * groupSpan);
+        newFolios.push({
+          id: folioIdAt(gx, gy),
+          deskId,
+          parentFolioId: null,
+          title: `分组 ${gi + 1}`,
+          tint: tints[(gi % (tints.length - 1)) + 1]!,
+          x: gx * groupSpan * stepX - 28,
+          y: gy * groupSpan * stepY - 56,
+          width: cCount * stepX + 6,
+          height: rCount * stepY + 34,
+          isCollapsed: false,
+          orderKey: `bf${String(gi).padStart(5, '0')}`,
+          zIndex: 1,
+          deletedAtHlc: null
+        });
+      }
+    }
+
+    const newLeaves: Leaf[] = new Array(n);
+    const newPlacements: Placement[] = new Array(n);
+    const newThreads: Thread[] = [];
+    const spatialBatch: Array<{ kind: 'folio' | 'placement'; id: string; rect: Rect }> = new Array(
+      newFolios.length + n
+    );
+    let si = 0;
+    for (const f of newFolios) {
+      spatialBatch[si++] = {
+        kind: 'folio',
+        id: f.id,
+        rect: { x: f.x, y: f.y, width: f.width, height: f.height }
+      };
+    }
+
+    const topics = ['模型', '引证', '反例', '观察', '注记', '方法', '脉络', '摘要'];
+    for (let i = 0; i < n; i++) {
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const isHub = i % 101 === 0;
+      const title = isHub ? `核心枢纽 · ${topics[i % topics.length]} #${i + 1}` : `${topics[i % topics.length]} #${i + 1}`;
+      const leafId = `bench-leaf-${tag}-${i}`;
+      const placeId = `bench-place-${tag}-${i}`;
+      const x = col * stepX;
+      const y = row * stepY;
+      newLeaves[i] = {
+        id: leafId,
+        title,
+        plainText: `${title} 临时内存压测卡片，不会写入本地数据库。`,
+        contentMd: `## ${title}\n\n临时内存压测卡片，关闭标签后自动释放，不会写入本地 SQLite。`,
+        tags: [],
+        status: 'note',
+        sourceId: null,
+        sourcePage: null,
+        sourceAnnotationId: null,
+        daybookDate: null,
+        createdBy: 'user',
+        kind: 'note',
+        widgetCode: '',
+        widgetData: {},
+        createdAt: now,
+        updatedAt: now,
+        deletedAtHlc: null
+      };
+      newPlacements[i] = {
+        id: placeId,
+        deskId,
+        leafId,
+        folioId: folioIdAt(Math.floor(col / groupSpan), Math.floor(row / groupSpan)),
+        x,
+        y,
+        width: cardW,
+        height: cardH,
+        isAutoHeight: false,
+        isFolded: false,
+        tint: isHub ? 'camellia' : tints[i % tints.length]!,
+        flowRole: 'body',
+        orderKey: `bp${String(i).padStart(6, '0')}`,
+        bridgeNote: '',
+        headingShift: 0,
+        zIndex: isHub ? 20 : 10,
+        deletedAtHlc: null
+      };
+      spatialBatch[si++] = { kind: 'placement', id: placeId, rect: { x, y, width: cardW, height: cardH } };
+      if (col > 0 && col % 2 === 1) {
+        newThreads.push({
+          id: `bench-thread-${tag}-s-${i}`,
+          deskId,
+          kind: 'spine',
+          fromType: 'placement',
+          fromId: `bench-place-${tag}-${i - 1}`,
+          fromSide: 'right',
+          toType: 'placement',
+          toId: placeId,
+          toSide: 'left',
+          routeStyle: 'straight',
+          label: '',
+          tint: 'default',
+          controlPoints: [],
+          deletedAtHlc: null
+        });
+      }
+      if (i > 0 && !isHub && i % 13 === 0) {
+        const hubIdx = Math.floor(i / 101) * 101;
+        newThreads.push({
+          id: `bench-thread-${tag}-r-${i}`,
+          deskId,
+          kind: 'reference',
+          fromType: 'placement',
+          fromId: placeId,
+          fromSide: 'auto',
+          toType: 'placement',
+          toId: `bench-place-${tag}-${hubIdx}`,
+          toSide: 'auto',
+          routeStyle: 'straight',
+          label: '',
+          tint: 'default',
+          controlPoints: [],
+          deletedAtHlc: null
+        });
+      }
+    }
+
+    const totalW = cols * stepX;
+    const totalH = rows * stepY;
+    const fitZoom = Math.max(
+      CURE_CONSTANTS.MIN_ZOOM,
+      Math.min(0.24, Math.min(1100 / totalW, 680 / totalH))
+    );
+    const desk: Desk = {
+      id: deskId,
+      title: `压测 · ${n.toLocaleString()} 卡`,
+      flowMode: 'spatial',
+      parentDeskId: null,
+      viewport: {
+        zoom: fitZoom,
+        x: Math.round(620 - (totalW / 2) * fitZoom),
+        y: Math.round(380 - (totalH / 2) * fitZoom)
+      },
+      createdAt: now,
+      updatedAt: now,
+      deletedAtHlc: null
+    };
+
+    ephemeralDeskIds.add(deskId);
+    loadedDeskIds.add(deskId);
+    const spatial = getSpatialIndex(deskId);
+    spatial.clear();
+    spatial.loadMany(spatialBatch);
+
+    set((cur) => {
+      const desks = new Map(cur.desks);
+      desks.set(deskId, desk);
+      const leaves = new Map(cur.leaves);
+      for (const l of newLeaves) leaves.set(l.id, l);
+      const folios = new Map(cur.folios);
+      const fSet = new Set<string>();
+      for (const f of newFolios) {
+        folios.set(f.id, f);
+        fSet.add(f.id);
+      }
+      const folioIdsByDesk = new Map(cur.folioIdsByDesk);
+      folioIdsByDesk.set(deskId, fSet);
+
+      const placements = new Map(cur.placements);
+      const pSet = new Set<string>();
+      const placementIdsByLeaf = new Map(cur.placementIdsByLeaf);
+      for (const p of newPlacements) {
+        placements.set(p.id, p);
+        pSet.add(p.id);
+        placementIdsByLeaf.set(p.leafId, new Set([p.id]));
+      }
+      const placementIdsByDesk = new Map(cur.placementIdsByDesk);
+      placementIdsByDesk.set(deskId, pSet);
+
+      const threads = new Map(cur.threads);
+      const tSet = new Set<string>();
+      for (const t of newThreads) {
+        threads.set(t.id, t);
+        tSet.add(t.id);
+      }
+      const threadIdsByDesk = new Map(cur.threadIdsByDesk);
+      threadIdsByDesk.set(deskId, tSet);
+
+      return {
+        desks,
+        leaves,
+        folios,
+        folioIdsByDesk,
+        placements,
+        placementIdsByDesk,
+        placementIdsByLeaf,
+        threads,
+        threadIdsByDesk
+      };
+    });
+
+    useUiStore.getState().setViewMode('desk');
+    useUiStore.getState().openDesk(deskId);
+    cameraStore.setState(desk.viewport);
+    const buildMs = Math.round(performance.now() - t0);
+    return { desk, buildMs };
+  },
+
+  discardEphemeralDesk: (deskId) => {
+    if (!ephemeralDeskIds.has(deskId)) return;
+    ephemeralDeskIds.delete(deskId);
+    loadedDeskIds.delete(deskId);
+    spatialByDesk.get(deskId)?.clear();
+    spatialByDesk.delete(deskId);
+    set((cur) => {
+      const desks = new Map(cur.desks);
+      desks.delete(deskId);
+      const leaves = new Map(cur.leaves);
+      const placements = new Map(cur.placements);
+      const placementIdsByDesk = new Map(cur.placementIdsByDesk);
+      const placementIdsByLeaf = new Map(cur.placementIdsByLeaf);
+      for (const pid of placementIdsByDesk.get(deskId) ?? []) {
+        const p = placements.get(pid);
+        if (p) {
+          leaves.delete(p.leafId);
+          placementIdsByLeaf.delete(p.leafId);
+          ydocHub.destroyLeaf(p.leafId);
+        }
+        placements.delete(pid);
+      }
+      placementIdsByDesk.delete(deskId);
+
+      const folios = new Map(cur.folios);
+      const folioIdsByDesk = new Map(cur.folioIdsByDesk);
+      for (const fid of folioIdsByDesk.get(deskId) ?? []) folios.delete(fid);
+      folioIdsByDesk.delete(deskId);
+
+      const threads = new Map(cur.threads);
+      const threadIdsByDesk = new Map(cur.threadIdsByDesk);
+      for (const tid of threadIdsByDesk.get(deskId) ?? []) threads.delete(tid);
+      threadIdsByDesk.delete(deskId);
+
+      return {
+        desks,
+        leaves,
+        placements,
+        placementIdsByDesk,
+        placementIdsByLeaf,
+        folios,
+        folioIdsByDesk,
+        threads,
+        threadIdsByDesk
+      };
+    });
   },
 
   refreshOutboxCount: async () => {
@@ -560,7 +919,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     set({ outboxCount });
   },
 
-  createDesk: (title = '未命名案台') => {
+  createDesk: (title = '未命名白板') => {
     const now = Date.now();
     const desk: Desk = {
       id: makeId('desk'),
@@ -577,7 +936,92 @@ export const useVaultStore = create<VaultState>((set, get) => ({
       desks.set(desk.id, desk);
       return { desks };
     });
+    loadedDeskIds.add(desk.id);
     persist([{ desk }], makeFieldOps('desk', desk.id, desk as unknown as Record<string, unknown>));
+    return desk;
+  },
+
+  importDeskBundle: (bundle) => {
+    const { desk, folios, leaves, placements, threads } = bundle;
+    const entities: UpsertEntityPayload[] = [];
+    const fieldOps: FieldMutation[] = [];
+
+    for (const leaf of leaves) {
+      entities.push({ leaf });
+      fieldOps.push(...makeFieldOps('leaf', leaf.id, leaf as unknown as Record<string, unknown>));
+    }
+    entities.push({ desk });
+    fieldOps.push(...makeFieldOps('desk', desk.id, desk as unknown as Record<string, unknown>));
+    for (const folio of folios) {
+      entities.push({ folio });
+      fieldOps.push(...makeFieldOps('folio', folio.id, folio as unknown as Record<string, unknown>));
+    }
+    for (const placement of placements) {
+      entities.push({ placement });
+      fieldOps.push(...makeFieldOps('placement', placement.id, placement as unknown as Record<string, unknown>));
+    }
+    for (const thread of threads) {
+      entities.push({ thread });
+      fieldOps.push(...makeFieldOps('thread', thread.id, thread as unknown as Record<string, unknown>));
+    }
+
+    set((cur) => {
+      const nextLeaves = new Map(cur.leaves);
+      const nextDesks = new Map(cur.desks);
+      const nextFolios = new Map(cur.folios);
+      const nextPlacements = new Map(cur.placements);
+      const nextThreads = new Map(cur.threads);
+      const folioIdsByDesk = new Map(cur.folioIdsByDesk);
+      const placementIdsByDesk = new Map(cur.placementIdsByDesk);
+      const placementIdsByLeaf = new Map(cur.placementIdsByLeaf);
+      const threadIdsByDesk = new Map(cur.threadIdsByDesk);
+      const spatial = getSpatialIndex(desk.id);
+
+      for (const l of leaves) nextLeaves.set(l.id, l);
+      nextDesks.set(desk.id, desk);
+      for (const f of folios) {
+        nextFolios.set(f.id, f);
+        addToIndexSet(folioIdsByDesk, f.deskId, f.id);
+        spatial.upsert('folio', f.id, {
+          x: f.x,
+          y: f.y,
+          width: f.width,
+          height: effectiveFolioHeight(f)
+        });
+      }
+      for (const p of placements) {
+        nextPlacements.set(p.id, p);
+        addToIndexSet(placementIdsByDesk, p.deskId, p.id);
+        addToIndexSet(placementIdsByLeaf, p.leafId, p.id);
+        spatial.upsert('placement', p.id, {
+          x: p.x,
+          y: p.y,
+          width: p.width,
+          height: effectivePlacementHeight(p)
+        });
+      }
+      for (const t of threads) {
+        nextThreads.set(t.id, t);
+        addToIndexSet(threadIdsByDesk, t.deskId, t.id);
+      }
+
+      return {
+        leaves: nextLeaves,
+        desks: nextDesks,
+        folios: nextFolios,
+        placements: nextPlacements,
+        threads: nextThreads,
+        folioIdsByDesk,
+        placementIdsByDesk,
+        placementIdsByLeaf,
+        threadIdsByDesk
+      };
+    });
+
+    loadedDeskIds.add(desk.id);
+    persist(entities, fieldOps);
+    useUiStore.getState().openDesk(desk.id);
+    cameraStore.setState(desk.viewport);
     return desk;
   },
 
@@ -644,13 +1088,14 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   saveDeskViewport: (deskId, viewport) => {
     const prev = get().desks.get(deskId);
     if (!prev) return;
-    const next: Desk = { ...prev, viewport };
     // Direct non-notifying cache update in map + debounced SQLite persist
     prev.viewport = viewport;
-    if (viewportTimer !== null) globalThis.clearTimeout(viewportTimer);
-    viewportTimer = globalThis.setTimeout(() => {
-      persist([{ desk: next }]);
+    if (viewportTimer !== null) window.clearTimeout(viewportTimer);
+    viewportTimer = window.setTimeout(() => {
       viewportTimer = null;
+      const latest = get().desks.get(deskId);
+      if (!latest || latest.deletedAtHlc !== null) return;
+      persist([{ desk: { ...latest, viewport } }]);
     }, 600);
   },
 
@@ -667,11 +1112,11 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     });
     persist([{ desk: deleted }], makeFieldOps('desk', deskId, { deletedAtHlc: hlc }));
     const ui = useUiStore.getState();
-    ui.closeTab(deskId);
     if (ui.activeDeskId === deskId) {
       const remaining = [...get().desks.values()][0];
       if (remaining) ui.openDesk(remaining.id);
     }
+    ui.closeTab(deskId, true);
   },
 
   createLeafOnDesk: (deskId, opts = {}) => {
@@ -680,8 +1125,8 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     const md = opts.initialMd ?? '';
     const leaf: Leaf = {
       id: makeId('leaf'),
-      title: extractTitleFromMarkdown(md, '未命名卡片'),
-      plainText: markdownToPlainText(md),
+      title: opts.title?.trim() || extractTitleFromMarkdown(md, '未命名卡片'),
+      plainText: opts.plainText !== undefined ? opts.plainText : markdownToPlainText(md),
       contentMd: md,
       tags: (opts.tags ?? []).map(normalizeTag).filter(Boolean),
       status: opts.status ?? 'note',
@@ -708,10 +1153,8 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     );
 
     const cam = cameraStore.getState();
-    const winW = typeof window !== 'undefined' ? window.innerWidth : 1280;
-    const winH = typeof window !== 'undefined' ? window.innerHeight : 800;
-    const defaultX = Math.round((winW / 2 - cam.x) / cam.zoom - CURE_CONSTANTS.LEAF_DEFAULT_WIDTH / 2);
-    const defaultY = Math.round((winH / 2 - cam.y) / cam.zoom - 90);
+    const defaultX = Math.round((window.innerWidth / 2 - cam.x) / cam.zoom - CURE_CONSTANTS.LEAF_DEFAULT_WIDTH / 2);
+    const defaultY = Math.round((window.innerHeight / 2 - cam.y) / cam.zoom - 90);
     const width = opts.width ?? CURE_CONSTANTS.LEAF_DEFAULT_WIDTH;
     const x = Math.round(opts.x ?? defaultX);
     const y = Math.round(opts.y ?? defaultY);
@@ -797,7 +1240,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     const now = Date.now();
     const md = opts.initialMd ?? (opts.title ? `## ${opts.title}\n\n` : '');
     const leaf: Leaf = {
-      id: makeId('leaf'),
+      id: opts.id ?? makeId('leaf'),
       title: opts.title?.trim() || extractTitleFromMarkdown(md, '未命名卡片'),
       plainText: markdownToPlainText(md),
       contentMd: md,
@@ -863,11 +1306,13 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     for (const l of get().leaves.values()) {
       if (l.daybookDate === isoDate && l.deletedAtHlc === null) return l;
     }
+    // Deterministic ID per calendar day so offline devices CRDT-merge instead of colliding on UNIQUE(daybook_date)
     return get().createStandaloneLeaf({
-      title: `日笺 · ${isoDate}`,
+      id: `daybook-${isoDate}`,
+      title: `日记 · ${isoDate}`,
       initialMd: '',
       status: 'note',
-      tags: ['日笺'],
+      tags: ['日记'],
       daybookDate: isoDate
     });
   },
@@ -938,7 +1383,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
       leaves.set(leafId, next);
       return { leaves };
     });
-    if (yjsUpdateBase64) {
+    if (yjsUpdateBase64 && !leafId.startsWith('bench-leaf-')) {
       void desktopApi
         .saveYjsUpdate({
           leafId,
@@ -950,10 +1395,27 @@ export const useVaultStore = create<VaultState>((set, get) => ({
           contentMd,
           updatedAt
         })
-        .then(async () => {
-          const outboxCount = await desktopApi.countOutbox();
-          set({ outboxCount });
-          notifyOutboxEnqueued();
+        .then((stats) => {
+          set((cur) => ({ outboxCount: cur.outboxCount + 1 }));
+          if (stats && stats.rowCount >= 24 && stats.maxRowId > 0 && !compactingLeafIds.has(leafId)) {
+            compactingLeafIds.add(leafId);
+            const runCompact = (): void => {
+              const merged = ydocHub.encodeLoadedStateIfPresent(leafId);
+              if (!merged) {
+                compactingLeafIds.delete(leafId);
+                return;
+              }
+              void desktopApi
+                .compactYjsUpdates({ leafId, mergedBase64: merged, maxRowId: stats.maxRowId })
+                .catch((err) => console.warn('[cure] yjs compact failed:', err))
+                .finally(() => compactingLeafIds.delete(leafId));
+            };
+            if (typeof window.requestIdleCallback === 'function') {
+              window.requestIdleCallback(runCompact, { timeout: 3000 });
+            } else {
+              window.setTimeout(runCompact, 1200);
+            }
+          }
         })
         .catch((err) => console.error('[cure] saveYjsUpdate failed:', err));
     }
@@ -965,7 +1427,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     if (!leaf) return;
     const hlc = clock.tick();
     const placeIds = [...(s.placementIdsByLeaf.get(leafId) ?? [])];
-    if (placeIds.length > 0) get().removePlacements(placeIds);
+    if (placeIds.length > 0) get().removePlacements(placeIds, { recordUndo: false });
     const deleted: Leaf = { ...leaf, deletedAtHlc: hlc };
     set((cur) => {
       const leaves = new Map(cur.leaves);
@@ -992,10 +1454,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
         });
         return { placements };
       });
-      persist(
-        [{ placement: val }],
-        makeFieldOps('placement', id, fields, { deskId: val.deskId, leafId: val.leafId })
-      );
+      persist([{ placement: val }], makeFieldOps('placement', id, fields));
     };
     apply(next, patch as Record<string, unknown>);
     if (opts?.recordUndo) {
@@ -1110,7 +1569,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     persist([{ placement: next }]);
   },
 
-  removePlacements: (ids) => {
+  removePlacements: (ids, opts) => {
     if (ids.length === 0) return;
     const s = get();
     const removed = ids
@@ -1195,7 +1654,9 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     };
 
     doRemove();
-    undoStack.push({ undo: doRestore, redo: doRemove }, '从案台移除');
+    if (opts?.recordUndo !== false) {
+      undoStack.push({ undo: doRestore, redo: doRemove }, '从白板移除');
+    }
   },
 
   reorderPlacementInManuscript: (deskId, placementId, targetIndex) => {
@@ -1224,7 +1685,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     get().updatePlacement(
       placementId,
       { orderKey: newKey, folioId: neighborFolio },
-      { recordUndo: true, label: '调整文卷顺序' }
+      { recordUndo: true, label: '调整笔记顺序' }
     );
   },
 
@@ -1254,7 +1715,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
       beforeMd,
       markdownToPlainText(beforeMd),
       extractTitleFromMarkdown(beforeMd),
-      ydocHub.encodeFullState(curP.leafId)
+      ydocHub.encodeLoadedStateIfPresent(curP.leafId) ?? undefined
     );
 
     const { placement } = get().createLeafOnDesk(desk.id, {
@@ -1335,7 +1796,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     persist(entities, ops);
   },
 
-  createFolio: (deskId, rect, title = '新章节', tint = 'default') => {
+  createFolio: (deskId, rect, title = '新分组', tint = 'default') => {
     const s = get();
     const existing = [...(s.folioIdsByDesk.get(deskId) ?? [])]
       .map((id) => s.folios.get(id))
@@ -1381,7 +1842,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     return folio;
   },
 
-  wrapPlacementsInFolio: (deskId, placementIds, title = '新章节') => {
+  wrapPlacementsInFolio: (deskId, placementIds, title = '新分组') => {
     const s = get();
     const list = placementIds
       .map((id) => s.placements.get(id))
@@ -1758,7 +2219,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
       initialMd,
       flowRole,
       tint: tintByColor[ann.color] ?? 'ginkgo',
-      tags: ['摘录', src.kind === 'pdf' ? 'PDF' : '网页'],
+      tags: ['摘录', src.kind === 'pdf' ? 'PDF' : src.kind === 'web' ? '网页' : '文档'],
       status: 'note',
       sourceId: src.id,
       sourcePage: src.kind === 'pdf' && ann.page > 0 ? ann.page : null,
@@ -1778,8 +2239,8 @@ export const useVaultStore = create<VaultState>((set, get) => ({
       x: opts.x,
       y: opts.y,
       width: 320,
-      initialMd: `## ${title}\n\n（活笺交互卡）`,
-      tags: ['活笺'],
+      initialMd: `## ${title}\n\n（交互卡片）`,
+      tags: ['交互卡片'],
       status: 'note',
       createdBy: opts.createdBy ?? 'user',
       kind: 'widget',
@@ -1800,6 +2261,40 @@ export const useVaultStore = create<VaultState>((set, get) => ({
       return { leaves };
     });
     persist([{ leaf: next }], makeFieldOps('leaf', leafId, { ...patch, updatedAt }));
+  },
+
+  updateAssetLeaf: (leafId, patch) => {
+    const prev = get().leaves.get(leafId);
+    if (!prev) return;
+    const updatedAt = Date.now();
+    const nextWidgetData = patch.widgetData
+      ? { ...prev.widgetData, ...patch.widgetData }
+      : prev.widgetData;
+    const next: Leaf = {
+      ...prev,
+      ...(patch.title !== undefined ? { title: patch.title } : {}),
+      ...(patch.plainText !== undefined ? { plainText: patch.plainText } : {}),
+      ...(patch.contentMd !== undefined ? { contentMd: patch.contentMd } : {}),
+      ...(patch.sourceId !== undefined ? { sourceId: patch.sourceId } : {}),
+      widgetData: nextWidgetData,
+      updatedAt
+    };
+    set((cur) => {
+      const leaves = new Map(cur.leaves);
+      leaves.set(leafId, next);
+      return { leaves };
+    });
+    persist(
+      [{ leaf: next }],
+      makeFieldOps('leaf', leafId, {
+        ...(patch.title !== undefined ? { title: next.title } : {}),
+        ...(patch.plainText !== undefined ? { plainText: next.plainText } : {}),
+        ...(patch.contentMd !== undefined ? { contentMd: next.contentMd } : {}),
+        ...(patch.sourceId !== undefined ? { sourceId: next.sourceId } : {}),
+        ...(patch.widgetData ? { widgetData: nextWidgetData } : {}),
+        updatedAt
+      })
+    );
   },
 
   addInkStroke: (deskId, params) => {
@@ -1824,7 +2319,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
       persist([{ inkStroke: stroke }], makeFieldOps('ink_stroke', stroke.id, stroke as unknown as Record<string, unknown>));
     };
     insert();
-    undoStack.push({ undo: () => get().removeInkStroke(stroke.id), redo: insert }, '绘制墨迹');
+    undoStack.push({ undo: () => get().removeInkStroke(stroke.id), redo: insert }, '手绘笔迹');
     return stroke;
   },
 

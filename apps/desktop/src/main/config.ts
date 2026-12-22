@@ -8,6 +8,7 @@ export interface AppConfig {
   theme: ThemePreference;
   zoomPercent: number;
   windowBounds?: { width: number; height: number; x?: number; y?: number; isMaximized?: boolean };
+  mirrorDir?: string | null;
 }
 
 const DEFAULT_CONFIG: AppConfig = {
@@ -30,7 +31,8 @@ export function readAppConfig(userDataPath: string): AppConfig {
       raw.zoomPercent <= 200
         ? Math.round(raw.zoomPercent)
         : DEFAULT_CONFIG.zoomPercent;
-    return { theme, zoomPercent, windowBounds: raw.windowBounds };
+    const mirrorDir = typeof raw.mirrorDir === 'string' && raw.mirrorDir.trim() ? raw.mirrorDir.trim() : null;
+    return { theme, zoomPercent, windowBounds: raw.windowBounds, mirrorDir };
   } catch {
     return { ...DEFAULT_CONFIG };
   }

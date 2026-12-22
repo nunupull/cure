@@ -4,6 +4,8 @@ import { desktopApi } from './api';
 
 export type DeskTool = 'select' | 'grab' | 'leaf' | 'widget' | 'folio' | 'thread-ref' | 'thread-spine' | 'ink' | 'eraser';
 export type PrimaryPage = 'desk' | 'daybook' | 'library' | 'ledger' | 'reading';
+export type OptionalModuleId = 'reading' | 'daybook' | 'ledger' | 'mindmap' | 'widget' | 'ink';
+export type OptionalModules = Record<OptionalModuleId, boolean>;
 
 export interface OpenTab {
   id: string;
@@ -43,9 +45,11 @@ interface UiState {
   inkColor: string;
   inkSize: number;
   assistantOpen: boolean;
+  modules: OptionalModules;
 
   openDesk: (deskId: string) => void;
-  closeTab: (deskId: string) => void;
+  toggleModule: (id: OptionalModuleId) => void;
+  closeTab: (deskId: string, force?: boolean) => void;
   setPage: (page: PrimaryPage) => void;
   setInspectorLeafId: (leafId: string | null) => void;
   setDaybookDate: (iso: string) => void;
@@ -111,16 +115,43 @@ export function applyThemeToDom(pref: ThemePreference): void {
   root.style.backgroundColor = dark ? '#1d1b19' : '#f8f5ef';
 }
 
+const DEFAULT_MODULES: OptionalModules = {
+  reading: true,
+  daybook: false,
+  ledger: false,
+  mindmap: false,
+  widget: false,
+  ink: false
+};
+
+function readInitialModules(): OptionalModules {
+  try {
+    const raw = localStorage.getItem('cure:modules');
+    if (!raw) return { ...DEFAULT_MODULES };
+    const parsed = JSON.parse(raw) as Partial<OptionalModules>;
+    return {
+      reading: typeof parsed.reading === 'boolean' ? parsed.reading : DEFAULT_MODULES.reading,
+      daybook: parsed.daybook === true,
+      ledger: parsed.ledger === true,
+      mindmap: parsed.mindmap === true,
+      widget: parsed.widget === true,
+      ink: parsed.ink === true
+    };
+  } catch {
+    return { ...DEFAULT_MODULES };
+  }
+}
+
 export const useUiStore = create<UiState>((set, get) => ({
   page: 'desk',
   tabs: [],
   activeDeskId: null,
-  viewMode: 'split', // Showcase Cure's signature Desk | Manuscript experience right away
-  sidebarOpen: true,
+  viewMode: 'desk',
+  sidebarOpen: false,
   outlineOpen: false,
   tool: 'select',
   toolBeforeSpace: null,
-  showDotGrid: false, // Snap is ON while dot grid stays quiet by default
+  showDotGrid: true, // Subtle spatial reference dot grid on by default; toggleable in command palette
   showMinimap: false,
   smartGuides: true,
   gridSnap: true,
@@ -144,6 +175,18 @@ export const useUiStore = create<UiState>((set, get) => ({
   inkColor: 'var(--ink-primary)',
   inkSize: 6,
   assistantOpen: false,
+  modules: readInitialModules(),
+
+  toggleModule: (id) =>
+    set((s) => {
+      const next: OptionalModules = { ...s.modules, [id]: !s.modules[id] };
+      try {
+        localStorage.setItem('cure:modules', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return { modules: next };
+    }),
 
   openDesk: (deskId) =>
     set((s) => {
@@ -159,9 +202,9 @@ export const useUiStore = create<UiState>((set, get) => ({
       };
     }),
 
-  closeTab: (deskId) =>
+  closeTab: (deskId, force = false) =>
     set((s) => {
-      if (s.tabs.length <= 1) return s;
+      if (!force && s.tabs.length <= 1) return s;
       const idx = s.tabs.findIndex((t) => t.deskId === deskId);
       if (idx === -1) return s;
       const nextTabs = s.tabs.filter((t) => t.deskId !== deskId);
@@ -190,7 +233,7 @@ export const useUiStore = create<UiState>((set, get) => ({
               annotationId: opts.annotationId,
               nonce: (s.readingJumpRequest?.nonce ?? 0) + 1
             }
-          : s.readingJumpRequest
+          : null
     })),
   setViewMode: (viewMode) => set({ viewMode }),
   toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),

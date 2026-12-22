@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
-import { ExternalLink, Globe } from 'lucide-react';
+import { Download, ExternalLink, FileText, Globe } from 'lucide-react';
+import { toast } from 'sonner';
 import {
   HIGHLIGHT_COLOR_LIST,
+  getSourceKindBadge,
   type Annotation,
   type HighlightColor,
   type Source
 } from '@cure/core';
+import { desktopApi, isElectronEnv } from '../../store/api';
 
 const HL_VAR: Record<HighlightColor, string> = {
   amber: 'var(--hl-amber)',
@@ -16,6 +19,30 @@ const HL_VAR: Record<HighlightColor, string> = {
   lake: 'var(--hl-lake)',
   plum: 'var(--hl-plum)'
 };
+
+function collectTextSegments(root: HTMLElement): {
+  segments: Array<{ node: Text; start: number; end: number }>;
+  full: string;
+} {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const segments: Array<{ node: Text; start: number; end: number }> = [];
+  let full = '';
+  let cur: Node | null;
+  while ((cur = walker.nextNode())) {
+    const text = cur.nodeValue ?? '';
+    if (!text) continue;
+    segments.push({ node: cur as Text, start: full.length, end: full.length + text.length });
+    full += text;
+  }
+  return { segments, full };
+}
+
+function getBoundaryTextOffset(root: HTMLElement, container: Node, offset: number): number {
+  const probe = document.createRange();
+  probe.setStart(root, 0);
+  probe.setEnd(container, offset);
+  return (probe.cloneContents().textContent ?? '').length;
+}
 
 function applyQuoteHighlights(
   root: HTMLElement,
@@ -33,32 +60,55 @@ function applyQuoteHighlights(
   }
 
   for (const ann of annotations) {
-    const needle = ann.quote.trim();
-    if (needle.length < 2) continue;
+    const rawNeedle = ann.quote.trim();
+    if (rawNeedle.length < 2) continue;
 
     // Collect text nodes and their offsets inside concatenated textContent
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    const segments: Array<{ node: Text; start: number; end: number }> = [];
-    let full = '';
-    let cur: Node | null;
-    while ((cur = walker.nextNode())) {
-      const text = cur.nodeValue ?? '';
-      if (!text) continue;
-      segments.push({ node: cur as Text, start: full.length, end: full.length + text.length });
-      full += text;
-    }
+    const { segments, full } = collectTextSegments(root);
+    const candidates = rawNeedle.includes('\n')
+      ? [rawNeedle, rawNeedle.replace(/\r?\n+/g, '')]
+      : [rawNeedle];
 
     let matchStart = -1;
-    if (ann.anchorPrefix) {
-      const withPrefix = `${ann.anchorPrefix}${needle}`;
-      const pIdx = full.indexOf(withPrefix);
-      if (pIdx !== -1) matchStart = pIdx + ann.anchorPrefix.length;
+    let matchedLen = 0;
+    for (const needle of candidates) {
+      if (needle.length < 2) continue;
+      if (ann.anchorPrefix && ann.anchorSuffix) {
+        const withBoth = `${ann.anchorPrefix}${needle}${ann.anchorSuffix}`;
+        const bIdx = full.indexOf(withBoth);
+        if (bIdx !== -1) {
+          matchStart = bIdx + ann.anchorPrefix.length;
+          matchedLen = needle.length;
+          break;
+        }
+      }
+      if (ann.anchorPrefix) {
+        const withPrefix = `${ann.anchorPrefix}${needle}`;
+        const pIdx = full.indexOf(withPrefix);
+        if (pIdx !== -1) {
+          matchStart = pIdx + ann.anchorPrefix.length;
+          matchedLen = needle.length;
+          break;
+        }
+      }
+      if (ann.anchorSuffix) {
+        const withSuffix = `${needle}${ann.anchorSuffix}`;
+        const sIdx = full.indexOf(withSuffix);
+        if (sIdx !== -1) {
+          matchStart = sIdx;
+          matchedLen = needle.length;
+          break;
+        }
+      }
+      const idx = full.indexOf(needle);
+      if (idx !== -1) {
+        matchStart = idx;
+        matchedLen = needle.length;
+        break;
+      }
     }
-    if (matchStart === -1) {
-      matchStart = full.indexOf(needle);
-    }
-    if (matchStart === -1) continue;
-    const matchEnd = matchStart + needle.length;
+    if (matchStart === -1 || matchedLen === 0) continue;
+    const matchEnd = matchStart + matchedLen;
     const isActive = ann.id === activeId;
     const cssColor = HL_VAR[ann.color] ?? 'var(--hl-amber)';
 
@@ -150,17 +200,27 @@ export function WebArticleReader({
       setPending(null);
       return;
     }
-    const quote = sel.toString().trim();
+    const range = sel.getRangeAt(0);
+    if (!el.contains(range.commonAncestorContainer)) return;
+    const { full } = collectTextSegments(el);
+    let rawStart = getBoundaryTextOffset(el, range.startContainer, range.startOffset);
+    let rawEnd = getBoundaryTextOffset(el, range.endContainer, range.endOffset);
+    if (rawEnd < rawStart) {
+      const tmp = rawStart;
+      rawStart = rawEnd;
+      rawEnd = tmp;
+    }
+    const rawSlice = full.slice(rawStart, rawEnd);
+    const quote = rawSlice.trim();
     if (quote.length < 2) {
       setPending(null);
       return;
     }
-    const range = sel.getRangeAt(0);
-    if (!el.contains(range.commonAncestorContainer)) return;
-    const full = el.textContent ?? '';
-    const idx = full.indexOf(quote);
-    const anchorPrefix = idx > 0 ? full.slice(Math.max(0, idx - 24), idx) : '';
-    const anchorSuffix = idx !== -1 ? full.slice(idx + quote.length, idx + quote.length + 24) : '';
+    const leadTrim = rawSlice.length - rawSlice.trimStart().length;
+    const start = rawStart + leadTrim;
+    const end = start + quote.length;
+    const anchorPrefix = start > 0 ? full.slice(Math.max(0, start - 24), start) : '';
+    const anchorSuffix = full.slice(end, end + 24);
     const rect = range.getBoundingClientRect();
     setPending({
       quote,
@@ -171,24 +231,73 @@ export function WebArticleReader({
     });
   };
 
+  const isWide = source.kind === 'spreadsheet';
+  const badge = getSourceKindBadge(source.kind, source.title);
+
+  const handleOpenOriginal = async (): Promise<void> => {
+    if (!source.blobId) return;
+    const res = await desktopApi.openBlobExternal({
+      blobId: source.blobId,
+      filename: source.siteName || source.title
+    });
+    if (!res.ok) toast.error(res.error || '无法调用系统应用打开原文件');
+  };
+
+  const handleExportOriginal = async (): Promise<void> => {
+    if (!source.blobId) return;
+    const res = await desktopApi.exportBlobFile({
+      blobId: source.blobId,
+      filename: source.siteName || source.title
+    });
+    if (res.saved) toast.success('已导出原文件');
+  };
+
   return (
     <div className="cure-manuscript-scroll relative h-full w-full bg-paper">
-      <article className="mx-auto w-full max-w-[680px] px-8 pt-10 pb-28">
+      <article className={`mx-auto w-full px-8 pt-10 pb-28 ${isWide ? 'max-w-[960px]' : 'max-w-[700px]'}`}>
         <header className="mb-8 border-b border-[var(--hairline)] pb-5">
-          <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink-muted">
-            <Globe size={13} />
-            <span>{source.siteName || '离线剪藏文章'}</span>
-            {source.author && <span>· {source.author}</span>}
-            {source.url && /^https?:\/\//i.test(source.url) && !source.url.includes('offline.local') && (
-              <a
-                href={source.url}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-0.5 text-[var(--accent-indigo)] hover:underline"
-              >
-                原网页
-                <ExternalLink size={11} />
-              </a>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink-muted">
+              {source.kind === 'web' ? <Globe size={13} /> : <FileText size={13} />}
+              <span className="rounded bg-sunken px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-ink-secondary">
+                {badge}
+              </span>
+              <span>{source.siteName || (source.kind === 'web' ? '网页剪藏' : '本地文档')}</span>
+              {source.author && <span>· {source.author}</span>}
+              {source.pageCount > 1 && <span className="cure-tabular">· {source.pageCount} 页/节</span>}
+              {source.url && /^https?:\/\//i.test(source.url) && !source.url.includes('offline.local') && !source.url.includes('local.document') && (
+                <a
+                  href={source.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-0.5 text-[var(--accent-indigo)] hover:underline"
+                >
+                  原网页
+                  <ExternalLink size={11} />
+                </a>
+              )}
+            </div>
+            {source.blobId && (
+              <div className="flex items-center gap-1.5 text-[11.5px]">
+                {isElectronEnv && (
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenOriginal()}
+                    className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] px-2 py-0.5 text-ink-secondary"
+                  >
+                    <ExternalLink size={11.5} />
+                    系统打开原文件
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleExportOriginal()}
+                  className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline)] px-2 py-0.5 text-ink-muted"
+                >
+                  <Download size={11.5} />
+                  导出原文件
+                </button>
+              </div>
             )}
           </div>
           <h1
@@ -198,7 +307,7 @@ export function WebArticleReader({
             {source.title}
           </h1>
           <p className="mt-2 text-[12px] text-ink-faint">
-            提示：拖动鼠标选中任意段落即可离线划线高亮，并在右侧一键送入案台作为眉批或正文卡片。
+            提示：拖动鼠标选中任意段落即可离线划线高亮，并在右侧一键加入白板作为旁注或正文卡片。
           </p>
         </header>
 

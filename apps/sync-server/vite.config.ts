@@ -20,12 +20,6 @@ const externals = [
 ];
 
 export default defineConfig({
-  resolve: {
-    alias: {
-      '@cure/core': resolve(import.meta.dirname, '../../packages/core/src/index.ts'),
-      '@cure/sync-protocol': resolve(import.meta.dirname, '../../packages/sync-protocol/src/index.ts')
-    }
-  },
   build: {
     target: 'node24',
     outDir: resolve(import.meta.dirname, 'dist'),

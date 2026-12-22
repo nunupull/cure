@@ -1,21 +1,22 @@
-# 0002. 跨分页拉取采用持久化字段暂存表保障多字段实体收敛
+# 0002. 跨分页拉取采用持久化暂存表与 Yjs 增量合并投影保障收敛
 
-- **日期**：2026-12-19
+- **日期**：2026-12-22
 - **状态**：已采纳
 
 ## 背景
 
-Cure 的结构化同步采用字段级 HLC 最后写入胜出（LWW）。对于 `placements`（画布落笺）、`folios`、`threads`、`annotations` 等依赖必需外键字段（例如 `placements` 同时需要非空的 `deskId` 与 `leafId`）才能建表插入的实体，增量拉取每页限制为 400 条操作。
+Cure 的结构化同步采用字段级 HLC 最后写入胜出（LWW），正文协同采用 Yjs CRDT 增量同步。增量拉取接口每页最多返回 400 条操作。
 
-在 `v0.1.0` 中，若第 400 条操作恰好只包含新落笺的 `deskId`，而 `leafId` 与坐标 `x`、`y` 位于下一页的第 401～403 条操作，第一批处理时因凑不齐两个 ID 未插入 `placements` 行，却依然把 `deskId` 写进了 `field_clocks`；第二批到达时又因缺少第一批的 `deskId` 再次跳过插入，最终导致画布丢失该卡片位置，且已写入的孤立 `field_clocks` 还会阻止后续重拉修复。
+在 `v0.1.0` 中存在两类多设备收敛隐患：
+1. 若某条 `placements`、`folios`、`threads` 或 `annotations` 记录的必需外键字段（例如 `placement` 的 `deskId` 与 `leafId`）恰好跨越 400 条分页边界，首批处理因缺少必需字段未能建行，却可能提前提交了部分 `field_clocks` 或丢弃前批字段，导致跨页后实体缺失。
+2. 远端拉取到新的 `yjs_updates` 写入 SQLite 后，如果未立即把合并后的 Yjs 文档重新投影回 `leaves.content_md` / `plain_text` 与 `search_fts`，双设备并发编辑同一卡片不同段落时会出现全文检索与导出内容滞后或被旧字段覆盖。
 
 ## 决策
 
-1. **接收端持久化暂存（`staged_placement_fields`）**：在 SQLite v4 迁移中新增 `staged_placement_fields(entity_type, entity_id, field, value_json, hlc, updated_at)`。当目标实体行尚未创建且必需外键尚未凑齐时，按字段 HLC 大小将部分字段持久化保存在暂存表中，绝不提前写入 `field_clocks`。即使两页拉取之间发生应用重启，一旦后续批次补齐必需字段，立即插入实体骨架并在同一事务内合并全部暂存字段、写入 `field_clocks`、清理暂存行。
-2. **发送端确定性字段顺序与种子标识**：`vaultStore` 生成实体字段操作时剔除冗余主键 `id`，优先按 `[deskId, leafId, x, y, ...]` 确定性顺序输出，并在字段载荷中附带向后兼容的 `seed` 必需外键摘要。
-3. **旧版孤立时钟自动自愈**：`VaultService.repairPlacements()` 在打开数据库时自动检查是否存在目标表无记录但 `field_clocks` 已有记录的孤立时钟；若发现旧版遗留的孤立时钟，自动清除该实体的孤立时钟并将拉取游标重置为 `0` 以执行幂等全量补拉（已有正常实体的 `field_clocks` 保持不变，不受重拉影响）。
+1. **接收端持久化暂存表（`staged_remote_fields`，Schema v5）**：在 `apps/desktop/src/main/db/migrations.ts` 的 v5 迁移中新增 `staged_remote_fields(entity_type, entity_id, field, hlc, value_json)`。当远端实体尚未建行且当前批次凑不齐必需外键时，按字段 HLC 胜出规则持久化暂存至该表，绝不提前写入 `field_clocks`；一旦后续分页批次（即使中间发生应用重启）补齐必需外键，立即在同一事务中合并全部暂存字段落盘、提交 `field_clocks` 并删除暂存行。
+2. **远端 Yjs 增量重算投影（`apps/desktop/src/main/yjsReconcile.ts`）**：`cure:sync:apply-remote` 在合并完受影响卡片的 `yjs_updates` 后，调用 `reconcileYjsUpdatesToMarkdown` 重放该卡片的全部 Yjs 增量，无损合并双设备对不同段落的并发修改，并同步更新 `leaves.content_md`、`plain_text` 与 `search_fts`。
 
 ## 影响
 
-- 无论分页边界如何切分、字段乱序到达或中途重启客户端，多字段实体最终都能无损收敛到同一状态。
-- 曾受旧版跨页丢卡影响的客户端升级后可在下次同步时自动找回缺失的画布落笺。
+- 无论分页边界如何切分、字段乱序到达或中途重启客户端，多字段实体最终都能无损收敛。
+- 多设备并发编辑同一卡片的正文内容通过 CRDT 合并而非整字段覆盖，全文搜索与导出视图实时保持一致。

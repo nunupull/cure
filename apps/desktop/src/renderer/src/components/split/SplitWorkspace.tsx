@@ -31,7 +31,7 @@ export function SplitWorkspace({ deskId }: { deskId: string }) {
       <div
         role="separator"
         aria-orientation="vertical"
-        aria-label="调整案台与文卷宽度"
+        aria-label="调整白板与笔记宽度"
         onPointerDown={startResize}
         className="cure-no-print group relative w-[5px] shrink-0 cursor-col-resize bg-[var(--hairline)] transition-colors hover:bg-[var(--accent-seal)]/55"
       />

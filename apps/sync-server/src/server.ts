@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import Fastify, { type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
@@ -10,6 +11,7 @@ import { SignJWT, jwtVerify } from 'jose';
 import { z } from 'zod';
 import { AuthLoginRequestSchema, PushRequestSchema } from '@cure/sync-protocol';
 import { hashPassword, openServerDb, safeBlobPath, sha256Hex, verifyPassword } from './db.ts';
+import { presignS3Url, type S3Config } from './s3.ts';
 
 interface WsLike {
   readyState: number;
@@ -25,7 +27,24 @@ export interface ServerConfig {
   allowSignup: boolean;
   corsOrigin: string | boolean;
   maxBlobBytes: number;
+  s3?: S3Config | null;
+  mobileDistDir?: string | null;
 }
+
+const MOBILE_MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.woff2': 'font/woff2',
+  '.ico': 'image/x-icon'
+};
 
 interface JwtClaims {
   sub: string;
@@ -47,7 +66,8 @@ export async function createSyncServer(cfg: ServerConfig) {
   await app.register(helmet, { contentSecurityPolicy: false });
   await app.register(cors, {
     origin: cfg.corsOrigin,
-    methods: ['GET', 'POST', 'PUT', 'HEAD', 'DELETE', 'OPTIONS']
+    methods: ['GET', 'POST', 'PUT', 'HEAD', 'DELETE', 'OPTIONS'],
+    exposedHeaders: ['Content-Range', 'Content-Length']
   });
   await app.register(rateLimit, { max: 300, timeWindow: '1 minute' });
   await app.register(websocket);
@@ -58,13 +78,33 @@ export async function createSyncServer(cfg: ServerConfig) {
   });
 
   // Live WS wakeup subscribers per vaultId
-  const subscribers = new Map<string, Set<WsLike>>();
+  interface SubscriberEntry {
+    socket: WsLike;
+    userId: string;
+    deviceId: string;
+  }
+  const subscribers = new Map<string, Set<SubscriberEntry>>();
   const broadcastSeq = (vaultId: string, latestSeq: number): void => {
     const set = subscribers.get(vaultId);
     if (!set || set.size === 0) return;
     const msg = JSON.stringify({ type: 'seq', vaultId, latestSeq });
-    for (const ws of set) {
-      if (ws.readyState === 1) ws.send(msg);
+    for (const entry of set) {
+      if (entry.socket.readyState === 1) entry.socket.send(msg);
+    }
+  };
+  const closeDeviceSockets = (userId: string, deviceId: string): void => {
+    for (const [vaultId, set] of subscribers) {
+      for (const entry of [...set]) {
+        if (entry.userId === userId && entry.deviceId === deviceId) {
+          set.delete(entry);
+          try {
+            entry.socket.close(4001, 'device_revoked');
+          } catch {
+            // ignore already closed socket
+          }
+        }
+      }
+      if (set.size === 0) subscribers.delete(vaultId);
     }
   };
 
@@ -93,16 +133,24 @@ export async function createSyncServer(cfg: ServerConfig) {
     return { accessToken, refreshToken, expiresInSec: ACCESS_TTL_SEC };
   }
 
-  async function requireAuth(req: FastifyRequest): Promise<JwtClaims | null> {
+  async function requireAuth(req: FastifyRequest, allowQueryToken = false): Promise<JwtClaims | null> {
     const header = req.headers.authorization;
-    if (!header?.startsWith('Bearer ')) return null;
-    const token = header.slice(7).trim();
+    const q = (req.query as { token?: string } | undefined)?.token;
+    const token = header?.startsWith('Bearer ')
+      ? header.slice(7).trim()
+      : allowQueryToken && typeof q === 'string'
+        ? q.trim()
+        : '';
     if (!token) return null;
     try {
       const { payload } = await jwtVerify(token, secretKey);
       if (typeof payload.sub !== 'string' || typeof payload.username !== 'string' || typeof payload.did !== 'string') {
         return null;
       }
+      const dev = db
+        .prepare('SELECT revoked_at FROM devices WHERE id = ? AND user_id = ?')
+        .get(payload.did, payload.sub) as { revoked_at: number | null } | undefined;
+      if (!dev || dev.revoked_at !== null) return null;
       return { sub: payload.sub, username: payload.username, did: payload.did };
     } catch {
       return null;
@@ -116,7 +164,12 @@ export async function createSyncServer(cfg: ServerConfig) {
     return row ?? null;
   }
 
-  app.get('/health', async () => ({ ok: true, service: 'cure-sync-server', time: Date.now() }));
+  app.get('/health', async () => ({
+    ok: true,
+    service: 'cure-sync-server',
+    s3Enabled: Boolean(cfg.s3),
+    time: Date.now()
+  }));
 
   app.post('/v1/auth/register', async (req, reply) => {
     const userCount = (db.prepare('SELECT COUNT(*) AS cnt FROM users').get() as { cnt: number }).cnt;
@@ -144,7 +197,8 @@ export async function createSyncServer(cfg: ServerConfig) {
          VALUES (?, ?, 'none', 0, ?)`
       ).run(vaultId, userId, now);
       db.prepare(
-        'INSERT OR REPLACE INTO devices(id, user_id, name, last_seen_at, revoked_at) VALUES (?, ?, ?, ?, NULL)'
+        `INSERT INTO devices(id, user_id, name, last_seen_at, revoked_at) VALUES (?, ?, ?, ?, NULL)
+         ON CONFLICT(user_id, id) DO UPDATE SET name = excluded.name, last_seen_at = excluded.last_seen_at, revoked_at = NULL`
       ).run(deviceId, userId, deviceName, now);
     });
 
@@ -166,7 +220,8 @@ export async function createSyncServer(cfg: ServerConfig) {
     }
     const now = Date.now();
     db.prepare(
-      'INSERT OR REPLACE INTO devices(id, user_id, name, last_seen_at, revoked_at) VALUES (?, ?, ?, ?, NULL)'
+      `INSERT INTO devices(id, user_id, name, last_seen_at, revoked_at) VALUES (?, ?, ?, ?, NULL)
+       ON CONFLICT(user_id, id) DO UPDATE SET name = excluded.name, last_seen_at = excluded.last_seen_at, revoked_at = NULL`
     ).run(deviceId, user.id, deviceName, now);
 
     const vault = db
@@ -202,6 +257,13 @@ export async function createSyncServer(cfg: ServerConfig) {
       db.prepare('UPDATE refresh_tokens SET revoked_at = ? WHERE family_id = ?').run(now, row.family_id);
       return reply.code(401).send({ error: 'refresh_token_reused' });
     }
+    const dev = db
+      .prepare('SELECT revoked_at FROM devices WHERE id = ? AND user_id = ?')
+      .get(row.device_id, row.user_id) as { revoked_at: number | null } | undefined;
+    if (!dev || dev.revoked_at !== null) {
+      db.prepare('UPDATE refresh_tokens SET revoked_at = ? WHERE family_id = ?').run(now, row.family_id);
+      return reply.code(401).send({ error: 'device_revoked' });
+    }
     db.prepare('UPDATE refresh_tokens SET consumed_at = ? WHERE token_hash = ?').run(now, hash);
     const user = db.prepare('SELECT id, username FROM users WHERE id = ?').get(row.user_id) as
       | { id: string; username: string }
@@ -214,6 +276,22 @@ export async function createSyncServer(cfg: ServerConfig) {
     return { ...tokens, user, defaultVaultId: vault.id };
   });
 
+  app.post('/v1/auth/logout', async (req, reply) => {
+    const parsed = z.object({ refreshToken: z.string().min(16) }).safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
+    const hash = sha256Hex(parsed.data.refreshToken);
+    const row = db
+      .prepare('SELECT family_id FROM refresh_tokens WHERE token_hash = ?')
+      .get(hash) as { family_id: string } | undefined;
+    if (row) {
+      db.prepare('UPDATE refresh_tokens SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL').run(
+        Date.now(),
+        row.family_id
+      );
+    }
+    return { ok: true };
+  });
+
   app.get('/v1/devices', async (req, reply) => {
     const auth = await requireAuth(req);
     if (!auth) return reply.code(401).send({ error: 'unauthorized' });
@@ -221,6 +299,25 @@ export async function createSyncServer(cfg: ServerConfig) {
       .prepare('SELECT id, name, last_seen_at, revoked_at FROM devices WHERE user_id = ? ORDER BY last_seen_at DESC')
       .all(auth.sub);
     return { devices: rows };
+  });
+
+  app.delete('/v1/devices/:deviceId', async (req, reply) => {
+    const auth = await requireAuth(req);
+    if (!auth) return reply.code(401).send({ error: 'unauthorized' });
+    const { deviceId } = req.params as { deviceId: string };
+    const existing = db
+      .prepare('SELECT id FROM devices WHERE id = ? AND user_id = ?')
+      .get(deviceId, auth.sub);
+    if (!existing) return reply.code(404).send({ error: 'device_not_found' });
+    const now = Date.now();
+    transaction(() => {
+      db.prepare('UPDATE devices SET revoked_at = ? WHERE id = ? AND user_id = ?').run(now, deviceId, auth.sub);
+      db.prepare(
+        'UPDATE refresh_tokens SET revoked_at = ? WHERE user_id = ? AND device_id = ? AND revoked_at IS NULL'
+      ).run(now, auth.sub, deviceId);
+    });
+    closeDeviceSockets(auth.sub, deviceId);
+    return { ok: true, deviceId };
   });
 
   app.post('/v1/vaults/:vaultId/push', async (req, reply) => {
@@ -330,59 +427,84 @@ export async function createSyncServer(cfg: ServerConfig) {
     const { vaultId, blobId } = req.params as { vaultId: string; blobId: string };
     if (!ensureVaultAccess(auth.sub, vaultId)) return reply.code(404).send();
     const filePath = safeBlobPath(blobsDir, vaultId, blobId);
+    if (cfg.s3) {
+      if (!filePath) return reply.code(400).send();
+      const location = presignS3Url(cfg.s3, { method: 'HEAD', key: `${cfg.s3.keyPrefix}${vaultId}/${blobId}` });
+      return reply.code(307).header('Location', location).header('Cache-Control', 'no-store').send();
+    }
     if (!filePath || !fs.existsSync(filePath)) return reply.code(404).send();
     const stat = fs.statSync(filePath);
     return reply.header('Content-Length', String(stat.size)).header('Accept-Ranges', 'bytes').code(200).send();
   });
 
-  app.put('/v1/vaults/:vaultId/blobs/:blobId', async (req, reply) => {
-    const auth = await requireAuth(req);
-    if (!auth) return reply.code(401).send({ error: 'unauthorized' });
-    const { vaultId, blobId } = req.params as { vaultId: string; blobId: string };
-    if (!ensureVaultAccess(auth.sub, vaultId)) return reply.code(404).send({ error: 'vault_not_found' });
-    const filePath = safeBlobPath(blobsDir, vaultId, blobId);
-    if (!filePath) return reply.code(400).send({ error: 'invalid_blob_id' });
-
-    const tmp = `${filePath}.${crypto.randomUUID()}.tmp`;
-    const bodyStream = req.body as NodeJS.ReadableStream;
-    const expectedSha256 =
-      typeof req.headers['x-cure-sha256'] === 'string'
-        ? req.headers['x-cure-sha256'].trim().toLowerCase()
-        : null;
-    const hash = crypto.createHash('sha256');
-    let written = 0;
-    try {
-      const ws = fs.createWriteStream(tmp, { flags: 'wx' });
-      bodyStream.on('data', (chunk: Buffer) => {
-        written += chunk.length;
-        hash.update(chunk);
-        if (written > cfg.maxBlobBytes) ws.destroy(new Error('blob_too_large'));
-      });
-      await pipeline(bodyStream, ws);
-      if (expectedSha256 && hash.digest('hex') !== expectedSha256) {
-        fs.rmSync(tmp, { force: true });
-        return reply.code(400).send({ error: 'sha256_mismatch' });
+  app.put(
+    '/v1/vaults/:vaultId/blobs/:blobId',
+    { bodyLimit: cfg.maxBlobBytes },
+    async (req, reply) => {
+      const auth = await requireAuth(req);
+      if (!auth) return reply.code(401).send({ error: 'unauthorized' });
+      const { vaultId, blobId } = req.params as { vaultId: string; blobId: string };
+      if (!ensureVaultAccess(auth.sub, vaultId)) return reply.code(404).send({ error: 'vault_not_found' });
+      const filePath = safeBlobPath(blobsDir, vaultId, blobId);
+      if (!filePath) return reply.code(400).send({ error: 'invalid_blob_id' });
+      if (cfg.s3) {
+        const location = presignS3Url(cfg.s3, { method: 'PUT', key: `${cfg.s3.keyPrefix}${vaultId}/${blobId}` });
+        return reply.code(307).header('Location', location).header('Cache-Control', 'no-store').send();
       }
-      fs.renameSync(tmp, filePath);
-    } catch (err) {
-      if (fs.existsSync(tmp)) fs.rmSync(tmp, { force: true });
-      const msg = err instanceof Error ? err.message : 'upload_failed';
-      return reply.code(msg === 'blob_too_large' ? 413 : 500).send({ error: msg });
-    }
 
-    const mime = String(req.headers['x-cure-mime'] ?? 'application/octet-stream').slice(0, 128);
-    db.prepare(
-      'INSERT OR REPLACE INTO blobs(vault_id, blob_id, size, mime, created_at) VALUES (?, ?, ?, ?, ?)'
-    ).run(vaultId, blobId, written, mime, Date.now());
-    return { ok: true, blobId, size: written };
-  });
+      const explicitSha = typeof req.headers['x-cure-sha256'] === 'string'
+        ? req.headers['x-cure-sha256'].trim().toLowerCase()
+        : '';
+      const explicitPlaintextCas = req.headers['x-cure-e2ee'] === '0';
+      const expectedHash = /^[0-9a-f]{64}$/.test(explicitSha)
+        ? explicitSha
+        : explicitPlaintextCas && /^[0-9a-f]{64}$/i.test(blobId)
+          ? blobId.toLowerCase()
+          : null;
+
+      const tmp = `${filePath}.${crypto.randomUUID()}.tmp`;
+      const bodyStream = req.body as NodeJS.ReadableStream;
+      const hasher = crypto.createHash('sha256');
+      let written = 0;
+      try {
+        const ws = fs.createWriteStream(tmp, { flags: 'wx' });
+        bodyStream.on('data', (chunk: Buffer) => {
+          written += chunk.length;
+          hasher.update(chunk);
+          if (written > cfg.maxBlobBytes) ws.destroy(new Error('blob_too_large'));
+        });
+        await pipeline(bodyStream, ws);
+        const digestHex = hasher.digest('hex');
+        if (expectedHash && digestHex !== expectedHash) {
+          if (fs.existsSync(tmp)) fs.rmSync(tmp, { force: true });
+          return reply.code(400).send({ error: 'blob_hash_mismatch' });
+        }
+        fs.renameSync(tmp, filePath);
+
+        const mime = String(req.headers['x-cure-mime'] ?? 'application/octet-stream').slice(0, 128);
+        db.prepare(
+          'INSERT OR REPLACE INTO blobs(vault_id, blob_id, size, mime, created_at) VALUES (?, ?, ?, ?, ?)'
+        ).run(vaultId, blobId, written, mime, Date.now());
+        return { ok: true, blobId, size: written, sha256: digestHex };
+      } catch (err) {
+        if (fs.existsSync(tmp)) fs.rmSync(tmp, { force: true });
+        const msg = err instanceof Error ? err.message : 'upload_failed';
+        return reply.code(msg === 'blob_too_large' ? 413 : 500).send({ error: msg });
+      }
+    }
+  );
 
   app.get('/v1/vaults/:vaultId/blobs/:blobId', async (req, reply) => {
-    const auth = await requireAuth(req);
+    const auth = await requireAuth(req, true);
     if (!auth) return reply.code(401).send({ error: 'unauthorized' });
     const { vaultId, blobId } = req.params as { vaultId: string; blobId: string };
     if (!ensureVaultAccess(auth.sub, vaultId)) return reply.code(404).send({ error: 'vault_not_found' });
     const filePath = safeBlobPath(blobsDir, vaultId, blobId);
+    if (cfg.s3) {
+      if (!filePath) return reply.code(400).send({ error: 'invalid_blob_id' });
+      const location = presignS3Url(cfg.s3, { method: 'GET', key: `${cfg.s3.keyPrefix}${vaultId}/${blobId}` });
+      return reply.code(307).header('Location', location).header('Cache-Control', 'no-store').send();
+    }
     if (!filePath || !fs.existsSync(filePath)) return reply.code(404).send({ error: 'not_found' });
 
     const stat = fs.statSync(filePath);
@@ -391,7 +513,9 @@ export async function createSyncServer(cfg: ServerConfig) {
     const range = req.headers.range;
     if (range) {
       const m = /^bytes=(\d*)-(\d*)$/i.exec(range.trim());
-      if (!m) return reply.code(416).header('Content-Range', `bytes */${total}`).send();
+      if (!m || (!m[1] && !m[2])) {
+        return reply.code(416).header('Content-Range', `bytes */${total}`).send();
+      }
       let start = m[1] ? Number.parseInt(m[1], 10) : 0;
       let end = m[2] ? Number.parseInt(m[2], 10) : total - 1;
       if (!m[1] && m[2]) {
@@ -426,12 +550,21 @@ export async function createSyncServer(cfg: ServerConfig) {
       return;
     }
     let userId: string;
+    let deviceId: string;
     try {
       const { payload } = await jwtVerify(rawToken, secretKey);
-      if (typeof payload.sub !== 'string') throw new Error('bad sub');
+      if (typeof payload.sub !== 'string' || typeof payload.did !== 'string') throw new Error('bad claims');
       userId = payload.sub;
+      deviceId = payload.did;
     } catch {
       socket.close(4001, 'unauthorized');
+      return;
+    }
+    const dev = db
+      .prepare('SELECT revoked_at FROM devices WHERE id = ? AND user_id = ?')
+      .get(deviceId, userId) as { revoked_at: number | null } | undefined;
+    if (!dev || dev.revoked_at !== null) {
+      socket.close(4001, 'device_revoked');
       return;
     }
     if (!ensureVaultAccess(userId, vaultId)) {
@@ -443,7 +576,8 @@ export async function createSyncServer(cfg: ServerConfig) {
       set = new Set();
       subscribers.set(vaultId, set);
     }
-    set.add(socket);
+    const subEntry: SubscriberEntry = { socket, userId, deviceId };
+    set.add(subEntry);
     const latestSeq =
       (db.prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM ops WHERE vault_id = ?').get(vaultId) as { s: number }).s;
     socket.send(JSON.stringify({ type: 'seq', vaultId, latestSeq }));
@@ -457,10 +591,40 @@ export async function createSyncServer(cfg: ServerConfig) {
       }
     });
     socket.on('close', () => {
-      set?.delete(socket);
+      set?.delete(subEntry);
       if (set?.size === 0) subscribers.delete(vaultId);
     });
   });
+
+  const resolvedMobileDir = cfg.mobileDistDir ? path.resolve(cfg.mobileDistDir) : null;
+  if (resolvedMobileDir && fs.existsSync(path.join(resolvedMobileDir, 'index.html'))) {
+    const sendMobileStatic = (rawUrl: string, reply: import('fastify').FastifyReply) => {
+      const cleanPath = decodeURIComponent(rawUrl.split('?')[0] ?? '/').replace(/^\/+/, '');
+      let absPath = path.resolve(resolvedMobileDir, cleanPath || 'index.html');
+      const rel = path.relative(resolvedMobileDir, absPath);
+      if (rel.startsWith('..') || path.isAbsolute(rel) || !fs.existsSync(absPath) || fs.statSync(absPath).isDirectory()) {
+        absPath = path.join(resolvedMobileDir, 'index.html');
+      }
+      const ext = path.extname(absPath).toLowerCase();
+      const base = path.basename(absPath);
+      const cache =
+        ext === '.html' || base === 'sw.js' || ext === '.webmanifest'
+          ? 'no-cache'
+          : 'public, max-age=31536000, immutable';
+      return reply
+        .header('Cache-Control', cache)
+        .type(MOBILE_MIME[ext] ?? 'application/octet-stream')
+        .send(fs.createReadStream(absPath));
+    };
+
+    app.get('/', async (req, reply) => sendMobileStatic(req.url, reply));
+    app.setNotFoundHandler(async (req, reply) => {
+      if (req.method === 'GET' && !req.url.startsWith('/v1/') && !req.url.startsWith('/health')) {
+        return sendMobileStatic(req.url, reply);
+      }
+      return reply.code(404).send({ error: 'not_found' });
+    });
+  }
 
   app.addHook('onClose', async () => {
     db.close();

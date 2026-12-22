@@ -1,19 +1,7 @@
 import { memo } from 'react';
 import { getStroke } from 'perfect-freehand';
 import type { InkPoint, InkStroke } from '@cure/core';
-
-export const INK_COLORS: ReadonlyArray<{ id: string; label: string; value: string }> = [
-  { id: 'soot', label: '松烟墨', value: 'var(--ink-primary)' },
-  { id: 'seal', label: '印泥朱', value: 'var(--accent-seal)' },
-  { id: 'indigo', label: '花青', value: 'var(--accent-indigo)' },
-  { id: 'moss', label: '石绿', value: 'var(--sem-success)' }
-];
-
-export const INK_SIZES = [
-  { id: 'fine', label: '细', value: 3 },
-  { id: 'medium', label: '中', value: 6 },
-  { id: 'bold', label: '粗', value: 11 }
-] as const;
+export { INK_COLORS, INK_SIZES } from './inkPalette';
 
 export function getSvgPathFromStroke(stroke: number[][]): string {
   if (stroke.length === 0) return '';
@@ -31,7 +19,7 @@ export function getSvgPathFromStroke(stroke: number[][]): string {
 
 export function renderInkPath(points: readonly InkPoint[], size: number): string {
   if (points.length === 0) return '';
-  const outline = getStroke(points as unknown as number[][], {
+  const outline = getStroke(points.map((p) => [p[0], p[1], p[2]]), {
     size,
     thinning: 0.55,
     smoothing: 0.55,
@@ -64,7 +52,7 @@ export const InkLayer = memo(function InkLayer({
       width={1}
       height={1}
       style={{ zIndex: 9500 }}
-      aria-label="手绘墨水层"
+      aria-label="手绘图层"
     >
       {strokes.map((s) => {
         const d = renderInkPath(s.points, s.size);

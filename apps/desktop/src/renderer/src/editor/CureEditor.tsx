@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { EditorContent, useEditor } from '@tiptap/react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { EditorContent, useEditor, type Editor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Collaboration from '@tiptap/extension-collaboration';
 import Placeholder from '@tiptap/extension-placeholder';
@@ -27,7 +27,10 @@ import { extractTitleFromMarkdown, markdownToPlainText } from '@cure/core';
 import { uint8ToBase64, ydocHub } from '../store/ydocHub';
 import { useVaultStore } from '../store/vaultStore';
 import { htmlToMarkdown, markdownToHtml } from './markdownCodec';
-import { MarkdownSourceEditor } from './MarkdownSourceEditor';
+
+const MarkdownSourceEditor = lazy(() =>
+  import('./MarkdownSourceEditor').then((m) => ({ default: m.MarkdownSourceEditor }))
+);
 
 export interface CureEditorProps {
   leafId: string;
@@ -76,9 +79,15 @@ export function CureEditor({
 }: CureEditorProps) {
   const leaf = useVaultStore((s) => s.leaves.get(leafId));
   const updateLeafContentCache = useVaultStore((s) => s.updateLeafContentCache);
-  const managed = useMemo(() => ydocHub.getOrCreate(leafId), [leafId]);
+  const managed = useMemo(() => {
+    ydocHub.attachYjs(Y);
+    return ydocHub.getOrCreate(leafId, Y);
+  }, [leafId]);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const saveTimerRef = useRef<number | null>(null);
+  const idleHandleRef = useRef<number | null>(null);
+  const sourceTimerRef = useRef<number | null>(null);
+  const pendingSourceMdRef = useRef<string | null>(null);
   const pendingUpdatesRef = useRef<Uint8Array[]>([]);
   const [slashState, setSlashState] = useState<{ query: string; index: number; top: number; left: number } | null>(null);
   const [bubblePos, setBubblePos] = useState<{ top: number; left: number } | null>(null);
@@ -92,6 +101,22 @@ export function CureEditor({
       (item) => item.label.toLowerCase().includes(q) || item.keywords.toLowerCase().includes(q)
     );
   }, [slashState]);
+
+  const keydownStateRef = useRef<{
+    slashState: { query: string; index: number; top: number; left: number } | null;
+    filteredSlash: typeof SLASH_ITEMS;
+    editor: Editor | null;
+    onNavigatePrev?: () => void;
+    onNavigateNext?: () => void;
+    onSplitAtCursor?: (beforeMd: string, afterMd: string) => void;
+  }>({
+    slashState: null,
+    filteredSlash: [],
+    editor: null,
+    onNavigatePrev,
+    onNavigateNext,
+    onSplitAtCursor
+  });
 
   const editor = useEditor(
     {
@@ -122,27 +147,36 @@ export function CureEditor({
           spellcheck: 'false'
         },
         handleKeyDown: (view, event) => {
-          if (slashState && filteredSlash.length > 0) {
+          const {
+            slashState: curSlash,
+            filteredSlash: curFiltered,
+            editor: curEditor,
+            onNavigatePrev: navPrev,
+            onNavigateNext: navNext,
+            onSplitAtCursor: splitAtCursor
+          } = keydownStateRef.current;
+
+          if (curSlash && curFiltered.length > 0) {
             if (event.key === 'ArrowDown') {
               event.preventDefault();
-              setSlashState((s) => (s ? { ...s, index: (s.index + 1) % filteredSlash.length } : null));
+              setSlashState((s) => (s ? { ...s, index: (s.index + 1) % curFiltered.length } : null));
               return true;
             }
             if (event.key === 'ArrowUp') {
               event.preventDefault();
               setSlashState((s) =>
-                s ? { ...s, index: (s.index - 1 + filteredSlash.length) % filteredSlash.length } : null
+                s ? { ...s, index: (s.index - 1 + curFiltered.length) % curFiltered.length } : null
               );
               return true;
             }
             if (event.key === 'Enter' && !event.isComposing) {
               event.preventDefault();
-              const chosen = filteredSlash[slashState.index] ?? filteredSlash[0];
-              if (chosen && editor) {
+              const chosen = curFiltered[curSlash.index] ?? curFiltered[0];
+              if (chosen && curEditor) {
                 const { from } = view.state.selection;
-                const deleteFrom = Math.max(0, from - slashState.query.length - 1);
-                editor.chain().focus().deleteRange({ from: deleteFrom, to: from }).run();
-                chosen.run(editor);
+                const deleteFrom = Math.max(0, from - curSlash.query.length - 1);
+                curEditor.chain().focus().deleteRange({ from: deleteFrom, to: from }).run();
+                chosen.run(curEditor);
               }
               setSlashState(null);
               return true;
@@ -156,30 +190,36 @@ export function CureEditor({
           // Cross-leaf keyboard seam navigation in Manuscript view
           if (variant === 'manuscript' && !event.isComposing) {
             const { selection, doc } = view.state;
-            if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key === 'Enter' && onSplitAtCursor && editor) {
+            if (
+              (event.metaKey || event.ctrlKey) &&
+              event.shiftKey &&
+              event.key === 'Enter' &&
+              splitAtCursor &&
+              curEditor
+            ) {
               event.preventDefault();
-              const fullMd = htmlToMarkdown(editor.getHTML());
+              const fullMd = htmlToMarkdown(curEditor.getHTML());
               const ratio = selection.from / Math.max(1, doc.content.size);
               const splitPos = Math.round(fullMd.length * ratio);
               const before = fullMd.slice(0, splitPos).trim();
               const after = fullMd.slice(splitPos).trim();
               if (before && after) {
-                editor.commands.setContent(markdownToHtml(before), { emitUpdate: true });
-                onSplitAtCursor(before, after);
+                curEditor.commands.setContent(markdownToHtml(before), { emitUpdate: true });
+                splitAtCursor(before, after);
               }
               return true;
             }
-            if (event.key === 'ArrowUp' && !event.shiftKey && selection.empty && onNavigatePrev) {
+            if (event.key === 'ArrowUp' && !event.shiftKey && selection.empty && navPrev) {
               if (view.endOfTextblock('up') && selection.$from.start(1) <= 1) {
                 event.preventDefault();
-                onNavigatePrev();
+                navPrev();
                 return true;
               }
             }
-            if (event.key === 'ArrowDown' && !event.shiftKey && selection.empty && onNavigateNext) {
+            if (event.key === 'ArrowDown' && !event.shiftKey && selection.empty && navNext) {
               if (view.endOfTextblock('down') && selection.$from.pos >= doc.content.size - 2) {
                 event.preventDefault();
-                onNavigateNext();
+                navNext();
                 return true;
               }
             }
@@ -238,6 +278,15 @@ export function CureEditor({
     [leafId, managed.doc, variant]
   );
 
+  keydownStateRef.current = {
+    slashState,
+    filteredSlash,
+    editor,
+    onNavigatePrev,
+    onNavigateNext,
+    onSplitAtCursor
+  };
+
   // Seed initial Y.Doc fragment from persisted Markdown exactly once when no binary history exists
   useEffect(() => {
     if (!editor || !leaf) return;
@@ -276,40 +325,60 @@ export function CureEditor({
       updateLeafContentCache(leafId, md, plain, title, uint8ToBase64(merged));
     };
 
+    const cancelScheduled = (): void => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      if (idleHandleRef.current !== null && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(idleHandleRef.current);
+        idleHandleRef.current = null;
+      }
+    };
+
     const onDocUpdate = (update: Uint8Array, origin: unknown): void => {
       if (origin === 'hydration' || origin === 'remote-sync') return;
       // Only the focused instance persists when multiple views (Desk + Manuscript) share the same Y.Doc
       if (editor && !editor.isFocused) return;
       pendingUpdatesRef.current.push(update);
-      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+      cancelScheduled();
       saveTimerRef.current = window.setTimeout(() => {
         saveTimerRef.current = null;
-        flush();
-      }, 320);
+        if (typeof window.requestIdleCallback === 'function') {
+          idleHandleRef.current = window.requestIdleCallback(
+            () => {
+              idleHandleRef.current = null;
+              flush();
+            },
+            { timeout: 600 }
+          );
+        } else {
+          flush();
+        }
+      }, 360);
     };
 
     managed.doc.on('update', onDocUpdate);
     return () => {
       managed.doc.off('update', onDocUpdate);
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
+      const hadPending = saveTimerRef.current !== null || idleHandleRef.current !== null;
+      cancelScheduled();
+      if (hadPending || pendingUpdatesRef.current.length > 0) {
         flush();
       }
     };
   }, [managed.doc, editor, leafId, updateLeafContentCache]);
 
-  // Sync draft when toggling into Markdown source mode
-  useEffect(() => {
-    if (sourceMode && editor) {
-      setSourceDraft(htmlToMarkdown(editor.getHTML()));
+  const flushSourceEditRef = useRef<() => void>(() => {});
+  flushSourceEditRef.current = () => {
+    const nextMd = pendingSourceMdRef.current;
+    if (nextMd === null || !editor) return;
+    pendingSourceMdRef.current = null;
+    if (sourceTimerRef.current !== null) {
+      window.clearTimeout(sourceTimerRef.current);
+      sourceTimerRef.current = null;
     }
-  }, [sourceMode, editor]);
-
-  const handleSourceChange = (nextMd: string): void => {
-    setSourceDraft(nextMd);
-    if (!editor) return;
-    editor.commands.setContent(markdownToHtml(nextMd), { emitUpdate: true });
+    editor.commands.setContent(markdownToHtml(nextMd), { emitUpdate: false });
     const plain = markdownToPlainText(nextMd);
     const fullState = ydocHub.encodeFullState(leafId);
     ydocHub.markHasBinaryHistory(leafId);
@@ -322,9 +391,43 @@ export function CureEditor({
     );
   };
 
+  // Sync draft when toggling into Markdown source mode; flush pending source edits when leaving source mode
+  useEffect(() => {
+    if (sourceMode && editor) {
+      setSourceDraft(htmlToMarkdown(editor.getHTML()));
+    }
+    return () => {
+      if (sourceMode && pendingSourceMdRef.current !== null) {
+        flushSourceEditRef.current();
+      }
+    };
+  }, [sourceMode, editor]);
+
+  // Flush pending source edits on unmount so rapid date switches or tab closes never drop typing
+  useEffect(() => {
+    return () => {
+      if (sourceTimerRef.current !== null || pendingSourceMdRef.current !== null) {
+        flushSourceEditRef.current();
+      }
+    };
+  }, [leafId]);
+
+  const handleSourceChange = (nextMd: string): void => {
+    setSourceDraft(nextMd);
+    if (!editor) return;
+    pendingSourceMdRef.current = nextMd;
+    if (sourceTimerRef.current !== null) window.clearTimeout(sourceTimerRef.current);
+    sourceTimerRef.current = window.setTimeout(() => {
+      sourceTimerRef.current = null;
+      flushSourceEditRef.current();
+    }, 220);
+  };
+
   if (sourceMode) {
     return (
-      <MarkdownSourceEditor value={sourceDraft} onChange={handleSourceChange} autoFocus={autoFocus} />
+      <Suspense fallback={<div className="py-2 font-mono text-[12px] text-ink-faint">载入源码编辑器…</div>}>
+        <MarkdownSourceEditor value={sourceDraft} onChange={handleSourceChange} autoFocus={autoFocus} />
+      </Suspense>
     );
   }
 
@@ -349,7 +452,7 @@ export function CureEditor({
           <BubbleBtn active={editor.isActive('code')} title="行内代码" onClick={() => editor.chain().focus().toggleCode().run()}>
             <Code size={13.5} strokeWidth={1.8} />
           </BubbleBtn>
-          <BubbleBtn active={editor.isActive('highlight')} title="藤黄高亮" onClick={() => editor.chain().focus().toggleHighlight().run()}>
+          <BubbleBtn active={editor.isActive('highlight')} title="高亮" onClick={() => editor.chain().focus().toggleHighlight().run()}>
             <Highlighter size={13.5} strokeWidth={1.8} />
           </BubbleBtn>
         </div>

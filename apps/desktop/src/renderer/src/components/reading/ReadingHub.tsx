@@ -1,18 +1,33 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
+  FileSpreadsheet,
   FileText,
   FileUp,
   Globe,
   Highlighter,
   Loader2,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
+  Presentation,
   Send,
   Trash2,
+  Upload,
   X
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { HIGHLIGHT_COLOR_LIST, type Annotation, type HighlightColor } from '@cure/core';
+import {
+  HIGHLIGHT_COLOR_LIST,
+  classifyFile,
+  formatFileSize,
+  getSourceKindBadge,
+  type Annotation,
+  type HighlightColor
+} from '@cure/core';
 import { desktopApi, isElectronEnv } from '../../store/api';
+import { uint8ToBase64 } from '../../store/ydocHub';
 import { useVaultStore } from '../../store/vaultStore';
 import { useUiStore } from '../../store/uiStore';
 import { WebArticleReader } from './WebArticleReader';
@@ -47,19 +62,28 @@ export function ReadingHub() {
   const selectSinglePlacement = useUiStore((s) => s.selectSinglePlacement);
   const requestScrollToPlacement = useUiStore((s) => s.requestScrollToPlacement);
 
-  const [kindFilter, setKindFilter] = useState<'all' | 'pdf' | 'web'>('all');
+  const [kindFilter, setKindFilter] = useState<'all' | 'pdf' | 'doc' | 'web'>('all');
   const [clipModalOpen, setClipModalOpen] = useState(false);
   const [clipTab, setClipTab] = useState<'url' | 'html'>(isElectronEnv ? 'url' : 'html');
   const [clipUrl, setClipUrl] = useState('');
   const [clipHtml, setClipHtml] = useState('');
   const [clipBusy, setClipBusy] = useState(false);
+  const [importingDoc, setImportingDoc] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
   const [activeAnnId, setActiveAnnId] = useState<string | null>(null);
   const [jumpToPage, setJumpToPage] = useState<{ page: number; nonce: number } | null>(null);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [leftRailOpen, setLeftRailOpen] = useState(true);
+  const [rightRailOpen, setRightRailOpen] = useState(true);
 
   const sourceList = useMemo(() => {
     return [...sources.values()]
-      .filter((s) => kindFilter === 'all' || s.kind === kindFilter)
+      .filter((s) => {
+        if (kindFilter === 'all') return true;
+        if (kindFilter === 'pdf') return s.kind === 'pdf';
+        if (kindFilter === 'web') return s.kind === 'web';
+        return s.kind !== 'pdf' && s.kind !== 'web';
+      })
       .sort((a, b) => b.updatedAt - a.updatedAt);
   }, [sources, kindFilter]);
 
@@ -76,31 +100,114 @@ export function ReadingHub() {
 
   useEffect(() => {
     if (!readingJumpRequest) return;
+    if (activeSource && readingJumpRequest.sourceId !== activeSource.id) return;
     if (readingJumpRequest.annotationId) {
       setActiveAnnId(readingJumpRequest.annotationId);
-      const ann = annotations.get(readingJumpRequest.annotationId);
+      const ann = useVaultStore.getState().annotations.get(readingJumpRequest.annotationId);
       if (ann && ann.page > 0) {
         setJumpToPage({ page: ann.page, nonce: readingJumpRequest.nonce });
       }
     } else if (readingJumpRequest.page) {
       setJumpToPage({ page: readingJumpRequest.page, nonce: readingJumpRequest.nonce });
     }
-  }, [readingJumpRequest, annotations]);
+  }, [readingJumpRequest, activeSource?.id]);
 
-  const handleImportPdf = async (): Promise<void> => {
+  const handleImportDocument = async (): Promise<void> => {
+    if (importingDoc) return;
+    setImportingDoc(true);
     try {
-      const meta = await desktopApi.pickAndImportPdf();
-      if (!meta) return;
-      const src = createSource({
-        kind: 'pdf',
-        title: meta.filename.replace(/\.pdf$/i, ''),
-        blobId: meta.blobId,
-        excerpt: `${(meta.size / (1024 * 1024)).toFixed(2)} MB`
-      });
-      openSource(src.id);
-      toast.success(`已导入 PDF《${src.title}》`);
+      const res = await desktopApi.pickAndImportDocument();
+      if (!res) return;
+      const { blob, parsed } = res;
+      if (!parsed || parsed.sourceKind === 'pdf') {
+        const src = createSource({
+          kind: 'pdf',
+          title: blob.filename.replace(/\.pdf$/i, ''),
+          blobId: blob.blobId,
+          excerpt: formatFileSize(blob.size),
+          siteName: blob.filename
+        });
+        openSource(src.id);
+        toast.success(`已导入 PDF《${src.title}》`);
+      } else {
+        const src = createSource({
+          kind: parsed.sourceKind,
+          title: parsed.title,
+          blobId: blob.blobId,
+          contentHtml: parsed.contentHtml,
+          contentMd: parsed.contentMd,
+          excerpt: parsed.excerpt,
+          pageCount: parsed.pageCount,
+          author: parsed.author,
+          siteName: blob.filename
+        });
+        openSource(src.id);
+        toast.success(`已导入 ${parsed.formatLabel}《${src.title}》`);
+      }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '导入 PDF 失败');
+      toast.error(err instanceof Error ? err.message : '导入文档失败');
+    } finally {
+      setImportingDoc(false);
+    }
+  };
+
+  const handleDropDocuments = async (e: React.DragEvent<HTMLDivElement>): Promise<void> => {
+    if (!e.dataTransfer.files || e.dataTransfer.files.length === 0) return;
+    e.preventDefault();
+    setIsDragOver(false);
+    setImportingDoc(true);
+    try {
+      for (const file of Array.from(e.dataTransfer.files)) {
+        if (file.size > 128 * 1024 * 1024) {
+          toast.error(`${file.name} 超过 128 MiB 拖放限制，请点击「导入文档」流式导入`);
+          continue;
+        }
+        const info = classifyFile(file.name, file.type);
+        if (!info.canOpenInReadingHub) {
+          toast.info(`「${file.name}」为非文档格式，请直接拖放到无限白板作为附件卡片使用`);
+          continue;
+        }
+        const buf = await file.arrayBuffer();
+        const meta = await desktopApi.saveBlobBytes({
+          filename: file.name,
+          mime: info.mime,
+          base64: uint8ToBase64(new Uint8Array(buf))
+        });
+        if (info.sourceKind === 'pdf') {
+          const src = createSource({
+            kind: 'pdf',
+            title: file.name.replace(/\.pdf$/i, ''),
+            blobId: meta.blobId,
+            excerpt: formatFileSize(meta.size),
+            siteName: file.name
+          });
+          openSource(src.id);
+          toast.success(`已导入 PDF《${src.title}》`);
+        } else {
+          const parsed = await desktopApi.parseDocumentBlob({
+            blobId: meta.blobId,
+            filename: file.name,
+            mime: info.mime
+          });
+          const src = createSource({
+            kind: parsed.sourceKind,
+            title: parsed.title,
+            blobId: meta.blobId,
+            contentHtml: parsed.contentHtml,
+            contentMd: parsed.contentMd,
+            excerpt: parsed.excerpt,
+            pageCount: parsed.pageCount,
+            author: parsed.author,
+            siteName: file.name
+          });
+          openSource(src.id);
+          toast.success(`已导入 ${parsed.formatLabel}《${src.title}》`);
+        }
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '导入文档失败');
+    } finally {
+      setImportingDoc(false);
     }
   };
 
@@ -140,12 +247,12 @@ export function ReadingHub() {
 
   const handleSend = (ann: Annotation, flowRole: 'aside' | 'body'): void => {
     if (!activeDeskId) {
-      toast.error('请先打开或创建一个案台');
+      toast.error('请先打开或创建一个白板');
       return;
     }
     const res = sendAnnotationToDesk(ann.id, activeDeskId, flowRole);
     if (!res) return;
-    toast.success(`已送入当前案台（${flowRole === 'aside' ? '眉批' : '正文'}）`, {
+    toast.success(`已加入当前白板（${flowRole === 'aside' ? '旁注' : '正文'}）`, {
       action: {
         label: '前往查看',
         onClick: () => {
@@ -158,22 +265,60 @@ export function ReadingHub() {
   };
 
   return (
-    <div className="flex h-full w-full overflow-hidden bg-paper">
+    <div
+      className="relative flex h-full w-full overflow-hidden bg-paper"
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes('Files')) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+          if (!isDragOver) setIsDragOver(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+        setIsDragOver(false);
+      }}
+      onDrop={(e) => void handleDropDocuments(e)}
+    >
+      {isDragOver && (
+        <div
+          className="pointer-events-none absolute inset-3 flex items-center justify-center rounded-[var(--radius-lg)] border-2 border-dashed border-[var(--accent-seal)] bg-[var(--surface-overlay)]"
+          style={{ zIndex: 'var(--z-popover)' }}
+        >
+          <div className="flex items-center gap-2 rounded-full bg-paper px-5 py-2.5 text-[13.5px] font-medium text-ink shadow-md">
+            <Upload size={16} className="text-[var(--accent-seal)]" />
+            松开以导入文档到书摘（PDF / Word / EPUB / PPT / Excel / CSV / HTML / Markdown / TXT）
+          </div>
+        </div>
+      )}
       {/* Left: source list */}
+      {leftRailOpen && (
       <aside className="flex w-48 shrink-0 flex-col border-r border-[var(--hairline)] bg-shell/60 select-none xl:w-56">
         <div className="flex flex-col gap-2 border-b border-[var(--hairline)] p-3">
-          <div className="flex items-center justify-between">
-            <h1 className="text-[14px] font-semibold text-ink">书斋 · 阅览</h1>
-            <span className="cure-tabular text-[11px] text-ink-faint">{sources.size} 份</span>
+          <div className="flex items-center justify-between gap-1">
+            <h1 className="truncate text-[14px] font-semibold text-ink">书摘</h1>
+            <div className="flex shrink-0 items-center gap-1">
+              <span className="cure-tabular text-[11px] text-ink-faint">{sources.size} 份</span>
+              <button
+                type="button"
+                aria-label="收起资料列表"
+                title="收起资料列表"
+                onClick={() => setLeftRailOpen(false)}
+                className="cure-wash rounded-[var(--radius-xs)] p-0.5 text-ink-muted"
+              >
+                <PanelLeftClose size={14} />
+              </button>
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
-              onClick={() => void handleImportPdf()}
-              className="cure-wash inline-flex items-center justify-center gap-1 rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper px-1.5 py-1.5 text-[11.5px] font-medium whitespace-nowrap text-ink"
+              disabled={importingDoc}
+              onClick={() => void handleImportDocument()}
+              className="cure-wash inline-flex items-center justify-center gap-1 rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper px-1.5 py-1.5 text-[11.5px] font-medium whitespace-nowrap text-ink disabled:opacity-50"
             >
-              <FileUp size={12.5} className="shrink-0" />
-              <span>PDF</span>
+              {importingDoc ? <Loader2 size={12.5} className="shrink-0 animate-spin" /> : <FileUp size={12.5} className="shrink-0" />}
+              <span>导入文档</span>
             </button>
             <button
               type="button"
@@ -181,11 +326,11 @@ export function ReadingHub() {
               className="cure-wash inline-flex items-center justify-center gap-1 rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper px-1.5 py-1.5 text-[11.5px] font-medium whitespace-nowrap text-ink"
             >
               <Globe size={12.5} className="shrink-0" />
-              <span>剪藏</span>
+              <span>网页剪藏</span>
             </button>
           </div>
           <div className="flex items-center gap-1 rounded-[var(--radius-xs)] bg-sunken p-0.5 text-[11.5px]">
-            {(['all', 'pdf', 'web'] as const).map((k) => (
+            {(['all', 'pdf', 'doc', 'web'] as const).map((k) => (
               <button
                 key={k}
                 type="button"
@@ -197,7 +342,7 @@ export function ReadingHub() {
                   color: kindFilter === k ? 'var(--ink-primary)' : 'var(--ink-muted)'
                 }}
               >
-                {k === 'all' ? '全部' : k === 'pdf' ? 'PDF' : '网页'}
+                {k === 'all' ? '全部' : k === 'pdf' ? 'PDF' : k === 'doc' ? '文档' : '网页'}
               </button>
             ))}
           </div>
@@ -206,13 +351,22 @@ export function ReadingHub() {
         <div className="flex-1 overflow-y-auto p-2">
           {sourceList.length === 0 ? (
             <p className="px-2 py-8 text-center text-[12px] text-ink-faint">
-              导入 PDF 或离线剪藏网页后，可在此阅读、划线高亮并一键送入案台。
+              导入 PDF、Word、EPUB、PPT、Excel、Markdown 等文档或剪藏网页后，可在此阅读、划线高亮并一键加入白板。
             </p>
           ) : (
             <div className="flex flex-col gap-1">
               {sourceList.map((src) => {
                 const isActive = activeSource?.id === src.id;
                 const count = annotationIdsBySource.get(src.id)?.size ?? 0;
+                const badge = getSourceKindBadge(src.kind, src.title);
+                const SrcIcon =
+                  src.kind === 'web'
+                    ? Globe
+                    : src.kind === 'spreadsheet'
+                      ? FileSpreadsheet
+                      : src.kind === 'slides'
+                        ? Presentation
+                        : FileText;
                 return (
                   <div
                     key={src.id}
@@ -230,15 +384,27 @@ export function ReadingHub() {
                       className="min-w-0 flex-1 text-left"
                     >
                       <div className="flex items-center gap-1.5">
-                        {src.kind === 'pdf' ? (
-                          <FileText size={13} style={{ color: 'var(--accent-seal)' }} className="shrink-0" />
-                        ) : (
-                          <Globe size={13} style={{ color: 'var(--accent-indigo)' }} className="shrink-0" />
-                        )}
+                        <SrcIcon
+                          size={13}
+                          style={{
+                            color: src.kind === 'pdf' ? 'var(--accent-seal)' : 'var(--accent-indigo)'
+                          }}
+                          className="shrink-0"
+                        />
                         <span className="truncate text-[12.5px] font-medium text-ink">{src.title}</span>
                       </div>
-                      <div className="cure-tabular mt-0.5 flex items-center gap-2 text-[11px] text-ink-faint">
-                        <span>{src.kind === 'pdf' ? (src.pageCount ? `${src.pageCount} 页` : 'PDF') : src.siteName || '网页'}</span>
+                      <div className="cure-tabular mt-0.5 flex items-center gap-1.5 text-[11px] text-ink-faint">
+                        <span>
+                          {src.kind === 'pdf'
+                            ? src.pageCount
+                              ? `PDF · ${src.pageCount} 页`
+                              : 'PDF'
+                            : src.kind === 'web'
+                              ? src.siteName || '网页'
+                              : src.pageCount > 1
+                                ? `${badge} · ${src.pageCount} 页/节`
+                                : badge}
+                        </span>
                         {count > 0 && <span>· {count} 高亮</span>}
                       </div>
                     </button>
@@ -260,24 +426,52 @@ export function ReadingHub() {
           )}
         </div>
       </aside>
+      )}
 
       {/* Center: active reader */}
       <div className="relative min-w-0 flex-1 overflow-hidden">
+        {!leftRailOpen && (
+          <button
+            type="button"
+            aria-label="展开资料列表"
+            title="展开资料列表"
+            onClick={() => setLeftRailOpen(true)}
+            style={{ position: 'absolute', zIndex: 'var(--z-chrome)' }}
+            className="cure-elevated bottom-4 left-3 inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-medium text-ink"
+          >
+            <PanelLeftOpen size={13.5} />
+            资料列表
+          </button>
+        )}
+        {activeSource && !rightRailOpen && (
+          <button
+            type="button"
+            aria-label="展开高亮与摘录"
+            title="展开高亮与摘录"
+            onClick={() => setRightRailOpen(true)}
+            style={{ position: 'absolute', zIndex: 'var(--z-chrome)' }}
+            className="cure-elevated bottom-4 right-3 inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-medium text-ink"
+          >
+            <PanelRightOpen size={13.5} />
+            高亮（{activeAnnotations.length}）
+          </button>
+        )}
         {!activeSource ? (
           <div className="flex h-full flex-col items-center justify-center bg-canvas/45 px-8 text-center">
             <BookOpen size={34} strokeWidth={1.3} className="text-ink-faint" />
-            <h2 className="mt-3 text-[17px] font-semibold text-ink">沉浸式文献与剪藏阅览室</h2>
+            <h2 className="mt-3 text-[17px] font-semibold text-ink">阅读与书摘</h2>
             <p className="mt-1.5 max-w-md text-[13px] leading-relaxed text-ink-muted">
-              支持 PDF.js <code className="rounded bg-sunken px-1 text-[11.5px]">206 Range</code> 流式加载（划词 / 框选区域高亮、旋转坐标对齐）与 SSRF 加固的离线网页剪藏。所有摘录均可一键送入案台，并保留双向回跳溯源。
+              支持 PDF（流式加载、扫描件自动 OCR、划词与框选高亮）、Word（.docx）、EPUB、PowerPoint（.pptx）、Excel（.xlsx / .csv）、HTML、RTF、Markdown、纯文本与离线网页剪藏。所有高亮摘录均可一键加入白板并跳回原文。
             </p>
             <div className="mt-5 flex items-center gap-2.5">
               <button
                 type="button"
-                onClick={() => void handleImportPdf()}
-                className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-seal)] px-4 py-2 text-[13px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)]"
+                disabled={importingDoc}
+                onClick={() => void handleImportDocument()}
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-seal)] px-4 py-2 text-[13px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)] disabled:opacity-50"
               >
                 <FileUp size={14} />
-                导入 PDF
+                导入文档
               </button>
               <button
                 type="button"
@@ -299,6 +493,7 @@ export function ReadingHub() {
             }
           >
             <PdfReader
+              key={activeSource.id}
               source={activeSource}
               annotations={activeAnnotations}
               activeAnnotationId={activeAnnId}
@@ -314,6 +509,7 @@ export function ReadingHub() {
           </Suspense>
         ) : (
           <WebArticleReader
+            key={activeSource.id}
             source={activeSource}
             annotations={activeAnnotations}
             activeAnnotationId={activeAnnId}
@@ -328,7 +524,7 @@ export function ReadingHub() {
                 color: payload.color
               });
               setActiveAnnId(ann.id);
-              toast.success('已保存网页高亮');
+              toast.success('已保存高亮');
             }}
             onSelectAnnotation={(id) => setActiveAnnId(id)}
           />
@@ -336,14 +532,25 @@ export function ReadingHub() {
       </div>
 
       {/* Right: annotations & excerpt-to-desk rail */}
-      {activeSource && (
+      {activeSource && rightRailOpen && (
         <aside className="flex w-56 shrink-0 flex-col border-l border-[var(--hairline)] bg-shell/60 text-[12.5px] xl:w-68">
           <div className="flex items-center justify-between border-b border-[var(--hairline)] px-3.5 py-2.5">
             <span className="flex items-center gap-1.5 font-semibold text-ink">
               <Highlighter size={14} style={{ color: 'var(--accent-seal)' }} />
               高亮与摘录
             </span>
-            <span className="cure-tabular text-[11px] text-ink-faint">{activeAnnotations.length}</span>
+            <div className="flex items-center gap-1.5">
+              <span className="cure-tabular text-[11px] text-ink-faint">{activeAnnotations.length}</span>
+              <button
+                type="button"
+                aria-label="收起高亮与摘录"
+                title="收起高亮与摘录"
+                onClick={() => setRightRailOpen(false)}
+                className="cure-wash rounded-[var(--radius-xs)] p-0.5 text-ink-muted"
+              >
+                <PanelRightClose size={14} />
+              </button>
+            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto p-2.5">
@@ -373,7 +580,7 @@ export function ReadingHub() {
                         <span className="cure-tabular">
                           {ann.page > 0 ? `第 ${ann.page} 页` : '正文'}
                           {ann.kind === 'pdf_area' ? ' · 区域' : ''}
-                          {ann.leafId ? ' · 已入案台' : ''}
+                          {ann.leafId ? ' · 已在白板' : ''}
                         </span>
                         <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
                           {HIGHLIGHT_COLOR_LIST.map((c) => (
@@ -440,7 +647,7 @@ export function ReadingHub() {
                           className="cure-wash inline-flex flex-1 items-center justify-center gap-1 rounded-[var(--radius-xs)] bg-[var(--accent-seal-soft)] px-1.5 py-1 font-medium text-[var(--accent-seal)]"
                         >
                           <Send size={10.5} />
-                          送为眉批
+                          加为旁注
                         </button>
                         <button
                           type="button"
@@ -448,7 +655,7 @@ export function ReadingHub() {
                           className="cure-wash inline-flex flex-1 items-center justify-center gap-1 rounded-[var(--radius-xs)] bg-sunken px-1.5 py-1 font-medium text-ink-secondary"
                         >
                           <Send size={10.5} />
-                          送为正文
+                          加为正文
                         </button>
                       </div>
                     </div>
@@ -519,7 +726,7 @@ export function ReadingHub() {
 
               <label className="flex flex-col gap-1">
                 <span className="text-[12px] text-ink-muted">
-                  {clipTab === 'url' ? '目标网页 URL（内置 SSRF 与 DNS Pinning 校验）' : '来源 URL（可选，用于溯源）'}
+                  {clipTab === 'url' ? '网页链接（仅支持公网 http/https 网址）' : '来源网址（可选，用于记录出处）'}
                 </span>
                 <input
                   value={clipUrl}
@@ -532,7 +739,7 @@ export function ReadingHub() {
               {clipTab === 'html' && (
                 <label className="flex flex-col gap-1">
                   <span className="text-[12px] text-ink-muted">
-                    粘贴网页源代码（Readability 自动提纯正文）或纯文本
+                    粘贴网页源码（自动提取正文）或纯文本
                   </span>
                   <textarea
                     rows={7}
@@ -559,7 +766,7 @@ export function ReadingHub() {
                   className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-seal)] px-4 py-1.5 text-[12.5px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)] disabled:opacity-45"
                 >
                   {clipBusy && <Loader2 size={13} className="animate-spin" />}
-                  {clipBusy ? '正在提纯…' : '保存至书斋'}
+                  {clipBusy ? '正在提取…' : '保存到书摘'}
                 </button>
               </div>
             </div>

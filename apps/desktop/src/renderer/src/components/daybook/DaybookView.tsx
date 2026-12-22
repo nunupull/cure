@@ -25,18 +25,15 @@ const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
 
 export function DaybookView() {
   const leaves = useVaultStore((s) => s.leaves);
-  const placements = useVaultStore((s) => s.placements);
-  const placementIdsByLeaf = useVaultStore((s) => s.placementIdsByLeaf);
+  const allLeavesLoaded = useVaultStore((s) => s.allLeavesLoaded);
   const getOrCreateDaybookLeaf = useVaultStore((s) => s.getOrCreateDaybookLeaf);
   const placeExistingLeafOnDesk = useVaultStore((s) => s.placeExistingLeafOnDesk);
+  const jumpToLeafLocation = useVaultStore((s) => s.jumpToLeafLocation);
 
   const todayIso = formatDaybookDate(new Date());
   const selectedIso = useUiStore((s) => s.daybookDate) ?? todayIso;
   const setDaybookDate = useUiStore((s) => s.setDaybookDate);
   const activeDeskId = useUiStore((s) => s.activeDeskId);
-  const openDesk = useUiStore((s) => s.openDesk);
-  const requestScrollToPlacement = useUiStore((s) => s.requestScrollToPlacement);
-  const selectSinglePlacement = useUiStore((s) => s.selectSinglePlacement);
   const setInspectorLeafId = useUiStore((s) => s.setInspectorLeafId);
   const setTypingFocus = useUiStore((s) => s.setTypingFocus);
 
@@ -115,16 +112,7 @@ export function DaybookView() {
   };
 
   const jumpToLeaf = (leafId: string): void => {
-    const pIds = [...(placementIdsByLeaf.get(leafId) ?? [])];
-    const targetPid = pIds.find((pid) => placements.get(pid)?.deskId === activeDeskId) ?? pIds[0];
-    if (targetPid) {
-      const p = placements.get(targetPid)!;
-      openDesk(p.deskId);
-      selectSinglePlacement(p.id);
-      requestScrollToPlacement(p.id);
-      return;
-    }
-    setInspectorLeafId(leafId);
+    void jumpToLeafLocation(leafId);
   };
 
   return (
@@ -222,7 +210,7 @@ export function DaybookView() {
 
         <div className="mt-5 flex-1 overflow-y-auto border-t border-[var(--hairline)] pt-3">
           <div className="mb-2 text-[11px] font-medium tracking-wider text-ink-muted uppercase">
-            近期日笺
+            近期日记
           </div>
           <div className="flex flex-col gap-0.5">
             {[...daybookByDate.entries()]
@@ -246,7 +234,7 @@ export function DaybookView() {
                 </button>
               ))}
             {daybookByDate.size === 0 && (
-              <p className="px-2 py-1 text-[11.5px] text-ink-faint">尚无已落笔的日笺</p>
+              <p className="px-2 py-1 text-[11.5px] text-ink-faint">暂无日记记录</p>
             )}
           </div>
         </div>
@@ -258,8 +246,8 @@ export function DaybookView() {
           <header className="mb-7 flex items-start justify-between gap-4 border-b border-[var(--hairline)] pb-4">
             <div>
               <div className="cure-tabular text-[12px] font-medium tracking-wide text-ink-muted">
-                日笺 · {selectedIso}
-                {selectedIso === todayIso ? ' · 今日' : ''}
+                日记 · {selectedIso}
+                {selectedIso === todayIso ? ' · 今天' : ''}
               </div>
               <h1
                 className="mt-1 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 text-[24px] leading-tight font-semibold tracking-tight whitespace-nowrap text-ink"
@@ -296,15 +284,15 @@ export function DaybookView() {
                 {activeDeskId && (
                   <button
                     type="button"
-                    title="引用此日笺到当前案台"
+                    title="将此日记卡片放入当前白板"
                     onClick={() => {
                       placeExistingLeafOnDesk(activeDeskId, currentEntry.id, 140, 140);
-                      toast.success('已将此日笺引用放入当前案台');
+                      toast.success('已将此日记卡片放入当前白板');
                     }}
                     className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline)] px-2 py-1 text-[12px] text-ink-secondary"
                   >
                     <Plus size={12.5} />
-                    放入案台
+                    放入白板
                   </button>
                 )}
               </div>
@@ -324,13 +312,17 @@ export function DaybookView() {
                 onBlur={() => setTypingFocus(false)}
               />
             </div>
+          ) : !allLeavesLoaded ? (
+            <div className="rounded-[var(--radius-md)] border border-dashed border-[var(--hairline-strong)] px-6 py-12 text-center">
+              <p className="text-[13.5px] text-ink-muted">正在载入日记列表…</p>
+            </div>
           ) : (
             <div className="rounded-[var(--radius-md)] border border-dashed border-[var(--hairline-strong)] px-6 py-12 text-center">
               <p className="text-[14.5px] text-ink-secondary">
-                {selectedIso === todayIso ? '今天还未落笔。' : `${selectedIso} 尚未创建日笺。`}
+                {selectedIso === todayIso ? '今天还没有写日记。' : `${selectedIso} 尚未创建日记。`}
               </p>
               <p className="mt-1 text-[12.5px] text-ink-muted">
-                日笺本质上也是一张独立的原子卡片，支持 Yjs 实时同步、#标签、[[双向链接]] 与放入案台。
+                每篇日记都是一张独立卡片，支持实时同步、#标签、[[双向链接]]，也可以放入白板。
               </p>
               <button
                 type="button"
@@ -338,7 +330,7 @@ export function DaybookView() {
                 className="mt-4 inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-seal)] px-4 py-1.5 text-[13px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)]"
               >
                 <FilePlus2 size={14} />
-                开始记录今日日笺
+                {selectedIso === todayIso ? '开始写今日日记' : '新建该日日记'}
               </button>
             </div>
           )}

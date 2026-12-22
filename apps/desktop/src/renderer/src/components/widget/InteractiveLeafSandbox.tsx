@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, Code2, Play, RotateCcw, Sparkles, X } from 'lucide-react';
 import {
   WIDGET_TEMPLATES,
@@ -101,12 +102,18 @@ export function InteractiveLeafSandbox({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [leaf.id, compiled, killed, runNonce]);
 
-  // Stage 4 theme hot-injection into sandbox iframe
+  // Stage 4 theme hot-injection into sandbox iframe (tracks both store pref & live DOM data-theme)
   useEffect(() => {
-    const win = iframeRef.current?.contentWindow;
-    if (!win || killed || !compiled.ok) return;
-    const { theme, vars } = readResolvedThemeVars();
-    win.postMessage({ widgetId: leaf.id, type: 'cure:widget:theme', theme, vars }, '*');
+    const pushTheme = (): void => {
+      const win = iframeRef.current?.contentWindow;
+      if (!win || killed || !compiled.ok) return;
+      const { theme, vars } = readResolvedThemeVars();
+      win.postMessage({ widgetId: leaf.id, type: 'cure:widget:theme', theme, vars }, '*');
+    };
+    pushTheme();
+    const mo = new MutationObserver(() => pushTheme());
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => mo.disconnect();
   }, [themePref, leaf.id, killed, compiled.ok]);
 
   // Hot-inject updated resolved DataField DAG values back into iframe
@@ -182,7 +189,7 @@ export function InteractiveLeafSandbox({
       if (!win) return;
       if (Date.now() - lastPongRef.current > 2600) {
         setKilled(true);
-        setRuntimeError('活笺沙箱超过 2.6 秒未响应（疑似死循环或阻塞），已自动强杀，主窗口不受影响。');
+        setRuntimeError('交互卡片沙箱超过 2.6 秒未响应（疑似死循环或阻塞），已自动停止，主窗口不受影响。');
         return;
       }
       pingSeqRef.current += 1;
@@ -199,7 +206,7 @@ export function InteractiveLeafSandbox({
         parsedData = candidate as Record<string, unknown>;
       }
     } catch {
-      setRuntimeError('初始 DataField JSON 格式错误，请检查引号与逗号');
+      setRuntimeError('初始数据 JSON 格式错误，请检查引号与逗号');
       return;
     }
     setKilled(false);
@@ -215,16 +222,21 @@ export function InteractiveLeafSandbox({
       <div className="flex items-center justify-between gap-2 text-[12px]">
         <div className="flex min-w-0 items-center gap-1.5">
           <Sparkles size={12.5} style={{ color: 'var(--accent-seal)' }} className="shrink-0" />
-          <span className="truncate font-semibold text-ink">{leaf.title || '未命名活笺'}</span>
+          <span className="truncate font-semibold text-ink">{leaf.title || '未命名交互卡片'}</span>
           <span className="shrink-0 rounded bg-[var(--accent-seal-soft)] px-1.5 py-0.2 text-[10px] font-medium text-[var(--accent-seal)]">
-            活笺
+            组件
           </span>
         </div>
-        <div className="flex shrink-0 items-center gap-0.5" onPointerDown={(e) => e.stopPropagation()}>
+        <div
+          className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/leaf:opacity-100"
+          onPointerDown={(e) => {
+            if (e.button === 0) e.stopPropagation();
+          }}
+        >
           <button
             type="button"
             title="重新运行沙箱"
-            aria-label="重新运行活笺"
+            aria-label="重新运行交互卡片"
             onClick={(e) => {
               e.stopPropagation();
               setKilled(false);
@@ -237,8 +249,8 @@ export function InteractiveLeafSandbox({
           </button>
           <button
             type="button"
-            title="编辑活笺源码与 DataField"
-            aria-label="编辑活笺源码"
+            title="编辑交互卡片源码与数据"
+            aria-label="编辑交互卡片源码"
             onClick={(e) => {
               e.stopPropagation();
               setCodeDraft(leaf.widgetCode);
@@ -265,7 +277,7 @@ export function InteractiveLeafSandbox({
         <div className="rounded-[var(--radius-sm)] bg-[var(--sem-danger-soft)] p-3 text-[12px] text-[var(--sem-danger)]">
           <div className="flex items-center gap-1.5 font-semibold">
             <AlertTriangle size={13.5} />
-            沙箱已强杀保护
+            运行超时已自动停止
           </div>
           <p className="mt-1 text-[11.5px]">{runtimeError}</p>
           <div className="mt-2 flex items-center gap-2">
@@ -294,12 +306,14 @@ export function InteractiveLeafSandbox({
           className="relative w-full"
           style={{ height }}
           onPointerDown={(e) => {
-            if (!interactive) return;
-            // Scanline controlRects pass-through: let hits inside interactive controls pass into iframe
-            // while empty space still lets the user drag the Desk card smoothly
+            if (e.button !== 0 || !interactive) return;
+            // Scanline controlRects pass-through: divide by CSS zoom scale so hit-testing stays
+            // pixel-accurate at any canvas zoom level while empty space still lets you drag the card
             const box = e.currentTarget.getBoundingClientRect();
-            const lx = e.clientX - box.left;
-            const ly = e.clientY - box.top;
+            const scaleX = box.width / Math.max(1, e.currentTarget.offsetWidth);
+            const scaleY = box.height / Math.max(1, e.currentTarget.offsetHeight);
+            const lx = (e.clientX - box.left) / scaleX;
+            const ly = (e.clientY - box.top) / scaleY;
             const hitsControl = controlRects.some(
               (r) => lx >= r.x - 4 && lx <= r.x + r.width + 4 && ly >= r.y - 4 && ly <= r.y + r.height + 4
             );
@@ -311,12 +325,18 @@ export function InteractiveLeafSandbox({
           <iframe
             key={`${leaf.id}:${runNonce}`}
             ref={iframeRef}
-            title={leaf.title || '活笺沙箱'}
+            title={leaf.title || '交互卡片沙箱'}
             sandbox="allow-scripts"
             srcDoc={srcDoc}
             className="block h-full w-full border-none bg-transparent"
             style={{ pointerEvents: interactive ? 'auto' : 'none' }}
           />
+        </div>
+      )}
+
+      {!killed && runtimeError && (
+        <div className="rounded bg-[var(--sem-danger-soft)] px-2 py-1 text-[11px] text-[var(--sem-danger)]">
+          运行错误：{runtimeError}
         </div>
       )}
 
@@ -326,16 +346,17 @@ export function InteractiveLeafSandbox({
         </div>
       )}
 
-      {/* Source & DataField editor modal */}
-      {editorOpen && (
-        <div
-          className="fixed inset-0 flex items-center justify-center bg-[var(--surface-scrim)] p-4"
-          style={{ zIndex: 'var(--z-modal)' }}
-          onPointerDown={(e) => {
-            e.stopPropagation();
-            if (e.target === e.currentTarget) setEditorOpen(false);
-          }}
-        >
+      {/* Source & DataField editor modal — portaled to document.body so canvas zoom never scales it */}
+      {editorOpen &&
+        createPortal(
+          <div
+            className="fixed inset-0 flex items-center justify-center bg-[var(--surface-scrim)] p-4"
+            style={{ zIndex: 'var(--z-modal)' }}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              if (e.target === e.currentTarget) setEditorOpen(false);
+            }}
+          >
           <div
             role="dialog"
             aria-modal="true"
@@ -344,11 +365,11 @@ export function InteractiveLeafSandbox({
           >
             <div className="flex items-center justify-between border-b border-[var(--hairline)] px-5 py-3">
               <h2 id={`cure-widget-ed-${leaf.id}`} className="text-[14.5px] font-semibold text-ink">
-                编辑活笺源码 · {leaf.title}
+                编辑交互卡片源码 · {leaf.title}
               </h2>
               <button
                 type="button"
-                aria-label="关闭活笺编辑器"
+                aria-label="关闭交互卡片编辑器"
                 onClick={() => setEditorOpen(false)}
                 className="cure-wash rounded p-1 text-ink-muted"
               >
@@ -369,7 +390,7 @@ export function InteractiveLeafSandbox({
                     }}
                     className="cure-wash rounded-full border border-[var(--hairline)] bg-paper px-2.5 py-0.5 text-[11.5px] text-ink-secondary"
                   >
-                    {tpl.title.replace('（活笺）', '')}
+                    {tpl.title.replace('（交互卡片）', '')}
                   </button>
                 ))}
               </div>
@@ -389,7 +410,7 @@ export function InteractiveLeafSandbox({
 
               <label className="flex flex-col gap-1">
                 <span className="text-[11.5px] text-ink-muted">
-                  DataField JSON（支持以 <code>=</code> 开头的公式，如 <code>&quot;=round(price * qty, 2)&quot;</code>）
+                  初始数据 JSON（支持以 <code>=</code> 开头的公式，如 <code>&quot;=round(price * qty, 2)&quot;</code>）
                 </span>
                 <textarea
                   rows={4}
@@ -399,6 +420,11 @@ export function InteractiveLeafSandbox({
                   className="w-full rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-sunken/70 p-2.5 font-mono text-[12px] text-ink"
                 />
               </label>
+              {runtimeError && (
+                <div className="rounded-[var(--radius-xs)] bg-[var(--sem-danger-soft)] px-2.5 py-1.5 text-[11.5px] text-[var(--sem-danger)]">
+                  {runtimeError}
+                </div>
+              )}
             </div>
 
             <div className="flex items-center justify-end gap-2 border-t border-[var(--hairline)] px-5 py-3">
@@ -419,8 +445,9 @@ export function InteractiveLeafSandbox({
               </button>
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
     </div>
   );
 }

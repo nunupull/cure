@@ -10,6 +10,7 @@ interface ThreadLayerProps {
   placements: Map<string, Placement>;
   folios: Map<string, Folio>;
   zoom: number;
+  viewportRect?: Rect | null;
 }
 
 function resolveRect(
@@ -39,7 +40,8 @@ export const ThreadLayer = memo(function ThreadLayer({
   threads,
   placements,
   folios,
-  zoom
+  zoom,
+  viewportRect
 }: ThreadLayerProps) {
   const draft = dragMetaStore((s) => s.draftThread);
   const draftFromRect = draft
@@ -63,15 +65,34 @@ export const ThreadLayer = memo(function ThreadLayer({
       height={1}
       style={{ zIndex: 92 }}
     >
-      {threads.map((t) => (
-        <ThreadItem
-          key={t.id}
-          thread={t}
-          placements={placements}
-          folios={folios}
-          zoom={zoom}
-        />
-      ))}
+      {threads.map((t) => {
+        if (viewportRect) {
+          const a = resolveRect(t.fromType, t.fromId, placements, folios);
+          const b = resolveRect(t.toType, t.toId, placements, folios);
+          if (!a || !b) return null;
+          const minX = Math.min(a.x, b.x);
+          const minY = Math.min(a.y, b.y);
+          const maxX = Math.max(a.x + a.width, b.x + b.width);
+          const maxY = Math.max(a.y + a.height, b.y + b.height);
+          if (
+            maxX < viewportRect.x ||
+            minX > viewportRect.x + viewportRect.width ||
+            maxY < viewportRect.y ||
+            minY > viewportRect.y + viewportRect.height
+          ) {
+            return null;
+          }
+        }
+        return (
+          <ThreadItem
+            key={t.id}
+            thread={t}
+            placements={placements}
+            folios={folios}
+            zoom={zoom}
+          />
+        );
+      })}
 
       {draftRouted && draft && (
         <g>
@@ -187,10 +208,19 @@ const ThreadItem = memo(function ThreadItem({
         d={routed.d}
         fill="none"
         stroke={strokeColor}
-        strokeWidth={isSelected ? 3 : isSpine ? 2.2 : 1.6}
-        strokeDasharray={isSpine ? undefined : '5 5'}
-        strokeOpacity={isSelected ? 1 : isSpine ? 0.82 : 0.62}
+        strokeWidth={isSelected ? 2.8 : isSpine ? 2.1 : 1.55}
+        strokeDasharray={isSpine ? undefined : '4.5 4.5'}
+        strokeOpacity={isSelected ? 1 : isSpine ? 0.88 : 0.68}
         strokeLinecap="round"
+      />
+      <circle
+        cx={routed.start.x}
+        cy={routed.start.y}
+        r={3}
+        fill="var(--surface-paper)"
+        stroke={strokeColor}
+        strokeWidth={1.7}
+        strokeOpacity={isSelected ? 1 : isSpine ? 0.9 : 0.75}
       />
       {isSpine && (
         <ArrowHead
@@ -203,20 +233,25 @@ const ThreadItem = memo(function ThreadItem({
       {thread.label && (
         <g transform={`translate(${routed.labelPoint.x}, ${routed.labelPoint.y})`}>
           <rect
-            x={-thread.label.length * 6.5 - 8}
+            x={-thread.label.length * 6.5 - 9}
             y={-11}
-            width={thread.label.length * 13 + 16}
+            width={thread.label.length * 13 + 18}
             height={22}
-            rx={6}
-            fill="var(--surface-paper)"
-            stroke="var(--hairline-strong)"
+            rx={11}
+            fill="var(--surface-elevated)"
+            stroke={
+              isSpine
+                ? 'color-mix(in oklch, var(--accent-seal) 48%, var(--hairline-strong))'
+                : 'color-mix(in oklch, var(--accent-indigo) 48%, var(--hairline-strong))'
+            }
             strokeWidth={1}
           />
           <text
             textAnchor="middle"
             dominantBaseline="central"
-            fill="var(--ink-secondary)"
-            fontSize={11.5}
+            fill="var(--ink-primary)"
+            fontSize={11}
+            fontWeight={500}
             fontFamily="var(--font-ui)"
           >
             {thread.label}
@@ -230,7 +265,7 @@ const ThreadItem = memo(function ThreadItem({
 function ArrowHead({ x, y, angle, color }: { x: number; y: number; angle: number; color: string }) {
   return (
     <path
-      d="M -9 -4.5 L 0 0 L -9 4.5 Z"
+      d="M -9.5 -4.2 L -0.5 0 L -9.5 4.2 L -7.2 0 Z"
       fill={color}
       transform={`translate(${x}, ${y}) rotate(${angle})`}
     />

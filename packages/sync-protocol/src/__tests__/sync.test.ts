@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { SyncEngine, type LocalSyncStore, type SequencedOp, type SyncOpEnvelope, type SyncTransport } from '../index';
+import {
+  SyncEngine,
+  computeBlobHmacId,
+  computeBlobLookupId,
+  decryptPayload,
+  deriveVaultKeys,
+  encryptPayload,
+  generateSaltBase64,
+  type LocalSyncStore,
+  type SequencedOp,
+  type SyncOpEnvelope,
+  type SyncTransport
+} from '../index';
 
 function createMemoryHarness() {
   const serverOps: SequencedOp[] = [];
@@ -96,5 +108,71 @@ describe('SyncEngine (AIMD + multi-device convergence)', () => {
     await devB.engine.syncNow();
     expect(devB.applied).toHaveLength(15);
     expect(devB.getCursor()).toBe(15);
+  });
+
+  it('supports warning state reporting and cancel() to stop in-flight sync', async () => {
+    const h = createMemoryHarness();
+    const dev = h.makeClient('dev-warn');
+    await dev.engine.syncNow();
+    expect(dev.engine.getState().status).toBe('synced');
+
+    dev.engine.reportWarning('1 个附件未完成上传');
+    expect(dev.engine.getState().status).toBe('warning');
+    expect(dev.engine.getState().lastError).toContain('附件');
+
+    dev.engine.cancel();
+    expect(dev.engine.getState().status).toBe('idle');
+    dev.outbox.push({
+      clientOpId: 'op-after-cancel',
+      hlc: '0000000002000:0001:dev-warn',
+      entityType: 'leaf',
+      entityId: 'l1',
+      kind: 'field',
+      encryptionMode: 'none',
+      keyId: null,
+      nonce: null,
+      payload: btoa(JSON.stringify({ field: 'title', value: 'blocked' }))
+    });
+    await dev.engine.syncNow();
+    expect(dev.outbox).toHaveLength(1);
+  });
+});
+
+describe('Optional E2EE WebCrypto helpers', () => {
+  it('round-trips AES-256-GCM payloads, rejects wrong key and tampering, and derives stable blob HMACs', async () => {
+    const salt = generateSaltBase64();
+    const keys = await deriveVaultKeys('correct horse battery staple', salt, 10_000);
+    const sameKeys = await deriveVaultKeys('correct horse battery staple', salt, 10_000);
+    const wrongKeys = await deriveVaultKeys('wrong passphrase', salt, 10_000);
+
+    expect(keys.keyId).toMatch(/^[0-9a-f]{16}$/);
+    expect(sameKeys.keyId).toBe(keys.keyId);
+
+    const plaintext = new TextEncoder().encode('宣纸与松烟 · Cure E2EE');
+    const enc = await encryptPayload(keys.encKey, plaintext);
+    expect(enc.ciphertext).not.toBe('');
+
+    const dec = await decryptPayload(sameKeys.encKey, enc.nonce, enc.ciphertext);
+    expect(new TextDecoder().decode(dec)).toBe('宣纸与松烟 · Cure E2EE');
+
+    // Wrong passphrase fails authentication tag
+    await expect(decryptPayload(wrongKeys.encKey, enc.nonce, enc.ciphertext)).rejects.toThrow();
+
+    // Tampered ciphertext fails authentication tag
+    const tampered =
+      enc.ciphertext.slice(0, -2) + (enc.ciphertext.endsWith('AA') ? 'BB' : 'AA');
+    await expect(decryptPayload(keys.encKey, enc.nonce, tampered)).rejects.toThrow();
+
+    // Deterministic HMAC IDs differing from wrong key
+    const hmac1 = await computeBlobHmacId(keys.macKey, plaintext);
+    const hmac2 = await computeBlobHmacId(sameKeys.macKey, plaintext);
+    const hmacWrong = await computeBlobHmacId(wrongKeys.macKey, plaintext);
+    expect(hmac1).toMatch(/^[0-9a-f]{64}$/);
+    expect(hmac1).toBe(hmac2);
+    expect(hmac1).not.toBe(hmacWrong);
+
+    const lookup = await computeBlobLookupId(keys.macKey, 'a'.repeat(64));
+    expect(lookup).toMatch(/^[0-9a-f]{64}$/);
+    expect(lookup).not.toBe('a'.repeat(64));
   });
 });

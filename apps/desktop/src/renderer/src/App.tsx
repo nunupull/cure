@@ -1,55 +1,94 @@
-import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
+import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Toaster } from 'sonner';
 import {
   BookMarked,
   BookOpen,
   CalendarDays,
   Columns2,
-  Cloud,
   LayoutDashboard,
   Library,
-  Link2,
-  Moon,
   Network,
   PanelLeft,
   Plus,
   Search,
   Settings,
-  Sun,
+  Smartphone,
+  Sparkles,
   Table2,
-  Type,
   X
 } from 'lucide-react';
 import { formatDaybookDate, type ViewMode } from '@cure/core';
 import { applyThemeToDom, useUiStore } from './store/uiStore';
 import { syncController } from './store/syncClient';
 import { undoStack, useVaultStore } from './store/vaultStore';
+import { desktopApi } from './store/api';
 import { CureLogo } from './components/CureLogo';
 import { DeskCanvas } from './components/desk/DeskCanvas';
-import { ManuscriptView } from './components/manuscript/ManuscriptView';
-import { MindmapView } from './components/mindmap/MindmapView';
-import { SplitWorkspace } from './components/split/SplitWorkspace';
-import { LeafLibrary } from './components/library/LeafLibrary';
-import { DaybookView } from './components/daybook/DaybookView';
-import { LedgerView } from './components/ledger/LedgerView';
-import { ReadingHub } from './components/reading/ReadingHub';
-import { LeafInspectorDrawer } from './components/inspector/LeafInspectorDrawer';
-import { CommandPalette } from './components/CommandPalette';
-import { SyncSettingsModal } from './components/SyncSettingsModal';
 
-const VIEW_MODES: Array<{ id: ViewMode; label: string; icon: typeof LayoutDashboard }> = [
-  { id: 'desk', label: '案台', icon: LayoutDashboard },
-  { id: 'split', label: '对览', icon: Columns2 },
-  { id: 'manuscript', label: '文卷', icon: BookOpen },
-  { id: 'mindmap', label: '脑图', icon: Network }
-];
+// Lazy-load every secondary view, drawer, and modal so initial startup only executes DeskCanvas
+const ManuscriptView = lazy(() =>
+  import('./components/manuscript/ManuscriptView').then((m) => ({ default: m.ManuscriptView }))
+);
+const MindmapView = lazy(() =>
+  import('./components/mindmap/MindmapView').then((m) => ({ default: m.MindmapView }))
+);
+const SplitWorkspace = lazy(() =>
+  import('./components/split/SplitWorkspace').then((m) => ({ default: m.SplitWorkspace }))
+);
+const LeafLibrary = lazy(() =>
+  import('./components/library/LeafLibrary').then((m) => ({ default: m.LeafLibrary }))
+);
+const DaybookView = lazy(() =>
+  import('./components/daybook/DaybookView').then((m) => ({ default: m.DaybookView }))
+);
+const LedgerView = lazy(() =>
+  import('./components/ledger/LedgerView').then((m) => ({ default: m.LedgerView }))
+);
+const ReadingHub = lazy(() =>
+  import('./components/reading/ReadingHub').then((m) => ({ default: m.ReadingHub }))
+);
+const LeafInspectorDrawer = lazy(() =>
+  import('./components/inspector/LeafInspectorDrawer').then((m) => ({ default: m.LeafInspectorDrawer }))
+);
+const AssistantDrawer = lazy(() =>
+  import('./components/ai/AssistantDrawer').then((m) => ({ default: m.AssistantDrawer }))
+);
+const CommandPalette = lazy(() =>
+  import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
+);
+const SyncSettingsModal = lazy(() =>
+  import('./components/SyncSettingsModal').then((m) => ({ default: m.SyncSettingsModal }))
+);
+const MobilePairModal = lazy(() =>
+  import('./components/MobilePairModal').then((m) => ({ default: m.MobilePairModal }))
+);
+
+const SIDEBAR_WIDTH_KEY = 'cure:sidebar-width';
+const SIDEBAR_MIN = 200;
+const SIDEBAR_MAX = 340;
+const SIDEBAR_DEFAULT = 240;
+
+function readInitialSidebarWidth(): number {
+  try {
+    const raw = localStorage.getItem(SIDEBAR_WIDTH_KEY);
+    if (!raw) return SIDEBAR_DEFAULT;
+    const n = Number.parseInt(raw, 10);
+    if (Number.isFinite(n)) return Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, n));
+  } catch {
+    // ignore storage errors
+  }
+  return SIDEBAR_DEFAULT;
+}
 
 export function App() {
   const ready = useVaultStore((s) => s.ready);
   const bootstrap = useVaultStore((s) => s.bootstrap);
+  const ensureDeskLoaded = useVaultStore((s) => s.ensureDeskLoaded);
+  const ensureAllLeavesLoaded = useVaultStore((s) => s.ensureAllLeavesLoaded);
+  const discardEphemeralDesk = useVaultStore((s) => s.discardEphemeralDesk);
   const desks = useVaultStore((s) => s.desks);
+  const sourceCount = useVaultStore((s) => s.sources.size);
   const outboxCount = useVaultStore((s) => s.outboxCount);
-  const syncState = useSyncExternalStore(syncController.subscribe, syncController.getState);
   const createDesk = useVaultStore((s) => s.createDesk);
   const removePlacements = useVaultStore((s) => s.removePlacements);
   const removeFolios = useVaultStore((s) => s.removeFolios);
@@ -67,26 +106,94 @@ export function App() {
   const sidebarOpen = useUiStore((s) => s.sidebarOpen);
   const toggleSidebar = useUiStore((s) => s.toggleSidebar);
   const theme = useUiStore((s) => s.theme);
-  const setTheme = useUiStore((s) => s.setTheme);
-  const readingVoice = useUiStore((s) => s.readingVoice);
-  const toggleReadingVoice = useUiStore((s) => s.toggleReadingVoice);
+  const commandPaletteOpen = useUiStore((s) => s.commandPaletteOpen);
   const openCommandPalette = useUiStore((s) => s.openCommandPalette);
   const closeCommandPalette = useUiStore((s) => s.closeCommandPalette);
+  const settingsOpen = useUiStore((s) => s.settingsOpen);
   const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
   const inspectorLeafId = useUiStore((s) => s.inspectorLeafId);
   const setInspectorLeafId = useUiStore((s) => s.setInspectorLeafId);
+  const assistantOpen = useUiStore((s) => s.assistantOpen);
+  const setAssistantOpen = useUiStore((s) => s.setAssistantOpen);
   const setDaybookDate = useUiStore((s) => s.setDaybookDate);
+  const modules = useUiStore((s) => s.modules);
 
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
+  const lastSingleModeRef = useRef<'desk' | 'manuscript'>('desk');
+  const [sidebarWidth, setSidebarWidth] = useState<number>(readInitialSidebarWidth);
+  const [resizingSidebar, setResizingSidebar] = useState(false);
+  const [mobilePairOpen, setMobilePairOpen] = useState(false);
+  const syncState = useSyncExternalStore(syncController.subscribe, syncController.getState);
+  const syncSession = useSyncExternalStore(syncController.subscribe, syncController.getSession);
+
+  if (viewMode === 'desk' || viewMode === 'manuscript') {
+    lastSingleModeRef.current = viewMode;
+  }
+
+  const handleCloseDeskTab = (deskId: string): void => {
+    closeTab(deskId);
+    discardEphemeralDesk(deskId);
+  };
+
+  const handleStartResizeSidebar = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = sidebarWidth;
+    let latest = startWidth;
+    setResizingSidebar(true);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const onMove = (ev: PointerEvent): void => {
+      latest = Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, Math.round(startWidth + (ev.clientX - startX))));
+      setSidebarWidth(latest);
+    };
+    const onUp = (): void => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setResizingSidebar(false);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      try {
+        localStorage.setItem(SIDEBAR_WIDTH_KEY, String(latest));
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
 
   useEffect(() => {
     void bootstrap().then(() => syncController.hydrate());
+    return desktopApi.onVaultExternalChange(() => {
+      void bootstrap();
+    });
   }, [bootstrap]);
 
-  // Safety fallback: if outboxCount increases while signed in, ensure unified 2s auto-sync timer is armed
+  // Lazily load entities for the active desk only when opened
+  useEffect(() => {
+    if (ready && activeDeskId) {
+      void ensureDeskLoaded(activeDeskId);
+    }
+  }, [ready, activeDeskId, ensureDeskLoaded]);
+
+  // Lazily load off-desk leaves only when opening vault-wide views or the backlink inspector
+  useEffect(() => {
+    if (!ready) return;
+    if (page === 'library' || page === 'ledger' || page === 'daybook' || inspectorLeafId) {
+      void ensureAllLeavesLoaded();
+    }
+  }, [ready, page, inspectorLeafId, ensureAllLeavesLoaded]);
+
+  // Auto-push local outbox changes 2s after edits when signed in to a sync server
   useEffect(() => {
     if (outboxCount <= 0 || !syncController.getSession()) return;
-    syncController.scheduleAutoSync();
+    const t = window.setTimeout(() => void syncController.syncNow(), 2000);
+    return () => window.clearTimeout(t);
   }, [outboxCount]);
 
   // Follow OS theme changes when set to `system`
@@ -197,13 +304,29 @@ export function App() {
         setPage('ledger');
         return;
       }
+      if (mod && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        const next = !ui.assistantOpen;
+        setAssistantOpen(next);
+        if (next) setInspectorLeafId(null);
+        return;
+      }
       if (mod && e.key.toLowerCase() === 'w' && !e.shiftKey && ui.activeDeskId) {
         e.preventDefault();
-        closeTab(ui.activeDeskId);
+        const closing = ui.activeDeskId;
+        closeTab(closing);
+        discardEphemeralDesk(closing);
         return;
       }
 
       if (isEditableTarget(e.target)) return;
+
+      const onCanvasView =
+        ui.page === 'desk' &&
+        (ui.viewMode === 'desk' || ui.viewMode === 'split') &&
+        !ui.settingsOpen &&
+        !ui.commandPaletteOpen;
+      if (!onCanvasView) return;
 
       if (mod && e.key.toLowerCase() === 'z') {
         e.preventDefault();
@@ -222,6 +345,10 @@ export function App() {
         return;
       }
       if (e.key === ' ' && !e.repeat) {
+        const tgt = e.target as HTMLElement | null;
+        if (tgt && (tgt.tagName === 'BUTTON' || tgt.tagName === 'SELECT' || tgt.tagName === 'A' || tgt.closest('button, a, select, [role="button"]'))) {
+          return;
+        }
         e.preventDefault();
         ui.pushTempGrab();
         return;
@@ -244,9 +371,11 @@ export function App() {
         if (k === 'v') ui.setTool('select');
         else if (k === 'h') ui.setTool('grab');
         else if (k === 'n') ui.setTool('leaf');
+        else if (k === 'w') ui.setTool('widget');
         else if (k === 'f') ui.setTool('folio');
         else if (k === 's') ui.setTool('thread-spine');
         else if (k === 'c') ui.setTool('thread-ref');
+        else if (k === 'i') ui.setTool('ink');
       }
     };
 
@@ -263,11 +392,14 @@ export function App() {
   }, [
     closeCommandPalette,
     closeTab,
+    discardEphemeralDesk,
     openCommandPalette,
     removeFolios,
     removePlacements,
     removeThread,
+    setAssistantOpen,
     setDaybookDate,
+    setInspectorLeafId,
     setPage,
     setSettingsOpen,
     setViewMode,
@@ -283,31 +415,51 @@ export function App() {
     theme === 'dark' ||
     (theme === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches);
 
+  const primaryModes: Array<{ id: ViewMode; label: string; icon: typeof LayoutDashboard; hint: string }> = [
+    { id: 'desk', label: '白板', icon: LayoutDashboard, hint: 'Ctrl+1' },
+    { id: 'manuscript', label: '笔记', icon: BookOpen, hint: 'Ctrl+3' }
+  ];
+  if (modules.mindmap || viewMode === 'mindmap') {
+    primaryModes.push({ id: 'mindmap', label: '脑图', icon: Network, hint: 'Ctrl+4' });
+  }
+
+  const secondaryNav: Array<{ id: 'reading' | 'library' | 'daybook' | 'ledger'; label: string; icon: typeof BookMarked }> = [];
+  if (modules.reading || sourceCount > 0 || page === 'reading') {
+    secondaryNav.push({ id: 'reading', label: '书摘', icon: BookMarked });
+  }
+  secondaryNav.push({ id: 'library', label: '全部卡片', icon: Library });
+  if (modules.daybook || page === 'daybook') {
+    secondaryNav.push({ id: 'daybook', label: '日记', icon: CalendarDays });
+  }
+  if (modules.ledger || page === 'ledger') {
+    secondaryNav.push({ id: 'ledger', label: '表格', icon: Table2 });
+  }
+
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-shell text-ink">
-      {/* Top chrome bar */}
+      {/* Minimal top chrome bar */}
       <header
         className="cure-no-print cure-focus-fade flex h-[var(--topbar-height)] shrink-0 items-center justify-between gap-3 border-b border-[var(--hairline)] bg-shell px-2.5 select-none"
         style={{ zIndex: 'var(--z-chrome)' }}
       >
-        {/* Left: sidebar toggle + brand + multi-tabs */}
+        {/* Left: sidebar toggle + brand + open desk tabs */}
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <button
             type="button"
             title="显示/隐藏侧边栏 (Ctrl+\)"
             aria-label="显示/隐藏侧边栏"
+            aria-expanded={sidebarOpen}
             onClick={toggleSidebar}
             className="cure-wash flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-ink-secondary"
           >
             <PanelLeft size={16} strokeWidth={1.65} />
           </button>
 
-          <div className="mr-1.5 flex shrink-0 items-center gap-1.5 pr-1">
+          <div className="mr-1 flex shrink-0 items-center gap-1.5 pr-1">
             <CureLogo size={18} />
             <span className="text-[13.5px] font-semibold tracking-tight text-ink">Cure</span>
           </div>
 
-          {/* Open desk tabs */}
           <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
             {tabs.map((tab) => {
               const d = desks.get(tab.deskId);
@@ -337,7 +489,7 @@ export function App() {
                       className="rounded p-0.5 text-ink-faint opacity-0 hover:bg-[var(--wash-hover)] hover:text-ink group-hover:opacity-100"
                       onClick={(e) => {
                         e.stopPropagation();
-                        closeTab(tab.deskId);
+                        handleCloseDeskTab(tab.deskId);
                       }}
                     >
                       <X size={11.5} />
@@ -348,10 +500,10 @@ export function App() {
             })}
             <button
               type="button"
-              title="新建案台"
-              aria-label="新建案台"
+              title="新建白板"
+              aria-label="新建白板"
               onClick={() => {
-                const d = createDesk('未命名案台');
+                const d = createDesk('未命名白板');
                 openDesk(d.id);
               }}
               className="cure-wash flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-xs)] text-ink-muted"
@@ -361,142 +513,145 @@ export function App() {
           </div>
         </div>
 
-        {/* Center: signature 案台 | 对览 | 文卷 segmented control */}
+        {/* Center: quiet 白板 | 笔记 toggle + subtle split icon */}
         {page === 'desk' && (
-          <div
-            role="group"
-            aria-label="视图模式"
-            className="flex shrink-0 items-center rounded-[var(--radius-sm)] bg-sunken p-0.5"
-          >
-            {VIEW_MODES.map((m, idx) => {
-              const Icon = m.icon;
-              const active = viewMode === m.id;
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  aria-pressed={active}
-                  title={`${m.label} (Ctrl+${idx + 1})`}
-                  onClick={() => setViewMode(m.id)}
-                  className="inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 text-[12px] font-medium transition-colors duration-100"
-                  style={{
-                    backgroundColor: active ? 'var(--surface-paper)' : 'transparent',
-                    color: active ? 'var(--ink-primary)' : 'var(--ink-muted)',
-                    boxShadow: active ? '0 1px 2px oklch(0.18 0.01 72 / 0.12)' : undefined
-                  }}
-                >
-                  <Icon
-                    size={13.5}
-                    strokeWidth={1.7}
-                    style={{ color: active ? 'var(--accent-seal)' : undefined }}
-                  />
-                  <span>{m.label}</span>
-                </button>
-              );
-            })}
+          <div className="flex shrink-0 items-center gap-1">
+            <div
+              role="group"
+              aria-label="视图模式"
+              className="flex items-center rounded-[var(--radius-sm)] bg-sunken p-0.5"
+            >
+              {primaryModes.map((m) => {
+                const Icon = m.icon;
+                const active = viewMode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    aria-pressed={active}
+                    title={`${m.label} (${m.hint})`}
+                    onClick={() => setViewMode(m.id)}
+                    className="inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 text-[12px] font-medium transition-colors duration-100"
+                    style={{
+                      backgroundColor: active ? 'var(--surface-paper)' : 'transparent',
+                      color: active ? 'var(--ink-primary)' : 'var(--ink-muted)',
+                      boxShadow: active ? '0 1px 2px oklch(0.18 0.01 72 / 0.12)' : undefined
+                    }}
+                  >
+                    <Icon
+                      size={13.5}
+                      strokeWidth={1.7}
+                      style={{ color: active ? 'var(--accent-seal)' : undefined }}
+                    />
+                    <span>{m.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              aria-label="左右分屏对照"
+              aria-pressed={viewMode === 'split'}
+              title="左右分屏对照 (Ctrl+2)"
+              onClick={() => setViewMode(viewMode === 'split' ? lastSingleModeRef.current : 'split')}
+              className="cure-wash flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] text-ink-muted"
+              style={{
+                backgroundColor: viewMode === 'split' ? 'var(--wash-hover)' : undefined,
+                color: viewMode === 'split' ? 'var(--accent-seal)' : undefined
+              }}
+            >
+              <Columns2 size={14.5} strokeWidth={1.65} />
+            </button>
           </div>
         )}
 
-        {/* Right: search, reading voice, theme, sync & settings */}
+        {/* Right: 3 quiet controls — Search, AI, Settings (with sync status dot) */}
         <div className="flex flex-1 items-center justify-end gap-1">
           <button
             type="button"
-            title="全局检索 (Ctrl+O / Ctrl+K)"
+            title="搜索与命令 (Ctrl+K)"
+            aria-label="搜索与命令"
             onClick={() => openCommandPalette('global')}
-            className="cure-wash inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-sm)] px-2 text-[12px] text-ink-muted"
+            className="cure-wash flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] text-ink-secondary"
           >
-            <Search size={14} strokeWidth={1.65} />
-            <span className="hidden md:inline">检索</span>
+            <Search size={14.5} strokeWidth={1.65} />
           </button>
 
           <button
             type="button"
-            title="连络：反向链接、出现位置与文献溯源"
-            aria-label="连络面板"
-            aria-pressed={Boolean(inspectorLeafId)}
-            onClick={() => {
-              if (inspectorLeafId) {
-                setInspectorLeafId(null);
-                return;
-              }
-              const ui = useUiStore.getState();
-              const vs = useVaultStore.getState();
-              const selPid = ui.focusingPlacementId ?? [...ui.selectedPlacementIds][0];
-              const selLeaf = selPid ? vs.placements.get(selPid)?.leafId : undefined;
-              if (selLeaf) {
-                setInspectorLeafId(selLeaf);
-                return;
-              }
-              if (ui.activeDeskId) {
-                const firstPid = [...(vs.placementIdsByDesk.get(ui.activeDeskId) ?? [])][0];
-                const firstLeaf = firstPid ? vs.placements.get(firstPid)?.leafId : undefined;
-                if (firstLeaf) {
-                  setInspectorLeafId(firstLeaf);
-                  return;
-                }
-              }
-              const anyLeaf = vs.leaves.keys().next().value;
-              if (anyLeaf) setInspectorLeafId(anyLeaf);
-            }}
-            className="cure-wash inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] px-2 text-[12px] text-ink-secondary"
+            title="手机扫码直连"
+            aria-label="手机扫码直连"
+            aria-pressed={mobilePairOpen}
+            onClick={() => setMobilePairOpen(true)}
+            className="cure-wash flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] text-ink-secondary"
             style={{
-              backgroundColor: inspectorLeafId ? 'var(--wash-hover)' : undefined,
-              color: inspectorLeafId ? 'var(--accent-seal)' : undefined
+              backgroundColor: mobilePairOpen ? 'var(--wash-hover)' : undefined,
+              color: mobilePairOpen ? 'var(--accent-seal)' : undefined
             }}
           >
-            <Link2 size={14} strokeWidth={1.65} />
-            <span className="hidden lg:inline">连络</span>
+            <Smartphone size={14.5} strokeWidth={1.65} />
           </button>
 
           <button
             type="button"
-            title={`切换正文声部（当前：${readingVoice === 'serif' ? '书卷衬线' : '温润无衬线'}）`}
-            onClick={toggleReadingVoice}
+            title="AI 助手 (Ctrl+J)"
+            aria-label="AI 助手"
+            aria-pressed={assistantOpen}
+            onClick={() => {
+              const next = !assistantOpen;
+              setAssistantOpen(next);
+              if (next) setInspectorLeafId(null);
+            }}
             className="cure-wash flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] text-ink-secondary"
-            style={{ color: readingVoice === 'serif' ? 'var(--accent-seal)' : undefined }}
+            style={{
+              backgroundColor: assistantOpen ? 'var(--wash-hover)' : undefined,
+              color: assistantOpen ? 'var(--accent-seal)' : undefined
+            }}
           >
-            <Type size={14.5} strokeWidth={1.65} />
-          </button>
-
-          <button
-            type="button"
-            title="切换宣纸浅色 / 松烟暗色"
-            onClick={() => setTheme(resolvedDark ? 'light' : 'dark')}
-            className="cure-wash flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] text-ink-secondary"
-          >
-            {resolvedDark ? <Sun size={14.5} strokeWidth={1.65} /> : <Moon size={14.5} strokeWidth={1.65} />}
+            <Sparkles size={14} strokeWidth={1.65} />
           </button>
 
           <button
             type="button"
             title={
-              syncState.status === 'warning'
-                ? `同步告警：${syncState.lastError ?? '部分附件待同步'}`
-                : '同步与设置'
+              !syncSession
+                ? '同步与设置（未连接服务器）'
+                : syncState.status === 'error'
+                  ? `同步与设置 · 出错：${syncState.lastError ?? '请检查设置'}`
+                  : syncState.status === 'syncing'
+                    ? '同步与设置 · 正在同步…'
+                    : outboxCount > 0
+                      ? `同步与设置 · 待同步 ${outboxCount} 条`
+                      : syncState.status === 'offline'
+                        ? '同步与设置 · 离线'
+                        : '同步与设置 · 已同步'
             }
+            aria-label="同步与设置"
             onClick={() => setSettingsOpen(true)}
-            className="cure-wash inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] px-2 text-[12px] text-ink-secondary"
+            className="cure-wash inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] px-1.5 text-[12px] text-ink-secondary"
           >
-            <Cloud
-              size={14}
-              strokeWidth={1.65}
-              style={{
-                color:
-                  syncState.status === 'warning' || syncState.status === 'error'
-                    ? 'var(--accent-seal)'
-                    : undefined
-              }}
-            />
-            {(outboxCount > 0 ||
-              syncState.attachments.pendingUploads > 0 ||
-              syncState.attachments.pendingDownloads > 0) && (
-              <span className="cure-tabular text-[11px] text-ink-muted">
-                {outboxCount +
-                  syncState.attachments.pendingUploads +
-                  syncState.attachments.pendingDownloads}
-              </span>
+            <span className="relative inline-flex items-center">
+              <Settings size={14.5} strokeWidth={1.65} />
+              {syncSession && (
+                <span
+                  aria-label={`同步状态：${syncState.status}`}
+                  className="absolute -right-0.5 -bottom-0.5 h-2 w-2 rounded-full ring-[1.5px] ring-[var(--surface-shell)]"
+                  style={{
+                    backgroundColor:
+                      syncState.status === 'error'
+                        ? 'var(--sem-danger)'
+                        : syncState.status === 'syncing' || outboxCount > 0
+                          ? 'var(--sem-warning)'
+                          : syncState.status === 'offline'
+                            ? 'var(--ink-faint)'
+                            : 'var(--sem-success)'
+                  }}
+                />
+              )}
+            </span>
+            {outboxCount > 0 && syncSession && (
+              <span className="cure-tabular text-[11px] text-ink-muted">{outboxCount}</span>
             )}
-            <Settings size={13.5} strokeWidth={1.65} className="ml-0.5 text-ink-muted" />
           </button>
         </div>
       </header>
@@ -504,54 +659,18 @@ export function App() {
       {/* Workspace body */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {sidebarOpen && (
-          <aside className="cure-no-print cure-focus-fade flex w-[var(--sidebar-default)] shrink-0 flex-col border-r border-[var(--hairline)] bg-shell px-2 py-2.5 select-none">
-            <div className="mb-3 flex flex-col gap-0.5">
-              {(
-                [
-                  { id: 'daybook', label: '日笺', icon: CalendarDays, hint: 'Ctrl+D' },
-                  { id: 'reading', label: '书斋', icon: BookMarked, hint: 'PDF / 网页' },
-                  { id: 'ledger', label: '簿目', icon: Table2, hint: 'Ctrl+L' },
-                  { id: 'library', label: '卡片库', icon: Library, hint: '' }
-                ] as const
-              ).map((nav) => {
-                const Icon = nav.icon;
-                const active = page === nav.id;
-                return (
-                  <button
-                    key={nav.id}
-                    type="button"
-                    aria-current={active ? 'page' : undefined}
-                    onClick={() => {
-                      if (nav.id === 'daybook') setDaybookDate(formatDaybookDate(new Date()));
-                      setPage(nav.id);
-                    }}
-                    className="cure-wash flex items-center justify-between gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[13px] font-medium"
-                    style={{
-                      backgroundColor: active ? 'var(--wash-hover)' : undefined,
-                      color: active ? 'var(--ink-primary)' : 'var(--ink-secondary)'
-                    }}
-                  >
-                    <span className="flex items-center gap-2">
-                      <Icon
-                        size={15}
-                        strokeWidth={1.65}
-                        style={{ color: active ? 'var(--accent-seal)' : undefined }}
-                      />
-                      <span>{nav.label}</span>
-                    </span>
-                    {nav.hint && <span className="text-[10.5px] font-normal text-ink-faint">{nav.hint}</span>}
-                  </button>
-                );
-              })}
-            </div>
-
+          <aside
+            data-testid="cure-sidebar"
+            style={{ width: sidebarWidth }}
+            className="cure-no-print cure-focus-fade relative flex shrink-0 flex-col border-r border-[var(--hairline)] bg-shell px-2 py-2.5 select-none"
+          >
             <div className="mb-1.5 flex items-center justify-between px-2.5 text-[11px] font-medium tracking-wider text-ink-muted uppercase">
-              <span>案台</span>
+              <span>白板</span>
               <button
                 type="button"
-                title="新建案台"
+                title="新建白板"
                 onClick={() => {
-                  const d = createDesk('未命名案台');
+                  const d = createDesk('未命名白板');
                   openDesk(d.id);
                 }}
                 className="cure-wash rounded p-0.5 text-ink-muted"
@@ -588,40 +707,116 @@ export function App() {
                 })}
             </nav>
 
-            <div className="mt-2 border-t border-[var(--hairline)] px-2.5 pt-2.5 text-[11px] text-ink-faint">
-              本地 SQLite WAL · 同步就绪
+            <div className="mt-2 flex flex-col gap-0.5 border-t border-[var(--hairline)] pt-2">
+              {secondaryNav.map((nav) => {
+                const Icon = nav.icon;
+                const active = page === nav.id;
+                return (
+                  <button
+                    key={nav.id}
+                    type="button"
+                    aria-current={active ? 'page' : undefined}
+                    onClick={() => {
+                      if (nav.id === 'daybook') setDaybookDate(formatDaybookDate(new Date()));
+                      setPage(nav.id);
+                    }}
+                    className="cure-wash flex items-center gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[12.5px] font-medium"
+                    style={{
+                      backgroundColor: active ? 'var(--wash-hover)' : undefined,
+                      color: active ? 'var(--ink-primary)' : 'var(--ink-muted)'
+                    }}
+                  >
+                    <Icon
+                      size={14}
+                      strokeWidth={1.65}
+                      style={{ color: active ? 'var(--accent-seal)' : undefined }}
+                    />
+                    <span>{nav.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="调整侧边栏宽度"
+              data-testid="cure-sidebar-resizer"
+              onPointerDown={handleStartResizeSidebar}
+              onDoubleClick={() => {
+                setSidebarWidth(SIDEBAR_DEFAULT);
+                try {
+                  localStorage.setItem(SIDEBAR_WIDTH_KEY, String(SIDEBAR_DEFAULT));
+                } catch {
+                  // ignore
+                }
+              }}
+              className="group absolute top-0 -right-[3px] bottom-0 z-10 w-[6px] cursor-col-resize"
+            >
+              <div
+                className="mx-auto h-full w-[2px] transition-colors group-hover:bg-[var(--hairline-strong)]"
+                style={{
+                  backgroundColor: resizingSidebar ? 'var(--accent-seal)' : undefined
+                }}
+              />
             </div>
           </aside>
         )}
 
         <main className="relative flex h-full min-w-0 flex-1 overflow-hidden">
           <div className="relative h-full min-w-0 flex-1 overflow-hidden">
-            {page === 'library' ? (
-              <LeafLibrary />
-            ) : page === 'daybook' ? (
-              <DaybookView />
-            ) : page === 'ledger' ? (
-              <LedgerView />
-            ) : page === 'reading' ? (
-              <ReadingHub />
-            ) : activeDeskId ? (
-              viewMode === 'desk' ? (
-                <DeskCanvas deskId={activeDeskId} />
-              ) : viewMode === 'manuscript' ? (
-                <ManuscriptView deskId={activeDeskId} />
-              ) : viewMode === 'mindmap' ? (
-                <MindmapView deskId={activeDeskId} />
-              ) : (
-                <SplitWorkspace deskId={activeDeskId} />
-              )
-            ) : null}
+            {page === 'desk' && activeDeskId && viewMode === 'desk' ? (
+              <DeskCanvas deskId={activeDeskId} />
+            ) : (
+              <Suspense fallback={<div className="h-full w-full bg-canvas" />}>
+                {page === 'library' ? (
+                  <LeafLibrary />
+                ) : page === 'daybook' ? (
+                  <DaybookView />
+                ) : page === 'ledger' ? (
+                  <LedgerView />
+                ) : page === 'reading' ? (
+                  <ReadingHub />
+                ) : activeDeskId ? (
+                  viewMode === 'manuscript' ? (
+                    <ManuscriptView deskId={activeDeskId} />
+                  ) : viewMode === 'mindmap' ? (
+                    <MindmapView deskId={activeDeskId} />
+                  ) : (
+                    <SplitWorkspace deskId={activeDeskId} />
+                  )
+                ) : null}
+              </Suspense>
+            )}
           </div>
-          <LeafInspectorDrawer />
+          {inspectorLeafId && (
+            <Suspense fallback={null}>
+              <LeafInspectorDrawer />
+            </Suspense>
+          )}
+          {assistantOpen && (
+            <Suspense fallback={null}>
+              <AssistantDrawer />
+            </Suspense>
+          )}
         </main>
       </div>
 
-      <CommandPalette />
-      <SyncSettingsModal />
+      {commandPaletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette />
+        </Suspense>
+      )}
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <SyncSettingsModal />
+        </Suspense>
+      )}
+      {mobilePairOpen && (
+        <Suspense fallback={null}>
+          <MobilePairModal onClose={() => setMobilePairOpen(false)} />
+        </Suspense>
+      )}
       <Toaster position="bottom-center" theme={resolvedDark ? 'dark' : 'light'} />
     </div>
   );

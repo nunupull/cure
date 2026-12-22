@@ -228,49 +228,42 @@ export interface CureOperation<TInput extends z.ZodTypeAny = z.ZodTypeAny, TOutp
   execute: (input: z.infer<TInput>, ctx: OperationContext) => Promise<TOutput>;
 }
 
-export interface AnyCureOperation {
-  name: string;
-  title: string;
-  description: string;
-  kind: 'read' | 'write';
-  inputSchema: z.ZodTypeAny;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  execute: (input: any, ctx: OperationContext) => Promise<unknown>;
-}
-
 export function defineOperation<TInput extends z.ZodTypeAny, TOutput>(
   op: CureOperation<TInput, TOutput>
 ): CureOperation<TInput, TOutput> {
   return op;
 }
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type AnyCureOperation = CureOperation<any, unknown>;
+
 export const CURE_OPERATIONS: ReadonlyArray<AnyCureOperation> = [
   defineOperation({
     name: 'list_desks',
-    title: '列出全部案台',
-    description: '列出当前 Cure 书匣中所有案台（白板）的 ID、标题、排序模式与卡片数量。',
+    title: '列出全部白板',
+    description: '列出当前 Cure 本地库中所有白板的 ID、标题、排序模式与卡片数量。',
     kind: 'read',
     inputSchema: z.object({}),
     execute: (_input, ctx) => ctx.adapter.listDesks()
   }),
   defineOperation({
     name: 'get_desk_overview',
-    title: '读取案台结构总览',
-    description: '获取指定案台上的分组（Folio）、卡片坐标/角色/标题/摘要（Placement）及连线（Thread）。',
+    title: '读取白板结构总览',
+    description: '获取指定白板上的分组（Folio）、卡片坐标/角色/标题/摘要（Placement）及连线（Thread）。',
     kind: 'read',
     inputSchema: z.object({
-      deskId: z.string().min(1).describe('案台 ID')
+      deskId: z.string().min(1).describe('白板 ID')
     }),
     execute: (input, ctx) => ctx.adapter.getDeskOverview(input.deskId)
   }),
   defineOperation({
     name: 'read_manuscript',
-    title: '读取投影文卷',
-    description: '将指定案台按当前文脉/分组/锁定文序投影为连续 Markdown 长文。',
+    title: '读取笔记内容',
+    description: '将指定白板按当前顺序线、分组或已锁定顺序生成连续 Markdown 笔记。',
     kind: 'read',
     inputSchema: z.object({
-      deskId: z.string().min(1).describe('案台 ID'),
-      asideStyle: z.enum(['footnotes', 'blockquote', 'omit']).default('footnotes').describe('眉批导出形式')
+      deskId: z.string().min(1).describe('白板 ID'),
+      asideStyle: z.enum(['footnotes', 'blockquote', 'omit']).default('footnotes').describe('旁注导出形式')
     }),
     execute: (input, ctx) => ctx.adapter.readManuscript(input.deskId, input.asideStyle)
   }),
@@ -288,7 +281,7 @@ export const CURE_OPERATIONS: ReadonlyArray<AnyCureOperation> = [
   defineOperation({
     name: 'get_leaf',
     title: '读取单张卡片详情',
-    description: '按 leafId 获取卡片完整 Markdown 正文、标签、状态、反向链接与所在案台。',
+    description: '按 leafId 获取卡片完整 Markdown 正文、标签、状态、反向链接与所在白板。',
     kind: 'read',
     inputSchema: z.object({
       leafId: z.string().min(1).describe('卡片 ID')
@@ -298,17 +291,17 @@ export const CURE_OPERATIONS: ReadonlyArray<AnyCureOperation> = [
   defineOperation({
     name: 'create_leaf',
     title: '新建卡片',
-    description: '创建一张新卡片并可选放入指定案台；由 AI 调用时会自动标记为 AI 生成（createdBy="ai"）。',
+    description: '创建一张新卡片并可选放入指定白板；由 AI 调用时会自动标记为 AI 生成（createdBy="ai"）。',
     kind: 'write',
     inputSchema: z.object({
-      deskId: z.string().optional().describe('可选：放入的案台 ID'),
+      deskId: z.string().optional().describe('可选：放入的白板 ID'),
       contentMd: z.string().min(1).describe('Markdown 正文（建议首行使用 ## 标题）'),
       title: z.string().optional().describe('可选：显式标题'),
       folioId: z.string().nullable().optional().describe('可选：所属分组 ID'),
-      flowRole: FlowRoleSchema.optional().describe('文卷角色：body 正文 / aside 眉批 / excluded 旁置'),
-      tint: LeafTintSchema.optional().describe('卡片矿物笺色'),
-      x: z.number().optional().describe('可选：案台 X 坐标'),
-      y: z.number().optional().describe('可选：案台 Y 坐标'),
+      flowRole: FlowRoleSchema.optional().describe('笔记角色：body 正文 / aside 旁注 / excluded 不入笔记'),
+      tint: LeafTintSchema.optional().describe('卡片底色'),
+      x: z.number().optional().describe('可选：白板 X 坐标'),
+      y: z.number().optional().describe('可选：白板 Y 坐标'),
       tags: z.array(z.string()).optional().describe('标签列表'),
       status: LeafStatusSchema.optional().describe('状态：inbox / note / draft / done')
     }),
@@ -331,10 +324,10 @@ export const CURE_OPERATIONS: ReadonlyArray<AnyCureOperation> = [
   defineOperation({
     name: 'create_folio',
     title: '新建分组章节',
-    description: '在指定案台上创建一个可折叠分组/章节（Folio）。',
+    description: '在指定白板上创建一个可折叠分组/章节（Folio）。',
     kind: 'write',
     inputSchema: z.object({
-      deskId: z.string().min(1).describe('案台 ID'),
+      deskId: z.string().min(1).describe('白板 ID'),
       title: z.string().min(1).describe('分组标题'),
       tint: LeafTintSchema.optional().describe('底色'),
       x: z.number().optional(),
@@ -345,25 +338,25 @@ export const CURE_OPERATIONS: ReadonlyArray<AnyCureOperation> = [
   defineOperation({
     name: 'connect_nodes',
     title: '连接两张卡片',
-    description: '在案台两张落笺间建立文脉（spine，定顺序）或考脉（reference，参考/眉批）连线。',
+    description: '在白板两张卡片间建立顺序线（spine，决定笔记顺序）或参考线（reference，参考/旁注）连线。',
     kind: 'write',
     inputSchema: z.object({
-      deskId: z.string().min(1).describe('案台 ID'),
+      deskId: z.string().min(1).describe('白板 ID'),
       kind: ThreadKindSchema.describe('spine 或 reference'),
-      fromPlacementId: z.string().min(1).describe('起点落笺 ID'),
-      toPlacementId: z.string().min(1).describe('终点落笺 ID'),
+      fromPlacementId: z.string().min(1).describe('起点卡片放置 ID'),
+      toPlacementId: z.string().min(1).describe('终点卡片放置 ID'),
       label: z.string().optional().describe('可选连线标注')
     }),
     execute: (input, ctx) => ctx.adapter.connectNodes(input)
   }),
   defineOperation({
     name: 'create_interactive_leaf',
-    title: '新建活笺交互卡',
-    description: '创建一张在隔离 about:srcdoc 沙箱中运行的 JSX/TSX 交互卡（可使用 useState/useEffect/useCureField/useCureComputed）。',
+    title: '新建交互卡片',
+    description: '创建一张在隔离 about:srcdoc 沙箱中运行的 JSX/TSX 交互卡片（可使用 useState/useEffect/useCureField/useCureComputed）。',
     kind: 'write',
     inputSchema: z.object({
-      deskId: z.string().min(1).describe('案台 ID'),
-      title: z.string().min(1).describe('活笺标题'),
+      deskId: z.string().min(1).describe('白板 ID'),
+      title: z.string().min(1).describe('交互卡片标题'),
       code: z.string().min(10).describe('JSX/TSX 源码，需定义 function App()'),
       data: z.record(z.string(), z.unknown()).optional().describe('初始 DataField 字段（支持以 = 开头的公式）'),
       x: z.number().optional(),
@@ -373,20 +366,20 @@ export const CURE_OPERATIONS: ReadonlyArray<AnyCureOperation> = [
       ctx.adapter.createLeaf({
         deskId: input.deskId,
         title: input.title,
-        contentMd: `## ${input.title}\n\n（活笺交互卡）`,
+        contentMd: `## ${input.title}\n\n（交互卡片）`,
         createdBy: ctx.actor,
         kind: 'widget',
         widgetCode: input.code,
         widgetData: input.data ?? {},
-        tags: ['活笺'],
+        tags: ['交互卡片'],
         x: input.x,
         y: input.y
       })
   }),
   defineOperation({
     name: 'list_sources',
-    title: '列出书斋资料',
-    description: '列出已导入的 PDF 与离线剪藏网页文章及其高亮条数。',
+    title: '列出书摘资料',
+    description: '列出已导入的 PDF、文档与离线保存的网页文章及其高亮条数。',
     kind: 'read',
     inputSchema: z.object({}),
     execute: (_input, ctx) => ctx.adapter.listSources()

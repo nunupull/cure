@@ -1,7 +1,7 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync, backup, type SQLInputValue } from 'node:sqlite';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { DB_MIGRATIONS } from './migrations';
 
 interface WorkerInit {
@@ -17,7 +17,7 @@ interface WorkerRequest {
   statements?: Array<{ sql: string; params?: unknown[] }>;
 }
 
-const init = workerData as WorkerInit;
+const init = workerData as Partial<WorkerInit> | null;
 let db: DatabaseSync | null = null;
 
 function toSqlParams(params?: unknown[]): SQLInputValue[] {
@@ -38,14 +38,30 @@ function normalizeRow(row: unknown): Record<string, unknown> {
   return {};
 }
 
-async function openAndMigrate(): Promise<void> {
-  if (db) return;
-  fs.mkdirSync(path.dirname(init.dbPath), { recursive: true });
-  const instance = new DatabaseSync(init.dbPath, {
-    readOnly: init.role === 'reader'
+export async function openAndMigrateDatabase(
+  dbPath: string,
+  role: 'reader' | 'writer'
+): Promise<DatabaseSync> {
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  const instance = new DatabaseSync(dbPath, {
+    readOnly: role === 'reader'
   });
 
-  if (init.role === 'writer') {
+  const maxKnownVersion = DB_MIGRATIONS.reduce((mx, m) => Math.max(mx, m.version), 0);
+  const preVerRow = instance.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
+  const currentVersion = Number(preVerRow?.user_version ?? 0);
+  if (currentVersion > maxKnownVersion) {
+    try {
+      instance.close();
+    } catch {
+      // ignore
+    }
+    throw new Error(
+      `数据库结构版本 (v${currentVersion}) 高于当前软件支持的版本 (v${maxKnownVersion})，为保护本地数据未执行打开，请升级 Cure 客户端。`
+    );
+  }
+
+  if (role === 'writer') {
     instance.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
@@ -54,13 +70,12 @@ async function openAndMigrate(): Promise<void> {
       PRAGMA temp_store = MEMORY;
       PRAGMA cache_size = -32000;
     `);
-    const verRow = instance.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
-    const currentVersion = Number(verRow?.user_version ?? 0);
     const pending = DB_MIGRATIONS.filter((m) => m.version > currentVersion);
     if (pending.length > 0) {
-      const backupPath = `${init.dbPath}.${Date.now()}.bak`;
-      if (fs.existsSync(init.dbPath) && currentVersion > 0) {
-        await backup(instance, backupPath);
+      const backupPath = `${dbPath}.${Date.now()}.bak`;
+      if (fs.existsSync(dbPath) && currentVersion > 0) {
+        if (fs.existsSync(backupPath)) fs.rmSync(backupPath, { force: true });
+        instance.prepare('VACUUM INTO ?').run(backupPath);
       }
       try {
         for (const migration of pending) {
@@ -85,7 +100,9 @@ async function openAndMigrate(): Promise<void> {
           // ignore
         }
         if (fs.existsSync(backupPath)) {
-          fs.copyFileSync(backupPath, init.dbPath);
+          fs.rmSync(`${dbPath}-wal`, { force: true });
+          fs.rmSync(`${dbPath}-shm`, { force: true });
+          fs.copyFileSync(backupPath, dbPath);
           fs.rmSync(backupPath, { force: true });
         }
         throw err;
@@ -99,7 +116,15 @@ async function openAndMigrate(): Promise<void> {
     `);
   }
 
-  db = instance;
+  return instance;
+}
+
+async function openAndMigrate(): Promise<void> {
+  if (db) return;
+  if (!init?.dbPath || (init.role !== 'reader' && init.role !== 'writer')) {
+    throw new Error('Invalid SQLite worker initialization payload');
+  }
+  db = await openAndMigrateDatabase(init.dbPath, init.role);
 }
 
 function closeDb(): void {
@@ -112,7 +137,8 @@ function closeDb(): void {
   }
 }
 
-parentPort?.on('message', async (req: WorkerRequest) => {
+if (parentPort && init && typeof init.dbPath === 'string' && (init.role === 'reader' || init.role === 'writer')) {
+  parentPort.on('message', async (req: WorkerRequest) => {
   try {
     if (req.op === 'open') {
       await openAndMigrate();
@@ -161,4 +187,5 @@ parentPort?.on('message', async (req: WorkerRequest) => {
     const message = err instanceof Error ? err.message : String(err);
     parentPort?.postMessage({ id: req.id, ok: false, error: message });
   }
-});
+  });
+}

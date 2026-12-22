@@ -9,6 +9,7 @@ import type {
   Placement,
   SearchHit,
   Source,
+  SourceKind,
   ThemePreference,
   Thread,
   VaultMeta,
@@ -22,7 +23,6 @@ export interface FieldMutation {
   entityId: string;
   field: string;
   value: unknown;
-  seed?: Record<string, unknown>;
 }
 
 export interface UpsertEntityPayload {
@@ -39,10 +39,80 @@ export interface UpsertEntityPayload {
 export interface AiConfigPayload {
   baseUrl: string;
   model: string;
+  embeddingModel?: string;
   apiKey: string;
   maxSteps: number;
   maxTotalTokens: number;
   maxWriteOps: number;
+}
+
+export interface OcrWordBoxPayload {
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  line: number;
+}
+
+export interface OcrPageResultPayload {
+  ok: boolean;
+  lang: string;
+  text: string;
+  words: OcrWordBoxPayload[];
+  cached?: boolean;
+  error?: string;
+}
+
+export interface OcrStatusPayload {
+  available: boolean;
+  platform: string;
+  lang: string | null;
+  langs: string[];
+}
+
+export interface SourceSearchHit {
+  sourceId: string;
+  title: string;
+  kind: SourceKind;
+  page: number;
+  snippet: string;
+  rank: number;
+}
+
+export interface ParsedDocumentPayload {
+  sourceKind: SourceKind;
+  title: string;
+  author: string;
+  excerpt: string;
+  pageCount: number;
+  contentHtml: string;
+  contentMd: string;
+  plainText: string;
+  formatLabel: string;
+}
+
+export interface ImportedDocumentPayload {
+  blob: BlobMeta;
+  parsed: ParsedDocumentPayload | null;
+}
+
+export interface EmbeddingIndexStatusPayload {
+  enabled: boolean;
+  model: string;
+  indexed: number;
+  total: number;
+  indexing: boolean;
+  lastError: string | null;
+}
+
+export interface VaultMirrorStatusPayload {
+  enabled: boolean;
+  dir: string | null;
+  leafCount: number;
+  deskCount: number;
+  lastSyncedAt: number | null;
+  lastError: string | null;
 }
 
 export interface AiToolStepLog {
@@ -68,6 +138,16 @@ export interface LocalBridgeInfo {
   tokenFile?: string;
 }
 
+export interface MobileBridgeInfo {
+  running: boolean;
+  port?: number;
+  url?: string;
+  urls?: string[];
+  qrSvg?: string;
+  connectedClients: number;
+  mobileDistReady: boolean;
+}
+
 export interface ClippedArticlePayload {
   url: string;
   title: string;
@@ -78,12 +158,35 @@ export interface ClippedArticlePayload {
   contentMd: string;
 }
 
+export interface DeskBundleSlice {
+  deskId: string;
+  folios: Folio[];
+  placements: Placement[];
+  threads: Thread[];
+  inkStrokes: InkStroke[];
+  leaves: Leaf[];
+  yjsStates: Record<string, string>;
+}
+
+export interface VaultCoreSnapshot {
+  meta: VaultMeta;
+  desks: Desk[];
+  blobs: BlobMeta[];
+  sources: Source[];
+  annotations: Annotation[];
+  initialDesk: DeskBundleSlice | null;
+}
+
 export interface CureDesktopApi {
   getZoomFactorSync: () => number;
   setZoomPercent: (percent: number) => Promise<number>;
   getZoomPercent: () => Promise<number>;
   setNativeTheme: (pref: ThemePreference) => Promise<void>;
   loadVault: () => Promise<VaultSnapshot>;
+  loadVaultCore: (preferredDeskId?: string | null) => Promise<VaultCoreSnapshot>;
+  loadDeskEntities: (deskId: string) => Promise<DeskBundleSlice>;
+  loadAllLeaves: () => Promise<{ leaves: Leaf[]; yjsStates: Record<string, string> }>;
+  findLeafDesks: (leafId: string) => Promise<string[]>;
   getVaultPath: () => Promise<string>;
   commitMutations: (params: {
     entities?: UpsertEntityPayload[];
@@ -98,59 +201,72 @@ export interface CureDesktopApi {
     plainText: string;
     contentMd: string;
     updatedAt: number;
+  }) => Promise<{ rowCount: number; maxRowId: number }>;
+  compactYjsUpdates: (params: {
+    leafId: string;
+    mergedBase64: string;
+    maxRowId: number;
   }) => Promise<void>;
-  updateVaultMeta: (patch: Partial<Pick<VaultMeta, 'serverUrl' | 'syncEnabled' | 'lastPulledSeq'>>) => Promise<void>;
+  updateVaultMeta: (
+    patch: Partial<Pick<VaultMeta, 'serverUrl' | 'syncEnabled' | 'lastPulledSeq' | 'encryptionMode'>>
+  ) => Promise<void>;
   searchLeaves: (query: string, limit?: number) => Promise<SearchHit[]>;
+  searchSources: (query: string, limit?: number) => Promise<SourceSearchHit[]>;
+  getOcrStatus: () => Promise<OcrStatusPayload>;
+  getPdfPageOcr: (sourceId: string, page: number) => Promise<OcrPageResultPayload | null>;
+  runPdfPageOcr: (params: {
+    sourceId: string;
+    page: number;
+    pngBase64: string;
+    lang?: string;
+  }) => Promise<OcrPageResultPayload>;
+  getEmbeddingStatus: () => Promise<EmbeddingIndexStatusPayload>;
+  rebuildEmbeddings: () => Promise<{ indexed: number; skipped: number; error?: string }>;
+  getMirrorStatus: () => Promise<VaultMirrorStatusPayload>;
+  pickAndEnableMirror: () => Promise<VaultMirrorStatusPayload | null>;
+  syncMirrorNow: () => Promise<VaultMirrorStatusPayload>;
+  disableMirror: () => Promise<VaultMirrorStatusPayload>;
   exportFile: (params: {
     suggestedName: string;
     filters: Array<{ name: string; extensions: string[] }>;
     content: string;
   }) => Promise<{ saved: boolean; filePath?: string }>;
+  pickAndImportTextFile: (params: {
+    title?: string;
+    filters: Array<{ name: string; extensions: string[] }>;
+  }) => Promise<{ filename: string; content: string } | null>;
   exportPdf: (suggestedName: string) => Promise<{ saved: boolean; filePath?: string }>;
   pickAndImportPdf: () => Promise<BlobMeta | null>;
-  saveBlobBytes: (params: { filename: string; mime: string; base64: string }) => Promise<BlobMeta>;
+  pickAndImportDocument: () => Promise<ImportedDocumentPayload | null>;
+  parseDocumentBlob: (params: {
+    blobId: string;
+    filename: string;
+    mime?: string;
+  }) => Promise<ParsedDocumentPayload>;
+  openBlobExternal: (params: { blobId: string; filename: string }) => Promise<{ ok: boolean; error?: string }>;
+  exportBlobFile: (params: {
+    blobId: string;
+    filename: string;
+  }) => Promise<{ saved: boolean; filePath?: string }>;
+  ocrImageBlob: (blobId: string) => Promise<OcrPageResultPayload>;
+  saveBlobBytes: (params: {
+    filename: string;
+    mime: string;
+    base64: string;
+    isUploaded?: boolean;
+  }) => Promise<BlobMeta>;
   resolveBlobUrl: (blobId: string, mime: string) => Promise<string | null>;
+  listPendingBlobs: () => Promise<BlobMeta[]>;
+  readBlobBase64: (blobId: string) => Promise<string | null>;
+  markBlobUploaded: (blobId: string) => Promise<void>;
+  hasLocalBlob: (blobId: string) => Promise<boolean>;
   clipWebUrl: (url: string) => Promise<ClippedArticlePayload>;
   clipWebHtml: (html: string, sourceUrl?: string) => Promise<ClippedArticlePayload>;
-  countOutbox: (targetKey?: string) => Promise<number>;
-  peekOutbox: (limit: number, targetKey?: string) => Promise<import('@cure/sync-protocol').SyncOpEnvelope[]>;
-  removeOutbox: (clientOpIds: string[], targetKey?: string) => Promise<void>;
+  countOutbox: () => Promise<number>;
+  peekOutbox: (limit: number) => Promise<import('@cure/sync-protocol').SyncOpEnvelope[]>;
+  removeOutbox: (clientOpIds: string[]) => Promise<void>;
   applyRemoteOps: (ops: import('@cure/sync-protocol').SequencedOp[]) => Promise<{ applied: number }>;
-  switchSyncTarget: (params: {
-    targetKey: string;
-    serverUrl: string;
-    vaultId: string;
-    migrateLocalData?: boolean;
-  }) => Promise<{ switchedDb: boolean; dbFile: string; lastPulledSeq: number; outboxCount: number }>;
-  getSyncCursor: (targetKey: string) => Promise<number>;
-  setSyncCursor: (params: {
-    targetKey: string;
-    serverUrl: string;
-    vaultId: string;
-    seq: number;
-  }) => Promise<void>;
-  repairPlacements: () => Promise<{
-    rebuiltFromStaged: number;
-    clearedOrphanClocks: number;
-    resetCursors: boolean;
-  }>;
-  listPendingBlobUploads: () => Promise<import('@cure/sync-protocol').AttachmentRef[]>;
-  listMissingBlobDownloads: () => Promise<import('@cure/sync-protocol').AttachmentRef[]>;
-  uploadBlobToServer: (params: {
-    serverUrl: string;
-    vaultId: string;
-    blobId: string;
-    mime: string;
-    accessToken: string;
-  }) => Promise<{ ok: boolean; status: number; error?: string }>;
-  downloadBlobFromServer: (params: {
-    serverUrl: string;
-    vaultId: string;
-    blobId: string;
-    mime: string;
-    filename: string;
-    accessToken: string;
-  }) => Promise<{ ok: boolean; status: number; error?: string }>;
+  bindSyncTarget: (targetKey: string) => Promise<{ switched: boolean }>;
   saveSyncSession: (sessionJson: string | null) => Promise<void>;
   loadSyncSession: () => Promise<string | null>;
   saveAiConfig: (cfg: AiConfigPayload) => Promise<void>;
@@ -161,6 +277,8 @@ export interface CureDesktopApi {
     history?: Array<{ role: 'user' | 'assistant'; content: string }>;
   }) => Promise<AiRunResult>;
   getLocalBridgeInfo: () => Promise<LocalBridgeInfo>;
+  getMobileBridgeInfo: () => Promise<MobileBridgeInfo>;
+  rotateMobileBridgeToken: () => Promise<MobileBridgeInfo>;
   captureScreenshot: () => Promise<{ available: boolean; base64?: string; note?: string }>;
   onVaultExternalChange: (cb: () => void) => () => void;
 }

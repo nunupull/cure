@@ -1,5 +1,5 @@
 /**
- * Interactive Leaf ("活笺") sandbox compiler, adaptive infinite-loop guard,
+ * Interactive Leaf ("交互卡片") sandbox compiler, adaptive infinite-loop guard,
  * safe zero-eval DataField DAG formula evaluator, and isolated `about:srcdoc` HTML builder.
  *
  * Security model (defense in depth):
@@ -441,8 +441,8 @@ export type CompileWidgetResult =
 
 export function compileInteractiveWidget(sourceCode: string): CompileWidgetResult {
   const src = sourceCode.trim();
-  if (!src) return { ok: false, error: '活笺代码为空' };
-  if (src.length > 64_000) return { ok: false, error: '活笺代码超过 64 KB 上限' };
+  if (!src) return { ok: false, error: '交互卡片代码为空' };
+  if (src.length > 64_000) return { ok: false, error: '交互卡片代码超过 64 KB 上限' };
 
   // Block dynamic eval/Function before compilation (CSP also enforces no unsafe-eval)
   const stripped = src
@@ -453,10 +453,10 @@ export function compileInteractiveWidget(sourceCode: string): CompileWidgetResul
     return { ok: false, error: '出于沙箱安全策略，禁止使用 eval / Function / 动态 import' };
   }
 
-  // Normalize `export default function App` / `export default App` into returning `App`
+  // Normalize `export default function App` / `export default App` into binding `__CureDefault`
   const normalized = src
-    .replace(/export\s+default\s+function\s+([A-Za-z_$][A-Za-z0-9_$]*)/, 'function $1')
-    .replace(/export\s+default\s+function\s*\(/, 'function App(')
+    .replace(/export\s+default\s+function\s+([A-Za-z_$][A-Za-z0-9_$]*)/, 'const __CureDefault = function $1')
+    .replace(/export\s+default\s+function\s*\(/, 'const __CureDefault = function App(')
     .replace(/export\s+default\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*;?/, 'const __CureDefault = $1;');
 
   try {
@@ -572,10 +572,10 @@ export function buildWidgetSrcDoc(params: {
     const MAX_MS = 1500;
     function __cureGuard() {
       if (++__ticks > MAX_TICKS) {
-        throw new Error('活笺脚本触发死循环保护（超过 ' + MAX_TICKS + ' 次迭代），已自动中止。');
+        throw new Error('交互卡片脚本触发死循环保护（超过 ' + MAX_TICKS + ' 次迭代），已自动中止。');
       }
       if ((__ticks & 1023) === 0 && performance.now() - __burstStart > MAX_MS) {
-        throw new Error('活笺脚本单次执行超过 ' + MAX_MS + 'ms，已自动中止。');
+        throw new Error('交互卡片脚本单次执行超过 ' + MAX_MS + 'ms，已自动中止。');
       }
     }
     window.__cureGuard = __cureGuard;
@@ -684,6 +684,10 @@ export function buildWidgetSrcDoc(params: {
       }
       const el = document.createElement(vnode.type);
       const props = vnode.props || {};
+      let deferredValue;
+      let hasDeferredValue = false;
+      let deferredChecked;
+      let hasDeferredChecked = false;
       for (const k of Object.keys(props)) {
         const val = props[k];
         if (val === null || val === undefined || val === false) continue;
@@ -697,14 +701,18 @@ export function buildWidgetSrcDoc(params: {
             try { val(e); } catch (err) { showError(err); }
           });
         } else if (k === 'value' && ('value' in el)) {
-          el.value = String(val);
+          deferredValue = String(val);
+          hasDeferredValue = true;
         } else if (k === 'checked' && ('checked' in el)) {
-          el.checked = Boolean(val);
+          deferredChecked = Boolean(val);
+          hasDeferredChecked = true;
         } else {
           el.setAttribute(k, val === true ? '' : String(val));
         }
       }
       for (const c of vnode.children) el.appendChild(mountNode(c));
+      if (hasDeferredValue) el.value = deferredValue;
+      if (hasDeferredChecked) el.checked = deferredChecked;
       return el;
     }
 
@@ -725,7 +733,9 @@ export function buildWidgetSrcDoc(params: {
     function reportMetrics() {
       const root = document.getElementById('app');
       if (!root) return;
-      const height = Math.max(48, Math.ceil(root.getBoundingClientRect().height + 8));
+      const measured = Math.max(root.getBoundingClientRect().height, root.scrollHeight);
+      if (measured <= 1) return;
+      const height = Math.max(48, Math.ceil(measured + 8));
       const controls = root.querySelectorAll('button, input, select, textarea, a, [role="button"], [data-interactive]');
       const rects = [];
       for (const c of controls) {
@@ -736,6 +746,14 @@ export function buildWidgetSrcDoc(params: {
       }
       post({ type: 'cure:widget:metrics', height, controlRects: rects });
     }
+
+    if (typeof ResizeObserver === 'function') {
+      const appEl = document.getElementById('app');
+      if (appEl) {
+        new ResizeObserver(() => reportMetrics()).observe(appEl);
+      }
+    }
+    window.addEventListener('load', () => reportMetrics());
 
     function renderNow() {
       if (!RootComp) return;
@@ -775,6 +793,7 @@ export function buildWidgetSrcDoc(params: {
           hooks[eff.idx] = { deps: eff.deps, cleanup: typeof res === 'function' ? res : undefined };
         }
         reportMetrics();
+        requestAnimationFrame(() => reportMetrics());
       } catch (err) {
         showError(err);
       }
@@ -819,115 +838,3 @@ export function buildWidgetSrcDoc(params: {
 </body>
 </html>`;
 }
-
-/* ---------- 4. Built-in Interactive Leaf Starter Templates ---------- */
-
-export interface WidgetTemplate {
-  id: string;
-  title: string;
-  description: string;
-  code: string;
-  data: Record<string, unknown>;
-}
-
-export const WIDGET_TEMPLATES: readonly WidgetTemplate[] = [
-  {
-    id: 'budget-calc',
-    title: '预算计算器（活笺）',
-    description: '基于 DataField DAG 公式自动重算，数据实时落盘',
-    data: { price: 120, qty: 3, total: '=round(price * qty, 2)' },
-    code: `function App() {
-  const [price, setPrice] = useCureField('price', 120);
-  const [qty, setQty] = useCureField('qty', 3);
-  const total = useCureComputed('total', 360);
-
-  return (
-    <div className="col">
-      <div className="between">
-        <span className="muted">单价（元）</span>
-        <input type="number" value={price} style={{ width: '96px' }}
-          onChange={(e) => setPrice(Number(e.target.value) || 0)} />
-      </div>
-      <div className="col" style={{ gap: '4px' }}>
-        <div className="between">
-          <span className="muted">数量</span>
-          <strong>{qty}</strong>
-        </div>
-        <input type="range" min="1" max="50" value={qty}
-          onChange={(e) => setQty(Number(e.target.value))} />
-      </div>
-      <div className="card between">
-        <span className="muted">合计（=price * qty）</span>
-        <span className="kpi">{total}</span>
-      </div>
-    </div>
-  );
-}`
-  },
-  {
-    id: 'counter',
-    title: '计数与目标进度（活笺）',
-    description: '轻量持久化计数器与可视化进度条',
-    data: { count: 2, goal: 10 },
-    code: `function App() {
-  const [count, setCount] = useCureField('count', 0);
-  const [goal, setGoal] = useCureField('goal', 10);
-  const pct = Math.min(100, Math.round((Number(count) / Math.max(1, Number(goal))) * 100));
-
-  return (
-    <div className="col">
-      <div className="between">
-        <span className="kpi">{count} <span className="muted">/ {goal}</span></span>
-        <div className="row">
-          <button onClick={() => setCount(Math.max(0, Number(count) - 1))}>-1</button>
-          <button className="primary" onClick={() => setCount(Number(count) + 1)}>+1</button>
-        </div>
-      </div>
-      <div style={{ height: '7px', borderRadius: '999px', background: 'var(--wash-hover)', overflow: 'hidden' }}>
-        <div style={{ width: pct + '%', height: '100%', background: 'var(--accent-seal)', transition: 'width 180ms ease' }} />
-      </div>
-      <div className="between muted">
-        <span>完成度 {pct}%</span>
-        <button style={{ padding: '2px 8px', fontSize: '11px' }} onClick={() => setCount(0)}>归零</button>
-      </div>
-    </div>
-  );
-}`
-  },
-  {
-    id: 'pomodoro',
-    title: '番茄专注钟（活笺）',
-    description: '25 分钟专注计时器，完全离线运行于沙箱',
-    data: { minutes: 25 },
-    code: `function App() {
-  const [minutes] = useCureField('minutes', 25);
-  const [left, setLeft] = useState(Number(minutes) * 60);
-  const [running, setRunning] = useState(false);
-
-  useEffect(() => {
-    if (!running) return;
-    const id = setInterval(() => {
-      setLeft((s) => (s > 0 ? s - 1 : 0));
-    }, 1000);
-    return () => clearInterval(id);
-  }, [running]);
-
-  const mm = String(Math.floor(left / 60)).padStart(2, '0');
-  const ss = String(left % 60).padStart(2, '0');
-
-  return (
-    <div className="col" style={{ alignItems: 'center', padding: '6px 0' }}>
-      <div className="kpi" style={{ fontSize: '34px' }}>{mm}:{ss}</div>
-      <div className="row">
-        <button className="primary" onClick={() => setRunning((r) => !r)}>
-          {running ? '暂停' : '开始专注'}
-        </button>
-        <button onClick={() => { setRunning(false); setLeft(Number(minutes) * 60); }}>
-          重置
-        </button>
-      </div>
-    </div>
-  );
-}`
-  }
-];

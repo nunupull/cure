@@ -22,13 +22,16 @@ import {
   type PageRotation,
   type Source
 } from '@cure/core';
-import { desktopApi } from '../../store/api';
-import { syncController } from '../../store/syncClient';
+import { desktopApi, isElectronEnv } from '../../store/api';
+import type { OcrWordBoxPayload } from '../../../../shared/ipc';
+import pdfWorkerSource from 'pdfjs-dist/build/pdf.worker.min.mjs?raw';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-  'pdfjs-dist/build/pdf.worker.min.mjs',
-  import.meta.url
-).toString();
+// Use a same-origin blob: URL so Electron file:// + webSecurity:true + CSP worker-src 'self' blob:
+// runs PDF.js in a real Web Worker instead of falling back to the main-thread fake worker.
+const pdfWorkerBlobUrl = URL.createObjectURL(
+  new Blob([pdfWorkerSource], { type: 'text/javascript' })
+);
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerBlobUrl;
 
 export interface PdfReaderProps {
   source: Source;
@@ -70,9 +73,10 @@ export default function PdfReader({
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [reloadNonce, setReloadNonce] = useState(0);
   const [numPages, setNumPages] = useState(source.pageCount || 0);
   const [currentPage, setCurrentPage] = useState(1);
+  const currentPageRef = useRef(1);
+  currentPageRef.current = currentPage;
   const [scale, setScale] = useState(1.25);
   const [rotation, setRotation] = useState<PageRotation>(0);
   const [mode, setMode] = useState<'text' | 'area'>('text');
@@ -131,7 +135,7 @@ export default function PdfReader({
       cancelled = true;
       void loadingTask?.destroy();
     };
-  }, [source.id, source.blobId, reloadNonce]);
+  }, [source.id, source.blobId]);
 
   const scrollToPage = useCallback((pageNum: number) => {
     const clamped = Math.max(1, Math.min(numPages || 1, pageNum));
@@ -152,46 +156,50 @@ export default function PdfReader({
     scrollToPage(jumpToPageRequest.page);
   }, [jumpToPageRequest, pdfDoc, scrollToPage]);
 
-  // Track visible pages via IntersectionObserver to keep memory bounded
+  // Track visible pages via IntersectionObserver with strict +/-3 page LRU cap (max 7 canvases)
   useEffect(() => {
     const root = scrollRef.current;
     if (!root || numPages === 0) return;
     const io = new IntersectionObserver(
       (entries) => {
+        const topVisible = entries
+          .filter((e) => e.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
+        if (topVisible) {
+          const p = Number((topVisible.target as HTMLElement).dataset.pdfPage);
+          if (p) {
+            currentPageRef.current = p;
+            setCurrentPage(p);
+          }
+        }
+
+        const anchor = currentPageRef.current;
         setVisiblePages((prev) => {
           const next = new Set(prev);
           let changed = false;
           for (const entry of entries) {
             const p = Number((entry.target as HTMLElement).dataset.pdfPage);
             if (!p) continue;
-            if (entry.isIntersecting) {
-              if (!next.has(p)) {
-                next.add(p);
-                changed = true;
-              }
+            if (entry.isIntersecting && !next.has(p)) {
+              next.add(p);
+              changed = true;
             }
           }
-          // Keep at most 14 mounted page canvases around the current viewport
-          if (next.size > 14) {
-            const sorted = [...next].sort((a, b) => Math.abs(a - currentPage) - Math.abs(b - currentPage));
-            return new Set(sorted.slice(0, 12));
+          // Evict pages outside a tight +/-3 window (max 7 active bitmaps) to cap 500-page PDF memory
+          if (next.size > 7) {
+            const sorted = [...next].sort((a, b) => Math.abs(a - anchor) - Math.abs(b - anchor));
+            const trimmed = new Set(sorted.slice(0, 7));
+            if (trimmed.size === prev.size && [...trimmed].every((p) => prev.has(p))) return prev;
+            return trimmed;
           }
           return changed ? next : prev;
         });
-
-        const topVisible = entries
-          .filter((e) => e.isIntersecting)
-          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
-        if (topVisible) {
-          const p = Number((topVisible.target as HTMLElement).dataset.pdfPage);
-          if (p) setCurrentPage(p);
-        }
       },
-      { root, rootMargin: '420px 0px' }
+      { root, rootMargin: '360px 0px' }
     );
     for (const el of pageRefs.current.values()) io.observe(el);
     return () => io.disconnect();
-  }, [numPages, currentPage]);
+  }, [pdfDoc, numPages]);
 
   const annsByPage = useMemo(() => {
     const m = new Map<number, Annotation[]>();
@@ -360,37 +368,24 @@ export default function PdfReader({
         {loading && (
           <div className="flex h-64 flex-col items-center justify-center gap-2 text-ink-muted">
             <Loader2 size={20} className="animate-spin" />
-            <span className="text-[13px]">正在按需流式加载 PDF（206 Range）…</span>
+            <span className="text-[13px]">正在加载 PDF…</span>
           </div>
         )}
         {error && (
-          <div className="mx-auto mt-12 flex max-w-md flex-col items-center gap-3 rounded-[var(--radius-md)] border border-[var(--hairline)] bg-paper p-6 text-center text-[13px] text-[var(--sem-danger)]">
-            <div>{error}</div>
-            {syncController.getSession() && (
-              <button
-                type="button"
-                onClick={async () => {
-                  setLoading(true);
-                  setError(null);
-                  await syncController.syncNow();
-                  setReloadNonce((n) => n + 1);
-                }}
-                className="rounded-[var(--radius-xs)] bg-[var(--accent-seal)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)]"
-              >
-                同步并重新加载 PDF 附件
-              </button>
-            )}
+          <div className="mx-auto mt-12 max-w-md break-all rounded-[var(--radius-md)] border border-[var(--hairline)] bg-paper p-6 text-center text-[13px] text-[var(--sem-danger)]">
+            {error}
           </div>
         )}
         {pdfDoc && (
           <div className="flex w-max min-w-full flex-col gap-5">
             {Array.from({ length: numPages }, (_, i) => i + 1).map((pageNum) => (
               <PdfPageCanvas
-                key={pageNum}
+                key={`${source.id}-${pageNum}`}
                 refCb={(el) => {
                   if (el) pageRefs.current.set(pageNum, el);
                   else pageRefs.current.delete(pageNum);
                 }}
+                sourceId={source.id}
                 pdfDoc={pdfDoc}
                 pageNum={pageNum}
                 scale={scale}
@@ -458,6 +453,7 @@ export default function PdfReader({
 
 function PdfPageCanvas({
   refCb,
+  sourceId,
   pdfDoc,
   pageNum,
   scale,
@@ -471,6 +467,7 @@ function PdfPageCanvas({
   onSelectAnnotation
 }: {
   refCb: (el: HTMLDivElement | null) => void;
+  sourceId: string;
   pdfDoc: PDFDocumentProxy;
   pageNum: number;
   scale: number;
@@ -488,6 +485,8 @@ function PdfPageCanvas({
   const textLayerRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: Math.round(595 * scale), height: Math.round(842 * scale) });
   const [draftBox, setDraftBox] = useState<NormalizedRect | null>(null);
+  const [ocrWords, setOcrWords] = useState<OcrWordBoxPayload[]>([]);
+  const [ocrBusy, setOcrBusy] = useState(false);
   const draftBoxRef = useRef<NormalizedRect | null>(null);
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -496,10 +495,12 @@ function PdfPageCanvas({
     let cancelled = false;
     let renderTask: pdfjsLib.RenderTask | null = null;
     let textLayer: pdfjsLib.TextLayer | null = null;
+    let pageRef: pdfjsLib.PDFPageProxy | null = null;
 
     (async () => {
       try {
         const page = await pdfDoc.getPage(pageNum);
+        pageRef = page;
         if (cancelled) return;
         const viewport = page.getViewport({ scale, rotation });
         setSize({ width: Math.round(viewport.width), height: Math.round(viewport.height) });
@@ -521,14 +522,43 @@ function PdfPageCanvas({
         if (tlEl) {
           tlEl.innerHTML = '';
           tlEl.style.setProperty('--scale-factor', String(scale));
+          tlEl.style.setProperty('--total-scale-factor', String(scale));
+          tlEl.style.setProperty('--scale-round-x', '1px');
+          tlEl.style.setProperty('--scale-round-y', '1px');
           const textContent = await page.getTextContent();
           if (cancelled) return;
-          textLayer = new pdfjsLib.TextLayer({
-            textContentSource: textContent,
-            container: tlEl,
-            viewport
-          });
-          await textLayer.render();
+          const hasEmbeddedText = textContent.items.some(
+            (it) => 'str' in it && String(it.str).trim().length > 0
+          );
+          if (hasEmbeddedText) {
+            setOcrWords([]);
+            setOcrBusy(false);
+            textLayer = new pdfjsLib.TextLayer({
+              textContentSource: textContent,
+              container: tlEl,
+              viewport
+            });
+            await textLayer.render();
+          } else {
+            // Scanned PDF page: seamlessly reuse cached OS-native OCR or run silently in background
+            const cached = await desktopApi.getPdfPageOcr(sourceId, pageNum).catch(() => null);
+            if (cancelled) return;
+            if (cached && cached.ok) {
+              setOcrWords(cached.words);
+              setOcrBusy(false);
+            } else if (isElectronEnv && canvas && rotation === 0) {
+              setOcrBusy(true);
+              try {
+                const pngBase64 = canvas.toDataURL('image/png');
+                const res = await desktopApi.runPdfPageOcr({ sourceId, page: pageNum, pngBase64 });
+                if (!cancelled && res.ok) {
+                  setOcrWords(res.words);
+                }
+              } finally {
+                if (!cancelled) setOcrBusy(false);
+              }
+            }
+          }
         }
       } catch {
         // Ignore cancelled renders during rapid zoom/scroll
@@ -539,8 +569,21 @@ function PdfPageCanvas({
       cancelled = true;
       renderTask?.cancel();
       textLayer?.cancel();
+      // Explicitly release GPU/CPU canvas backing store on LRU eviction (placeholder div keeps height)
+      const canvas = canvasRef.current;
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      const tlEl = textLayerRef.current;
+      if (tlEl) tlEl.innerHTML = '';
+      try {
+        pageRef?.cleanup();
+      } catch {
+        // ignore if document already destroyed
+      }
     };
-  }, [pdfDoc, pageNum, scale, rotation, shouldRender]);
+  }, [sourceId, pdfDoc, pageNum, scale, rotation, shouldRender]);
 
   return (
     <div
@@ -553,6 +596,27 @@ function PdfPageCanvas({
       style={{ width: size.width, height: size.height }}
       onMouseUp={() => {
         if (wrapRef.current) onTextMouseUp(pageNum, wrapRef.current);
+      }}
+      onClick={(e) => {
+        if (mode !== 'text' || !wrapRef.current || annotations.length === 0) return;
+        const sel = window.getSelection();
+        if (sel && !sel.isCollapsed) return;
+        const r = wrapRef.current.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return;
+        const nx = (e.clientX - r.left) / r.width;
+        const ny = (e.clientY - r.top) / r.height;
+        const hit = annotations.find((ann) =>
+          ann.rects.some((raw) => {
+            const box = rotateNormalizedRect(raw, rotation);
+            return (
+              nx >= box.x &&
+              nx <= box.x + box.width &&
+              ny >= box.y &&
+              ny <= box.y + box.height
+            );
+          })
+        );
+        if (hit) onSelectAnnotation(hit.id);
       }}
       onPointerDown={(e) => {
         if (mode !== 'area' || e.button !== 0 || !wrapRef.current) return;
@@ -641,8 +705,56 @@ function PdfPageCanvas({
         <div
           ref={textLayerRef}
           className="textLayer absolute inset-0"
-          style={{ zIndex: 3, pointerEvents: mode === 'area' ? 'none' : 'auto' }}
+          style={{
+            zIndex: 3,
+            pointerEvents: mode === 'area' || ocrWords.length > 0 ? 'none' : 'auto'
+          }}
         />
+      )}
+
+      {/* Transparent OS-native OCR overlay for scanned pages (works with existing highlight picker) */}
+      {shouldRender && ocrWords.length > 0 && (
+        <div
+          data-testid={`pdf-ocr-layer-${pageNum}`}
+          className="cure-ocr-layer absolute inset-0"
+          style={{ zIndex: 4, pointerEvents: mode === 'area' ? 'none' : 'auto' }}
+        >
+          {ocrWords.map((w, idx) => {
+            const box = rotateNormalizedRect(
+              { x: w.x, y: w.y, width: w.width, height: w.height },
+              rotation
+            );
+            const fontPx = Math.max(8, box.height * size.height * 0.92);
+            const next = ocrWords[idx + 1];
+            const needsSpace =
+              next && next.line === w.line && /^[A-Za-z0-9]$/.test(w.text.slice(-1)) && /^[A-Za-z0-9]$/.test(next.text[0] ?? '');
+            return (
+              <span
+                key={idx}
+                style={{
+                  position: 'absolute',
+                  left: `${box.x * 100}%`,
+                  top: `${box.y * 100}%`,
+                  width: `${Math.max(box.width * 100, 0.5)}%`,
+                  height: `${Math.max(box.height * 100, 0.5)}%`,
+                  fontSize: `${fontPx}px`
+                }}
+              >
+                {needsSpace ? `${w.text} ` : w.text}
+                {next && next.line !== w.line ? '\n' : ''}
+              </span>
+            );
+          })}
+        </div>
+      )}
+
+      {ocrBusy && (
+        <div
+          className="pointer-events-none absolute right-2 bottom-2 rounded-full bg-paper/90 px-2 py-0.5 text-[10.5px] text-ink-muted shadow-sm"
+          style={{ zIndex: 5 }}
+        >
+          识别文字中…
+        </div>
       )}
     </div>
   );

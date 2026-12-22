@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Plus, Search, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useVaultStore } from '../../store/vaultStore';
@@ -11,9 +11,15 @@ export function LeafLibrary() {
   const placementIdsByLeaf = useVaultStore((s) => s.placementIdsByLeaf);
   const placeExistingLeafOnDesk = useVaultStore((s) => s.placeExistingLeafOnDesk);
   const deleteLeafCompletely = useVaultStore((s) => s.deleteLeafCompletely);
+  const ensureDeskLoaded = useVaultStore((s) => s.ensureDeskLoaded);
   const activeDeskId = useUiStore((s) => s.activeDeskId);
   const setPage = useUiStore((s) => s.setPage);
   const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    const ids = [...desks.keys()].filter((id) => !id.startsWith('bench-desk-')).slice(0, 20);
+    for (const id of ids) void ensureDeskLoaded(id);
+  }, [desks, ensureDeskLoaded]);
 
   const list = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -26,9 +32,9 @@ export function LeafLibrary() {
     <div className="flex h-full w-full flex-col overflow-hidden bg-paper">
       <div className="mx-auto flex w-full max-w-5xl items-center justify-between gap-4 border-b border-[var(--hairline)] px-8 py-5">
         <div>
-          <h1 className="text-[20px] font-semibold text-ink">卡片库</h1>
+          <h1 className="text-[20px] font-semibold text-ink">全部卡片</h1>
           <p className="text-[12.5px] text-ink-muted">
-            共 {leaves.size} 张独立原子卡片 · 同一张卡片可同时投影到多张案台，改一处处处同步
+            共 {leaves.size} 张卡片 · 同一张卡片可同时放入多个白板，一处修改处处同步
           </p>
         </div>
         <div className="relative w-72">
@@ -71,18 +77,18 @@ export function LeafLibrary() {
 
                 <div className="mt-4 flex items-center justify-between gap-2 border-t border-[var(--hairline)] pt-2.5 text-[11.5px] text-ink-muted">
                   <span className="truncate">
-                    {deskNames.length > 0 ? `位于：${deskNames.join('、')}` : '未放入案台'}
+                    {deskNames.length > 0 ? `位于：${deskNames.join('、')}` : '未放入白板'}
                   </span>
                   <div className="flex shrink-0 items-center gap-1">
                     {activeDeskId && (
                       <button
                         type="button"
-                        title="引用放入当前案台"
+                        title="放入当前白板"
                         className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-2 py-0.5 text-ink-secondary"
                         onClick={() => {
                           placeExistingLeafOnDesk(activeDeskId, leaf.id, 140, 140);
                           setPage('desk');
-                          toast.success('已引用放入当前案台');
+                          toast.success('已放入当前白板');
                         }}
                       >
                         <Plus size={12} />

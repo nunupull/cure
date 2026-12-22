@@ -8,6 +8,8 @@ import { effectiveFolioHeight, useVaultStore } from '../../store/vaultStore';
 interface FolioGroupProps {
   folio: Folio;
   childCount: number;
+  minWidth?: number;
+  minHeight?: number;
   zoom: number;
   onStartDrag: (e: React.PointerEvent, folioId: string) => void;
   onStartResize: (e: React.PointerEvent, folioId: string) => void;
@@ -16,6 +18,8 @@ interface FolioGroupProps {
 export const FolioGroup = memo(function FolioGroup({
   folio,
   childCount,
+  minWidth,
+  minHeight,
   zoom,
   onStartDrag,
   onStartResize
@@ -25,6 +29,7 @@ export const FolioGroup = memo(function FolioGroup({
   const removeFolios = useVaultStore((s) => s.removeFolios);
 
   const isSelected = useUiStore((s) => s.selectedFolioIds.has(folio.id));
+  const tool = useUiStore((s) => s.tool);
   const isDropTarget = dragMetaStore((s) => s.hoveredFolioId === folio.id);
   const isMoving = dragMetaStore((s) => s.movingIds.has(folio.id));
 
@@ -53,7 +58,9 @@ export const FolioGroup = memo(function FolioGroup({
     };
   }, [isMoving]);
 
-  const height = effectiveFolioHeight(folio);
+  const baseHeight = effectiveFolioHeight(folio);
+  const width = folio.isCollapsed ? folio.width : Math.max(folio.width, minWidth ?? 0);
+  const height = folio.isCollapsed ? baseHeight : Math.max(baseHeight, minHeight ?? 0);
   // Subtle inverse-scale clamping so chapter headings remain readable when zoomed far out
   const labelScale = zoom < 0.6 ? Math.min(2.4, 0.6 / Math.max(zoom, 0.1)) : 1;
 
@@ -62,10 +69,10 @@ export const FolioGroup = memo(function FolioGroup({
       ref={boxRef}
       data-folio-id={folio.id}
       data-tint={folio.tint}
-      className="group/folio absolute rounded-[var(--radius-lg)] select-none"
+      className="group/folio absolute rounded-[16px] select-none"
       style={{
         transform: `translate(${folio.x}px, ${folio.y}px)`,
-        width: folio.width,
+        width,
         height,
         zIndex: Math.max(1, Math.min(80, folio.zIndex)),
         isolation: 'isolate',
@@ -73,30 +80,33 @@ export const FolioGroup = memo(function FolioGroup({
         boxShadow: isDropTarget
           ? '0 0 0 2px var(--accent-seal), 0 0 0 5px var(--accent-seal-ring)'
           : isSelected
-            ? '0 0 0 1.5px var(--accent-seal)'
-            : 'inset 0 0 0 1px var(--folio-border)',
-        transition: isMoving ? 'none' : 'box-shadow 140ms var(--ease-out-silk)'
-      }}
-      onPointerDown={(e) => {
-        if (e.button !== 0) return;
-        if ((e.target as HTMLElement).closest('button, input')) return;
-        onStartDrag(e, folio.id);
+            ? '0 0 0 1.5px var(--accent-seal), 0 8px 28px oklch(0.05 0.004 72 / 0.16)'
+            : 'inset 0 0 0 1px color-mix(in oklch, var(--folio-border) 55%, transparent), inset 0 1px 0 color-mix(in oklch, white 7%, transparent), 0 6px 24px oklch(0.05 0.004 72 / 0.10)',
+        transition: isMoving ? 'none' : 'box-shadow 140ms var(--ease-out-silk), height 160ms var(--ease-out-silk)'
       }}
     >
-      {/* Header bar */}
+      {/* Header bar — drag header to move group; dragging empty group interior pans whiteboard */}
       <div
-        className="flex items-center justify-between gap-2 px-3"
+        className="flex cursor-move items-center justify-between gap-2 px-3.5"
         style={{
           height: CURE_CONSTANTS.FOLIO_HEADER_HEIGHT,
+          borderBottom: folio.isCollapsed
+            ? undefined
+            : '1px solid color-mix(in oklch, var(--folio-border) 34%, transparent)',
           transform: labelScale !== 1 ? `scale(${labelScale})` : undefined,
           transformOrigin: 'left center'
         }}
+        onPointerDown={(e) => {
+          if (e.button !== 0 || tool === 'grab') return;
+          if ((e.target as HTMLElement).closest('button, input')) return;
+          onStartDrag(e, folio.id);
+        }}
       >
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
-            title={folio.isCollapsed ? '展开章节' : '折叠章节'}
-            className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)] text-ink-secondary"
+            title={folio.isCollapsed ? '展开分组' : '折叠分组'}
+            className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)] text-ink-muted hover:text-ink"
             onClick={(e) => {
               e.stopPropagation();
               updateFolio(folio.id, { isCollapsed: !folio.isCollapsed }, { recordUndo: true, label: '折叠分组' });
@@ -105,6 +115,14 @@ export const FolioGroup = memo(function FolioGroup({
             {folio.isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
           </button>
 
+          <span
+            aria-hidden="true"
+            className="h-2 w-2 shrink-0 rounded-full"
+            style={{
+              backgroundColor: folio.tint === 'default' ? 'var(--ink-faint)' : 'var(--folio-border)'
+            }}
+          />
+
           {editingTitle ? (
             <input
               autoFocus
@@ -112,7 +130,7 @@ export const FolioGroup = memo(function FolioGroup({
               onChange={(e) => setDraft(e.target.value)}
               onBlur={() => {
                 setEditingTitle(false);
-                updateFolio(folio.id, { title: draft.trim() || '未命名章节' }, { recordUndo: true, label: '重命名章节' });
+                updateFolio(folio.id, { title: draft.trim() || '未命名分组' }, { recordUndo: true, label: '重命名分组' });
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.nativeEvent.isComposing) (e.target as HTMLInputElement).blur();
@@ -121,11 +139,11 @@ export const FolioGroup = memo(function FolioGroup({
                   setEditingTitle(false);
                 }
               }}
-              className="rounded-[var(--radius-xs)] bg-paper px-1.5 py-0.5 text-[13.5px] font-semibold text-ink"
+              className="rounded-[var(--radius-xs)] bg-paper px-1.5 py-0.5 text-[13px] font-semibold tracking-[-0.01em] text-ink"
             />
           ) : (
             <span
-              className="truncate text-[13.5px] font-semibold text-ink-secondary"
+              className="truncate text-[13px] font-semibold tracking-[-0.01em] text-ink/90"
               onDoubleClick={(e) => {
                 e.stopPropagation();
                 setDraft(folio.title);
@@ -136,7 +154,7 @@ export const FolioGroup = memo(function FolioGroup({
             </span>
           )}
 
-          <span className="cure-tabular rounded-full bg-paper/65 px-1.5 py-0.5 text-[11px] text-ink-muted">
+          <span className="cure-tabular rounded-full border border-[var(--hairline)] bg-paper/70 px-1.5 py-0.25 text-[10.5px] font-medium text-ink-muted">
             {childCount}
           </span>
         </div>

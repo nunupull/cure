@@ -1,0 +1,44 @@
+name: 缺陷报告 / Bug Report
+description: 反馈本地数据、同步、白板/长文联动、PDF 阅读或打包运行问题
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Cure 版本与操作系统
+      placeholder: "例如：Cure v0.1.1 / Windows 11 / Node 24"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 问题所属模块
+      options:
+        - 本地存储与数据库迁移
+        - 自托管同步与附件校验
+        - 案台 / 对览 / 文卷 / 脑图编辑
+        - 书斋 PDF 阅读与剪藏
+        - 构建与打包
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 请尽可能给出最小可复现操作步骤；若涉及同步问题，请说明同步服务端配置与网络环境。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期行为与实际现象
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已确认日志与截图中不包含同步密钥、个人私有文库内容或真实 API Key
+          required: true

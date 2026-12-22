@@ -26,6 +26,8 @@ import {
   generateKeyBetween,
   generateNKeysBetween,
   getMonthCalendarGrid,
+  importJsonCanvasToDesk,
+  importMarkdownToDesk,
   instrumentInfiniteLoopGuard,
   invokeOperation,
   isPublicIpAddress,
@@ -369,7 +371,7 @@ describe('Phase 3: mindmap projection', () => {
       threads: seed.threads,
       leavesById
     });
-    // 1 desk + 2 folios + 5 placements
+    // 1 desk + 2 folios + 5 included placements (excluded playground widget stays off mindmap)
     expect(mm.nodes).toHaveLength(8);
     expect(mm.edges).toHaveLength(7);
     const p1 = mm.nodes.find((n) => n.id === 'place:place-1')!;
@@ -494,5 +496,184 @@ describe('Phase 4: defineOperation & AgentBudget hard guard', () => {
     const b3 = new AgentBudget({ maxSteps: 5, maxDurationMs: 100 }, () => now);
     now = 1200;
     expect(() => b3.consumeStep()).toThrow(BudgetExceededError);
+  });
+});
+
+describe('Bidirectional JSON Canvas 1.0 & Markdown import', () => {
+  it('round-trips exported JSON Canvas with fresh UUIDs and supports standard link/file nodes', () => {
+    const seed = createWelcomeSeed(100);
+    const leavesById = new Map(seed.leaves.map((l) => [l.id, l]));
+    const exported = exportDeskToJsonCanvas({
+      desk: seed.desk,
+      folios: seed.folios,
+      placements: seed.placements,
+      threads: seed.threads,
+      leavesById
+    });
+
+    const first = importJsonCanvasToDesk(exported, 'fallback', 200);
+    const second = importJsonCanvasToDesk(exported, 'fallback', 201);
+
+    expect(first.desk.title).toBe(seed.desk.title);
+    expect(first.desk.id).not.toBe(seed.desk.id);
+    expect(first.desk.id).not.toBe(second.desk.id);
+    expect(first.folios).toHaveLength(seed.folios.length);
+    expect(first.leaves).toHaveLength(seed.leaves.length);
+    expect(first.placements).toHaveLength(seed.placements.length);
+    expect(first.threads).toHaveLength(seed.threads.length);
+
+    // Zero ID collisions across repeated imports
+    const firstIds = new Set([
+      first.desk.id,
+      ...first.folios.map((f) => f.id),
+      ...first.leaves.map((l) => l.id),
+      ...first.placements.map((p) => p.id),
+      ...first.threads.map((t) => t.id)
+    ]);
+    for (const id of [
+      second.desk.id,
+      ...second.folios.map((f) => f.id),
+      ...second.leaves.map((l) => l.id),
+      ...second.placements.map((p) => p.id),
+      ...second.threads.map((t) => t.id)
+    ]) {
+      expect(firstIds.has(id)).toBe(false);
+    }
+
+    // Preserves folio membership and thread kinds
+    const attached = first.placements.filter((p) => p.folioId !== null);
+    expect(attached.length).toBeGreaterThan(0);
+    const folioIdSet = new Set(first.folios.map((f) => f.id));
+    for (const p of attached) expect(folioIdSet.has(p.folioId!)).toBe(true);
+    expect(first.threads.filter((t) => t.kind === 'spine').length).toBe(
+      seed.threads.filter((t) => t.kind === 'spine').length
+    );
+    expect(first.threads.filter((t) => t.kind === 'reference').length).toBe(
+      seed.threads.filter((t) => t.kind === 'reference').length
+    );
+
+    // Standard third-party JSON Canvas (color mapping, geometric containment, link & file nodes)
+    const thirdParty = importJsonCanvasToDesk({
+      nodes: [
+        { id: 'g1', type: 'group', x: -500, y: -300, width: 600, height: 400, label: '外部分组', color: '4' },
+        { id: 'n1', type: 'link', x: -450, y: -220, width: 260, height: 120, url: 'https://example.org', color: '1' },
+        { id: 'n2', type: 'file', x: 300, y: 100, width: 260, height: 120, file: 'notes/ref.pdf', subpath: '#page=2' }
+      ],
+      edges: [
+        { id: 'e1', fromNode: 'n1', toNode: 'n2', toEnd: 'arrow', label: '引申' },
+        { id: 'e2', fromNode: 'n2', toNode: 'g1', toEnd: 'none' }
+      ]
+    });
+    expect(thirdParty.folios[0]!.tint).toBe('bamboo');
+    expect(thirdParty.placements[0]!.tint).toBe('camellia');
+    expect(thirdParty.placements[0]!.folioId).toBe(thirdParty.folios[0]!.id);
+    expect(thirdParty.placements[1]!.folioId).toBeNull();
+    expect(thirdParty.leaves[0]!.contentMd).toContain('https://example.org');
+    expect(thirdParty.leaves[1]!.contentMd).toContain('notes/ref.pdf#page=2');
+    expect(thirdParty.threads[0]!.kind).toBe('spine');
+    expect(thirdParty.threads[1]!.kind).toBe('reference');
+
+    expect(() => importJsonCanvasToDesk({ nodes: [{ id: 'bad', type: 'unknown' }] })).toThrow();
+  });
+
+  it('splits Markdown on ATX ## headings outside code fences and extracts frontmatter title', () => {
+    const md = [
+      '---',
+      'title: "测试笔记"',
+      '---',
+      '',
+      '# 忽略的二级标题',
+      '',
+      '引言段落。',
+      '',
+      '## 第一节',
+      '```md',
+      '## 代码块内不应拆分',
+      '```',
+      '',
+      '## 第二节',
+      '收尾内容。'
+    ].join('\n');
+    const bundle = importMarkdownToDesk('paper.md', md, 300);
+    expect(bundle.desk.title).toBe('测试笔记');
+    expect(bundle.leaves).toHaveLength(3);
+    expect(bundle.leaves[1]!.contentMd).toContain('## 代码块内不应拆分');
+    expect(bundle.threads).toHaveLength(2);
+    expect(bundle.threads.every((t) => t.kind === 'spine')).toBe(true);
+
+    const single = importMarkdownToDesk('solo.md', '只有一段正文，没有二级标题。', 301);
+    expect(single.desk.title).toBe('solo');
+    expect(single.leaves).toHaveLength(1);
+    expect(single.threads).toHaveLength(0);
+  });
+
+  it('bulk-loads 10,000 items into SpatialIndex via STR loadMany and queries accurately', () => {
+    const idx = new SpatialIndex();
+    const entries = Array.from({ length: 10000 }, (_, i) => ({
+      kind: 'placement' as const,
+      id: `p-${i}`,
+      rect: { x: (i % 100) * 350, y: Math.floor(i / 100) * 210, width: 300, height: 160 }
+    }));
+    idx.loadMany(entries);
+    expect(idx.size).toBe(10000);
+    const hits = idx.queryRect({ x: 3400, y: 2000, width: 500, height: 300 });
+    expect(hits.some((h) => h.id === 'p-1010')).toBe(true);
+    expect(hits.length).toBeLessThan(12);
+    // Re-loading an existing key replaces without duplicating
+    idx.loadMany([{ kind: 'placement', id: 'p-1010', rect: { x: 0, y: 0, width: 100, height: 100 } }]);
+    expect(idx.size).toBe(10000);
+  });
+
+  it('binds named export default function widgets and preserves cyclic folios in Mindmap projection', () => {
+    const compiled = compileInteractiveWidget(
+      'export default function Counter() { return <select value="b"><option value="a">A</option><option value="b">B</option></select>; }'
+    );
+    expect(compiled.ok).toBe(true);
+    if (compiled.ok) {
+      expect(compiled.compiledJs).toContain('const __CureDefault = function Counter');
+    }
+
+    const seed = createWelcomeSeed(400);
+    const desk = seed.desk;
+    const f1 = {
+      id: 'f-cyc-1',
+      deskId: desk.id,
+      parentFolioId: 'f-cyc-2',
+      title: '循环组 A',
+      tint: 'default' as const,
+      x: 0,
+      y: 0,
+      width: 300,
+      height: 200,
+      isCollapsed: false,
+      orderKey: 'a0',
+      zIndex: 1,
+      deletedAtHlc: null
+    };
+    const f2 = {
+      id: 'f-cyc-2',
+      deskId: desk.id,
+      parentFolioId: 'f-cyc-1',
+      title: '循环组 B',
+      tint: 'default' as const,
+      x: 400,
+      y: 0,
+      width: 300,
+      height: 200,
+      isCollapsed: false,
+      orderKey: 'a1',
+      zIndex: 2,
+      deletedAtHlc: null
+    };
+    const proj = projectDeskToMindmap({
+      desk,
+      folios: [f1, f2],
+      placements: [],
+      threads: [],
+      leavesById: new Map()
+    });
+    const labels = proj.nodes.map((n) => n.label);
+    expect(labels).toContain('循环组 A');
+    expect(labels).toContain('循环组 B');
   });
 });

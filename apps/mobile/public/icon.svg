@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="tileBg" x1="256" y1="24" x2="256" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#282522" />
+      <stop offset="100%" stop-color="#151311" />
+    </linearGradient>
+    <linearGradient id="tileRim" x1="256" y1="24" x2="256" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fff8ee" stop-opacity="0.18" />
+      <stop offset="45%" stop-color="#fff8ee" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.35" />
+    </linearGradient>
+    <linearGradient id="spineFill" x1="179" y1="120" x2="179" y2="392" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fbf7f0" />
+      <stop offset="100%" stop-color="#e8e0d3" />
+    </linearGradient>
+    <linearGradient id="sealFill" x1="333" y1="120" x2="333" y2="238" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e76a5d" />
+      <stop offset="100%" stop-color="#c63f34" />
+    </linearGradient>
+    <linearGradient id="cardFill" x1="333" y1="274" x2="333" y2="392" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#afa79b" />
+      <stop offset="100%" stop-color="#8b8378" />
+    </linearGradient>
+    <filter id="markShadow" x="96" y="104" width="320" height="320" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000000" flood-opacity="0.38" />
+    </filter>
+  </defs>
+
+  <!-- Squircle app tile -->
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#tileBg)" />
+  <rect x="26" y="26" width="460" height="460" rx="110" stroke="url(#tileRim)" stroke-width="4" />
+
+  <!-- Core Swiss-grid mark (118 + 36 + 118 = 272, centered at 256,256) -->
+  <g filter="url(#markShadow)">
+    <rect x="120" y="120" width="118" height="272" rx="40" fill="url(#spineFill)" />
+    <rect x="274" y="120" width="118" height="118" rx="36" fill="url(#sealFill)" />
+    <rect x="274" y="274" width="118" height="118" rx="36" fill="url(#cardFill)" />
+  </g>
+</svg>

@@ -3,17 +3,8 @@ import { defineConfig } from 'electron-vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
-const workspaceAliases = {
-  '@cure/core': resolve(__dirname, '../../packages/core/src/index.ts'),
-  '@cure/sync-protocol': resolve(__dirname, '../../packages/sync-protocol/src/index.ts'),
-  '@cure/design-tokens': resolve(__dirname, '../../packages/design-tokens')
-};
-
 export default defineConfig({
   main: {
-    resolve: {
-      alias: workspaceAliases
-    },
     build: {
       externalizeDeps: {
         exclude: ['@cure/core', '@cure/sync-protocol']
@@ -45,9 +36,12 @@ export default defineConfig({
     root: resolve(__dirname, 'src/renderer'),
     resolve: {
       alias: {
-        '@renderer': resolve(__dirname, 'src/renderer/src'),
-        ...workspaceAliases
+        '@renderer': resolve(__dirname, 'src/renderer/src')
       }
+    },
+    build: {
+      minify: true,
+      target: 'chrome140'
     },
     plugins: [react(), tailwindcss()]
   }
