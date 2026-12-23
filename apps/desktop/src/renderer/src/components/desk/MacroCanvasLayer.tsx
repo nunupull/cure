@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef } from 'react';
 import type { Folio, Leaf, LeafTint, Placement, Rect, Thread, Viewport } from '@cure/core';
 import { cameraStore } from '../../store/dragStore';
-import { effectiveFolioHeight, effectivePlacementHeight, getDeskSpatialIndex } from '../../store/vaultStore';
+import { effectiveFolioHeight, effectivePlacementHeight, getDeskSpatialIndex, useVaultStore } from '../../store/vaultStore';
 
 export interface MacroCanvasLayerProps {
   deskId: string;
@@ -12,7 +12,7 @@ export interface MacroCanvasLayerProps {
   collapsedFolioIds: ReadonlySet<string>;
   allPlacements: Map<string, Placement>;
   allFolios: Map<string, Folio>;
-  leaves: Map<string, Leaf>;
+  leaves?: Map<string, Leaf>;
 }
 
 interface ResolvedPalette {
@@ -94,8 +94,10 @@ export const MacroCanvasLayer = memo(function MacroCanvasLayer({
   collapsedFolioIds,
   allPlacements,
   allFolios,
-  leaves
+  leaves: leavesProp
 }: MacroCanvasLayerProps) {
+  const storeLeaves = useVaultStore((s) => s.leaves);
+  const leaves = leavesProp ?? storeLeaves;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const paletteRef = useRef<ResolvedPalette | null>(null);
   const dataRef = useRef({

@@ -19,13 +19,35 @@ export function MobilePairModal({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     void load();
-    const timer = window.setInterval(() => void load(), 2500);
+    let timer: number | null = null;
+    const start = (): void => {
+      if (timer === null && !document.hidden) {
+        timer = window.setInterval(() => void load(), 2500);
+      }
+    };
+    const stop = (): void => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
+    const onVisibility = (): void => {
+      if (document.hidden) {
+        stop();
+      } else {
+        void load();
+        start();
+      }
+    };
+    start();
+    document.addEventListener('visibilitychange', onVisibility);
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => {
-      window.clearInterval(timer);
+      stop();
+      document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('keydown', onKey);
     };
   }, [onClose]);

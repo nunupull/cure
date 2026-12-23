@@ -84,7 +84,6 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
   const allFolios = useVaultStore((s) => s.folios);
   const allThreads = useVaultStore((s) => s.threads);
   const allInkStrokes = useVaultStore((s) => s.inkStrokes);
-  const allLeaves = useVaultStore((s) => s.leaves);
   const selectedPlacementIds = useUiStore((s) => s.selectedPlacementIds);
   const selectedFolioIds = useUiStore((s) => s.selectedFolioIds);
   const focusingPlacementId = useUiStore((s) => s.focusingPlacementId);
@@ -1750,7 +1749,6 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
           collapsedFolioIds={collapsedFolioIds}
           allPlacements={allPlacements}
           allFolios={allFolios}
-          leaves={allLeaves}
         />
       )}
 
