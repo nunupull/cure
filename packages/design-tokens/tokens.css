@@ -131,7 +131,7 @@
     --font-serif: 'Newsreader Variable', 'Newsreader', 'Songti SC', 'Noto Serif CJK SC',
       'Source Han Serif SC', 'STSong', Georgia, serif;
     --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', 'Cascadia Mono', 'SF Mono',
-      Menlo, Consolas, monospace;
+      Menlo, Consolas, 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei UI', monospace;
     --font-reading: var(--font-ui);
 
     /* Z-index layers */
