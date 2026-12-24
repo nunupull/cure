@@ -223,7 +223,7 @@ export function InteractiveLeafSandbox({
         <div className="flex min-w-0 items-center gap-1.5">
           <Sparkles size={12.5} style={{ color: 'var(--accent-seal)' }} className="shrink-0" />
           <span className="truncate font-semibold text-ink">{leaf.title || '未命名交互卡片'}</span>
-          <span className="shrink-0 rounded bg-[var(--accent-seal-soft)] px-1.5 py-0.2 text-[10px] font-medium text-[var(--accent-seal)]">
+          <span className="shrink-0 rounded bg-[var(--accent-seal-soft)] px-1.5 py-0.2 text-[12px] font-medium text-[var(--accent-seal)]">
             组件
           </span>
         </div>
@@ -266,12 +266,12 @@ export function InteractiveLeafSandbox({
 
       {/* Sandboxed iframe or compile/killed recovery state */}
       {!compiled.ok ? (
-        <div className="rounded-[var(--radius-sm)] bg-[var(--sem-danger-soft)] p-2.5 text-[11.5px] text-[var(--sem-danger)]">
+        <div className="rounded-[var(--radius-sm)] bg-[var(--sem-danger-soft)] p-2.5 text-[12px] text-[var(--sem-danger)]">
           <div className="mb-1 flex items-center gap-1 font-semibold">
             <AlertTriangle size={12.5} />
             编译失败
           </div>
-          <pre className="overflow-x-auto font-mono text-[11px] whitespace-pre-wrap">{compiled.error}</pre>
+          <pre className="overflow-x-auto font-mono text-[12px] whitespace-pre-wrap">{compiled.error}</pre>
         </div>
       ) : killed ? (
         <div className="rounded-[var(--radius-sm)] bg-[var(--sem-danger-soft)] p-3 text-[12px] text-[var(--sem-danger)]">
@@ -279,12 +279,12 @@ export function InteractiveLeafSandbox({
             <AlertTriangle size={13.5} />
             运行超时已自动停止
           </div>
-          <p className="mt-1 text-[11.5px]">{runtimeError}</p>
+          <p className="mt-1 text-[12px]">{runtimeError}</p>
           <div className="mt-2 flex items-center gap-2">
             <button
               type="button"
               onClick={() => setEditorOpen(true)}
-              className="rounded-[var(--radius-xs)] bg-paper px-2.5 py-1 text-[11.5px] font-medium text-ink"
+              className="rounded-[var(--radius-xs)] bg-paper px-2.5 py-1 text-[12px] font-medium text-ink"
             >
               编辑源码
             </button>
@@ -295,7 +295,7 @@ export function InteractiveLeafSandbox({
                 setRuntimeError(null);
                 setRunNonce((n) => n + 1);
               }}
-              className="rounded-[var(--radius-xs)] bg-[var(--accent-seal)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--ink-on-seal)]"
+              className="rounded-[var(--radius-xs)] bg-[var(--accent-seal)] px-2.5 py-1 text-[12px] font-medium text-[var(--ink-on-seal)]"
             >
               重新运行
             </button>
@@ -335,13 +335,13 @@ export function InteractiveLeafSandbox({
       )}
 
       {!killed && runtimeError && (
-        <div className="rounded bg-[var(--sem-danger-soft)] px-2 py-1 text-[11px] text-[var(--sem-danger)]">
+        <div className="rounded bg-[var(--sem-danger-soft)] px-2 py-1 text-[12px] text-[var(--sem-danger)]">
           运行错误：{runtimeError}
         </div>
       )}
 
       {dagErrors.length > 0 && (
-        <div className="rounded bg-[var(--sem-warning-soft)] px-2 py-1 text-[11px] text-[var(--sem-warning)]">
+        <div className="rounded bg-[var(--sem-warning-soft)] px-2 py-1 text-[12px] text-[var(--sem-warning)]">
           公式提示：{dagErrors.map(([k, v]) => `${k} (${v})`).join('；')}
         </div>
       )}
@@ -379,7 +379,7 @@ export function InteractiveLeafSandbox({
 
             <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-5 text-[12.5px]">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11.5px] text-ink-muted">套用模板：</span>
+                <span className="text-[12px] text-ink-muted">套用模板：</span>
                 {WIDGET_TEMPLATES.map((tpl) => (
                   <button
                     key={tpl.id}
@@ -388,7 +388,7 @@ export function InteractiveLeafSandbox({
                       setCodeDraft(tpl.code);
                       setDataDraft(JSON.stringify(tpl.data, null, 2));
                     }}
-                    className="cure-wash rounded-full border border-[var(--hairline)] bg-paper px-2.5 py-0.5 text-[11.5px] text-ink-secondary"
+                    className="cure-wash rounded-full border border-[var(--hairline)] bg-paper px-2.5 py-0.5 text-[12px] text-ink-secondary"
                   >
                     {tpl.title.replace('（交互卡片）', '')}
                   </button>
@@ -396,7 +396,7 @@ export function InteractiveLeafSandbox({
               </div>
 
               <label className="flex flex-col gap-1">
-                <span className="text-[11.5px] text-ink-muted">
+                <span className="text-[12px] text-ink-muted">
                   JSX / TSX（可用 <code>useState</code> / <code>useEffect</code> / <code>useCureField</code> / <code>useCureComputed</code>，零联网隔离沙箱 + 死循环保护）
                 </span>
                 <textarea
@@ -409,7 +409,7 @@ export function InteractiveLeafSandbox({
               </label>
 
               <label className="flex flex-col gap-1">
-                <span className="text-[11.5px] text-ink-muted">
+                <span className="text-[12px] text-ink-muted">
                   初始数据 JSON（支持以 <code>=</code> 开头的公式，如 <code>&quot;=round(price * qty, 2)&quot;</code>）
                 </span>
                 <textarea
@@ -421,7 +421,7 @@ export function InteractiveLeafSandbox({
                 />
               </label>
               {runtimeError && (
-                <div className="rounded-[var(--radius-xs)] bg-[var(--sem-danger-soft)] px-2.5 py-1.5 text-[11.5px] text-[var(--sem-danger)]">
+                <div className="rounded-[var(--radius-xs)] bg-[var(--sem-danger-soft)] px-2.5 py-1.5 text-[12px] text-[var(--sem-danger)]">
                   {runtimeError}
                 </div>
               )}

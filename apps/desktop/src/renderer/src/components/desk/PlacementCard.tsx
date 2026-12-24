@@ -196,7 +196,7 @@ export const PlacementCard = memo(function PlacementCard({
     >
       {/* Subtle top strip: visible on hover, selection, focus, or folded */}
       <div
-        className={`flex h-7 shrink-0 items-center justify-between gap-1 px-2.5 pt-1 text-[11.5px] text-ink-muted transition-opacity duration-150 ${
+        className={`flex h-7 shrink-0 items-center justify-between gap-1 px-2.5 pt-1 text-[12px] text-ink-muted transition-opacity duration-150 ${
           placement.isFolded || isSelected || isFocusing
             ? 'opacity-100'
             : 'opacity-0 group-hover/leaf:opacity-100'
@@ -225,7 +225,7 @@ export const PlacementCard = memo(function PlacementCard({
           <button
             type="button"
             title={`当前：${roleMeta.label}（点击切换笔记角色）`}
-            className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-1.5 py-0.5 text-[11px] font-medium"
+            className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-1.5 py-0.5 text-[12px] font-medium"
             style={{
               color:
                 placement.flowRole === 'aside'
@@ -251,7 +251,7 @@ export const PlacementCard = memo(function PlacementCard({
           {leaf.createdBy === 'ai' && (
             <span
               title="由 AI 助手生成"
-              className="inline-flex shrink-0 items-center gap-0.5 rounded bg-[var(--accent-indigo-soft)] px-1 py-0.5 text-[9.5px] font-medium text-[var(--accent-indigo)]"
+              className="inline-flex shrink-0 items-center gap-0.5 rounded bg-[var(--accent-indigo-soft)] px-1 py-0.5 text-[12px] font-medium text-[var(--accent-indigo)]"
             >
               <Sparkles size={9} />
               AI
@@ -375,7 +375,7 @@ export const PlacementCard = memo(function PlacementCard({
                 annotationId: leaf.sourceAnnotationId ?? undefined
               });
             }}
-            className="inline-flex max-w-full items-center gap-1 rounded-[var(--radius-xs)] bg-[var(--accent-indigo-soft)] px-2 py-0.5 text-[11px] text-[var(--accent-indigo)] hover:underline"
+            className="inline-flex max-w-full items-center gap-1 rounded-[var(--radius-xs)] bg-[var(--accent-indigo-soft)] px-2 py-0.5 text-[12px] text-[var(--accent-indigo)] hover:underline"
           >
             <BookOpen size={10.5} className="shrink-0" />
             <span className="truncate">

@@ -158,7 +158,7 @@ export function DocumentReaderSheet() {
                   {preview?.title || leaf.title || '文档阅读'}
                 </div>
                 {preview?.formatLabel && (
-                  <div className="text-[11px] text-ink-muted">
+                  <div className="text-[12px] text-ink-muted">
                     {preview.formatLabel}
                     {preview.pages.length > 0 ? ` · ${preview.pages.length} 页正文` : ''}
                   </div>
@@ -209,7 +209,7 @@ export function DocumentReaderSheet() {
                 {preview.pages.map((pg) => (
                   <section key={pg.page} data-reader-page={pg.page} className="space-y-2">
                     {preview.pages.length > 1 && (
-                      <div className="flex items-center gap-2 text-[11px] font-medium text-ink-faint">
+                      <div className="flex items-center gap-2 text-[12px] font-medium text-ink-faint">
                         <span>第 {pg.page} 页</span>
                         <span className="h-px flex-1 bg-[var(--hairline)]" />
                       </div>

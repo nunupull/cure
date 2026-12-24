@@ -1,8 +1,9 @@
-# Cure
-
-结合二维白板排布、连续笔记成稿与离线优先手机端的本地知识写作工具，附带单容器自托管同步服务端。
-
-[English](./README.en.md) · [在线交互体验与手机端沙盒](https://nunupull.github.io/cure/) · [下载 Windows 版 (v0.2.0)](https://github.com/nunupull/cure/releases/latest) · [架构与同步说明](./docs/architecture.md)
+<div align="center">
+  <img src="apps/desktop/build/icon.svg" width="72" height="72" alt="">
+  <h1>Cure</h1>
+  <p>结合二维白板排布、连续笔记成稿与离线优先手机端的本地知识写作工具，附带单容器自托管同步服务端。</p>
+  <p><a href="./README.en.md">English</a> · <a href="https://nunupull.github.io/cure/">在线交互体验与手机端沙盒</a> · <a href="https://github.com/nunupull/cure/releases/latest">下载 Windows 版 (v0.2.0)</a> · <a href="./docs/architecture.md">架构与同步说明</a></p>
+</div>
 
 <table>
   <tr>

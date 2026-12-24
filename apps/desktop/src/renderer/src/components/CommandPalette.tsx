@@ -186,7 +186,7 @@ export function CommandPalette() {
               placeholder={scope === 'desk' ? '在当前白板搜索卡片…' : '搜索卡片、白板或输入命令…'}
               className="w-full border-none bg-transparent text-[14px] text-ink placeholder:text-ink-faint focus-visible:shadow-none focus-visible:outline-none"
             />
-            <kbd className="rounded bg-sunken px-1.5 py-0.5 font-mono text-[10.5px] text-ink-muted">
+            <kbd className="rounded bg-sunken px-1.5 py-0.5 font-mono text-[12px] text-ink-muted">
               ESC
             </kbd>
           </div>
@@ -213,7 +213,7 @@ export function CommandPalette() {
                         <Icon size={14.5} className="text-ink-muted" />
                         {a.label}
                       </span>
-                      {a.hint && <span className="font-mono text-[11px] text-ink-faint">{a.hint}</span>}
+                      {a.hint && <span className="font-mono text-[12px] text-ink-faint">{a.hint}</span>}
                     </Command.Item>
                   );
                 })}
@@ -257,7 +257,7 @@ export function CommandPalette() {
                         <div className="flex items-center gap-1.5">
                           <span className="truncate font-medium text-ink">{sh.title}</span>
                           {sh.page > 0 && (
-                            <span className="cure-tabular shrink-0 rounded bg-sunken px-1 py-0.2 text-[10px] text-ink-muted">
+                            <span className="cure-tabular shrink-0 rounded bg-sunken px-1 py-0.2 text-[12px] text-ink-muted">
                               P.{sh.page}
                             </span>
                           )}
@@ -307,7 +307,7 @@ export function CommandPalette() {
                         <Plus size={14.5} className="text-ink-muted" />
                         在当前白板新建卡片
                       </span>
-                      <span className="font-mono text-[11px] text-ink-faint">N</span>
+                      <span className="font-mono text-[12px] text-ink-faint">N</span>
                     </Command.Item>
                   )}
                   <Command.Item

@@ -355,7 +355,7 @@ export const MacroCanvasLayer = memo(function MacroCanvasLayer({
       // 4b. High-degree hub card titles (emerge early like capital cities on a map)
       if (hubCards.length > 0 && z >= 0.065) {
         hubCards.sort((a, b) => b.deg - a.deg);
-        ctx.font = `600 11.5px ${fontSans}`;
+        ctx.font = `600 12px ${fontSans}`;
         ctx.textAlign = 'center';
         const limit = Math.min(hubCards.length, 48);
         for (let i = 0; i < limit; i++) {
@@ -377,7 +377,7 @@ export const MacroCanvasLayer = memo(function MacroCanvasLayer({
 
       // 4c. Regular card titles once cards are wide enough to read comfortably
       if (z >= 0.14 && visPlacements.length <= 400) {
-        const fontSize = Math.max(10, Math.min(13, Math.round(z * 44)));
+        const fontSize = Math.max(12, Math.min(13, Math.round(z * 44)));
         ctx.font = `500 ${fontSize}px ${fontSans}`;
         ctx.fillStyle = pal.inkPrimary;
         ctx.textAlign = 'left';

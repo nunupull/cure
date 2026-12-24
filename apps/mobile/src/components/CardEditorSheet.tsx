@@ -120,7 +120,7 @@ export function CardEditorSheet() {
                 {leaf.title || '编辑卡片'}
               </span>
               {saveState !== 'idle' && (
-                <span className="shrink-0 rounded-full bg-sunken px-1.5 py-0.5 text-[10.5px] text-ink-muted">
+                <span className="shrink-0 rounded-full bg-sunken px-1.5 py-0.5 text-[12px] text-ink-muted">
                   {saveState === 'saving' ? '保存中' : '已保存'}
                 </span>
               )}

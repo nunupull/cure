@@ -182,7 +182,7 @@ export function WalletDeck() {
               <button
                 type="button"
                 onClick={() => setSyncSettingsOpen(true)}
-                className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium active:scale-95"
+                className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] font-medium active:scale-95"
                 style={{
                   backgroundColor:
                     connectionMode === 'lan' || connectionMode === 'cloud'
@@ -329,7 +329,7 @@ export function WalletDeck() {
                         </div>
                       </div>
                       {isActive && (
-                        <span className="shrink-0 rounded-full bg-[var(--accent-seal-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent-seal)]">
+                        <span className="shrink-0 rounded-full bg-[var(--accent-seal-soft)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--accent-seal)]">
                           当前
                         </span>
                       )}

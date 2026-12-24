@@ -650,7 +650,7 @@ export function App() {
               )}
             </span>
             {outboxCount > 0 && syncSession && (
-              <span className="cure-tabular text-[11px] text-ink-muted">{outboxCount}</span>
+              <span className="cure-tabular text-[12px] text-ink-muted">{outboxCount}</span>
             )}
           </button>
         </div>
@@ -664,7 +664,7 @@ export function App() {
             style={{ width: sidebarWidth }}
             className="cure-no-print cure-focus-fade relative flex shrink-0 flex-col border-r border-[var(--hairline)] bg-shell px-2 py-2.5 select-none"
           >
-            <div className="mb-1.5 flex items-center justify-between px-2.5 text-[11px] font-medium tracking-wider text-ink-muted uppercase">
+            <div className="mb-1.5 flex items-center justify-between px-2.5 text-[12px] font-medium tracking-wider text-ink-muted uppercase">
               <span>白板</span>
               <button
                 type="button"

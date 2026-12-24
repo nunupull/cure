@@ -750,7 +750,7 @@ function PdfPageCanvas({
 
       {ocrBusy && (
         <div
-          className="pointer-events-none absolute right-2 bottom-2 rounded-full bg-paper/90 px-2 py-0.5 text-[10.5px] text-ink-muted shadow-sm"
+          className="pointer-events-none absolute right-2 bottom-2 rounded-full bg-paper/90 px-2 py-0.5 text-[12px] text-ink-muted shadow-sm"
           style={{ zIndex: 5 }}
         >
           识别文字中…

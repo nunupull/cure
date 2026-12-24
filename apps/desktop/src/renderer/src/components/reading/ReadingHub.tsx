@@ -298,7 +298,7 @@ export function ReadingHub() {
           <div className="flex items-center justify-between gap-1">
             <h1 className="truncate text-[14px] font-semibold text-ink">书摘</h1>
             <div className="flex shrink-0 items-center gap-1">
-              <span className="cure-tabular text-[11px] text-ink-faint">{sources.size} 份</span>
+              <span className="cure-tabular text-[12px] text-ink-faint">{sources.size} 份</span>
               <button
                 type="button"
                 aria-label="收起资料列表"
@@ -315,7 +315,7 @@ export function ReadingHub() {
               type="button"
               disabled={importingDoc}
               onClick={() => void handleImportDocument()}
-              className="cure-wash inline-flex items-center justify-center gap-1 rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper px-1.5 py-1.5 text-[11.5px] font-medium whitespace-nowrap text-ink disabled:opacity-50"
+              className="cure-wash inline-flex items-center justify-center gap-1 rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper px-1.5 py-1.5 text-[12px] font-medium whitespace-nowrap text-ink disabled:opacity-50"
             >
               {importingDoc ? <Loader2 size={12.5} className="shrink-0 animate-spin" /> : <FileUp size={12.5} className="shrink-0" />}
               <span>导入文档</span>
@@ -323,13 +323,13 @@ export function ReadingHub() {
             <button
               type="button"
               onClick={() => setClipModalOpen(true)}
-              className="cure-wash inline-flex items-center justify-center gap-1 rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper px-1.5 py-1.5 text-[11.5px] font-medium whitespace-nowrap text-ink"
+              className="cure-wash inline-flex items-center justify-center gap-1 rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper px-1.5 py-1.5 text-[12px] font-medium whitespace-nowrap text-ink"
             >
               <Globe size={12.5} className="shrink-0" />
               <span>网页剪藏</span>
             </button>
           </div>
-          <div className="flex items-center gap-1 rounded-[var(--radius-xs)] bg-sunken p-0.5 text-[11.5px]">
+          <div className="flex items-center gap-1 rounded-[var(--radius-xs)] bg-sunken p-0.5 text-[12px]">
             {(['all', 'pdf', 'doc', 'web'] as const).map((k) => (
               <button
                 key={k}
@@ -393,7 +393,7 @@ export function ReadingHub() {
                         />
                         <span className="truncate text-[12.5px] font-medium text-ink">{src.title}</span>
                       </div>
-                      <div className="cure-tabular mt-0.5 flex items-center gap-1.5 text-[11px] text-ink-faint">
+                      <div className="cure-tabular mt-0.5 flex items-center gap-1.5 text-[12px] text-ink-faint">
                         <span>
                           {src.kind === 'pdf'
                             ? src.pageCount
@@ -540,7 +540,7 @@ export function ReadingHub() {
               高亮与摘录
             </span>
             <div className="flex items-center gap-1.5">
-              <span className="cure-tabular text-[11px] text-ink-faint">{activeAnnotations.length}</span>
+              <span className="cure-tabular text-[12px] text-ink-faint">{activeAnnotations.length}</span>
               <button
                 type="button"
                 aria-label="收起高亮与摘录"
@@ -576,7 +576,7 @@ export function ReadingHub() {
                         boxShadow: isActive ? '0 0 0 1.5px var(--accent-seal)' : 'var(--shadow-leaf)'
                       }}
                     >
-                      <div className="mb-1 flex items-center justify-between text-[11px] text-ink-faint">
+                      <div className="mb-1 flex items-center justify-between text-[12px] text-ink-faint">
                         <span className="cure-tabular">
                           {ann.page > 0 ? `第 ${ann.page} 页` : '正文'}
                           {ann.kind === 'pdf_area' ? ' · 区域' : ''}
@@ -622,7 +622,7 @@ export function ReadingHub() {
                             updateAnnotation(ann.id, { note: e.target.value });
                             setEditingNoteId(null);
                           }}
-                          className="mt-2 w-full resize-none rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-sunken/60 p-1.5 text-[11.5px] text-ink"
+                          className="mt-2 w-full resize-none rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-sunken/60 p-1.5 text-[12px] text-ink"
                         />
                       ) : (
                         <button
@@ -631,14 +631,14 @@ export function ReadingHub() {
                             e.stopPropagation();
                             setEditingNoteId(ann.id);
                           }}
-                          className="mt-1.5 block w-full text-left text-[11.5px] text-ink-muted hover:text-ink"
+                          className="mt-1.5 block w-full text-left text-[12px] text-ink-muted hover:text-ink"
                         >
                           {ann.note || '+ 添加批注'}
                         </button>
                       )}
 
                       <div
-                        className="mt-2 flex items-center gap-1 border-t border-[var(--hairline)] pt-1.5 text-[11px]"
+                        className="mt-2 flex items-center gap-1 border-t border-[var(--hairline)] pt-1.5 text-[12px]"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <button

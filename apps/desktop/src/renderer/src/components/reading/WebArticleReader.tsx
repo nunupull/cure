@@ -259,7 +259,7 @@ export function WebArticleReader({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink-muted">
               {source.kind === 'web' ? <Globe size={13} /> : <FileText size={13} />}
-              <span className="rounded bg-sunken px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-ink-secondary">
+              <span className="rounded bg-sunken px-1.5 py-0.5 font-mono text-[12px] font-medium text-ink-secondary">
                 {badge}
               </span>
               <span>{source.siteName || (source.kind === 'web' ? '网页剪藏' : '本地文档')}</span>
@@ -278,7 +278,7 @@ export function WebArticleReader({
               )}
             </div>
             {source.blobId && (
-              <div className="flex items-center gap-1.5 text-[11.5px]">
+              <div className="flex items-center gap-1.5 text-[12px]">
                 {isElectronEnv && (
                   <button
                     type="button"

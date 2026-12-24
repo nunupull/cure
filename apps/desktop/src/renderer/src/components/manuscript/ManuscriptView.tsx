@@ -215,7 +215,7 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
           )}
 
           {projection.hasSpineCycle && (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-xs)] bg-[var(--sem-warning-soft)] px-2 py-0.5 text-[11.5px] whitespace-nowrap text-[var(--sem-warning)]">
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-xs)] bg-[var(--sem-warning-soft)] px-2 py-0.5 text-[12px] whitespace-nowrap text-[var(--sem-warning)]">
               <AlertTriangle size={12} />
               顺序线存在环路，已按位置自动断环
             </span>
@@ -239,7 +239,7 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
       <div className="relative flex min-h-0 flex-1">
         {outlineOpen && (
           <aside className="cure-no-print w-56 shrink-0 overflow-y-auto border-r border-[var(--hairline)] bg-shell/60 px-2.5 py-3">
-            <div className="mb-2 px-2 text-[11px] font-medium tracking-wider text-ink-muted uppercase">
+            <div className="mb-2 px-2 text-[12px] font-medium tracking-wider text-ink-muted uppercase">
               笔记大纲（可调序）
             </div>
             {projection.chapters.map((chap) => (
@@ -266,7 +266,7 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
                         requestScrollToPlacement(item.placement.id);
                       }}
                     >
-                      <span className="cure-tabular mr-1.5 text-[11px] text-ink-faint">
+                      <span className="cure-tabular mr-1.5 text-[12px] text-ink-faint">
                         {item.index + 1}.
                       </span>
                       {item.leaf.title || '未命名卡片'}
@@ -381,7 +381,7 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
                               <button
                                 type="button"
                                 title="添加当前笔记专属过渡句（不改原卡片）"
-                                className="cure-wash rounded px-1.5 py-0.5 text-[11px] text-ink-muted"
+                                className="cure-wash rounded px-1.5 py-0.5 text-[12px] text-ink-muted"
                                 onClick={() =>
                                   setEditingBridgeId(
                                     editingBridgeId === item.placement.id ? null : item.placement.id
@@ -447,7 +447,7 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
 
                             {/* Live Yjs-bound editor (or sandboxed Interactive Leaf widget) */}
                             {item.leaf.createdBy === 'ai' && (
-                              <span className="mb-1 inline-flex items-center rounded bg-[var(--accent-indigo-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-indigo)]">
+                              <span className="mb-1 inline-flex items-center rounded bg-[var(--accent-indigo-soft)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--accent-indigo)]">
                                 AI 生成
                               </span>
                             )}
@@ -493,7 +493,7 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
                                     annotationId: item.leaf.sourceAnnotationId ?? undefined
                                   })
                                 }
-                                className="cure-no-print mt-1.5 inline-flex max-w-full items-center gap-1 rounded bg-[var(--accent-indigo-soft)] px-2 py-0.5 text-[11px] text-[var(--accent-indigo)] hover:underline"
+                                className="cure-no-print mt-1.5 inline-flex max-w-full items-center gap-1 rounded bg-[var(--accent-indigo-soft)] px-2 py-0.5 text-[12px] text-[var(--accent-indigo)] hover:underline"
                               >
                                 <BookOpen size={11} className="shrink-0" />
                                 <span className="truncate">
@@ -544,7 +544,7 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
             {/* Right-gutter Tufte-style Marginalia (visible when manuscript pane >= 960px) */}
             {allAsides.length > 0 && (
               <aside className="relative hidden w-[248px] shrink-0 @[960px]:block">
-                <div className="mb-3 text-[11px] font-medium tracking-wider text-ink-muted uppercase">
+                <div className="mb-3 text-[12px] font-medium tracking-wider text-ink-muted uppercase">
                   旁注
                 </div>
                 {allAsides.map(({ aside }) => (
@@ -582,14 +582,14 @@ function AsideCard({ aside }: { aside: ManuscriptAsideItem }) {
       style={{ backgroundColor: 'var(--leaf-bg)', boxShadow: 'var(--shadow-leaf)' }}
     >
       {aside.relationLabel && (
-        <div className="mb-1 text-[10.5px] font-semibold tracking-wide text-[var(--accent-seal)]">
+        <div className="mb-1 text-[12px] font-semibold tracking-wide text-[var(--accent-seal)]">
           {aside.relationLabel}
         </div>
       )}
       {aside.leaf.kind === 'widget' ? (
         <InteractiveLeafSandbox leaf={aside.leaf} />
       ) : aside.leaf.kind === 'asset' ? (
-        <Suspense fallback={<div className="py-1 text-[11.5px] text-ink-faint">载入中…</div>}>
+        <Suspense fallback={<div className="py-1 text-[12px] text-ink-faint">载入中…</div>}>
           <AssetCard leaf={aside.leaf} compact={false} />
         </Suspense>
       ) : (
@@ -604,7 +604,7 @@ function AsideCard({ aside }: { aside: ManuscriptAsideItem }) {
               annotationId: aside.leaf.sourceAnnotationId ?? undefined
             })
           }
-          className="cure-no-print mt-1.5 inline-flex max-w-full items-center gap-1 text-[10.5px] text-[var(--accent-indigo)] hover:underline"
+          className="cure-no-print mt-1.5 inline-flex max-w-full items-center gap-1 text-[12px] text-[var(--accent-indigo)] hover:underline"
         >
           <BookOpen size={10} className="shrink-0" />
           <span className="truncate">

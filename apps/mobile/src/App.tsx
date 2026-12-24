@@ -377,7 +377,7 @@ export function App() {
                           <h2 className="text-[13px] font-semibold tracking-tight text-ink-secondary">
                             {chapter.title}
                           </h2>
-                          <span className="cure-tabular rounded-full bg-sunken px-1.5 py-0.2 text-[10.5px] text-ink-muted">
+                          <span className="cure-tabular rounded-full bg-sunken px-1.5 py-0.2 text-[12px] text-ink-muted">
                             {chapter.items.length}
                           </span>
                         </div>
@@ -486,7 +486,7 @@ export function App() {
                     setRefilePlacementId(banner.placementId!);
                     clearBanner();
                   }}
-                  className="shrink-0 rounded-full bg-[var(--accent-seal-soft)] px-2.5 py-0.5 text-[11.5px] font-semibold text-[var(--accent-seal)]"
+                  className="shrink-0 rounded-full bg-[var(--accent-seal-soft)] px-2.5 py-0.5 text-[12px] font-semibold text-[var(--accent-seal)]"
                 >
                   改分组
                 </button>

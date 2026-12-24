@@ -207,7 +207,7 @@ export function LedgerView() {
               aria-label={`修改 ${row.leaf.title} 状态`}
               value={row.leaf.status}
               onChange={(e) => updateLeafMeta(row.leaf.id, { status: e.target.value as LeafStatus })}
-              className="cursor-pointer rounded-full border-none px-2.5 py-0.5 text-[11.5px] font-medium whitespace-nowrap"
+              className="cursor-pointer rounded-full border-none px-2.5 py-0.5 text-[12px] font-medium whitespace-nowrap"
               style={{ backgroundColor: meta.bg, color: meta.color }}
             >
               {LEAF_STATUS_LIST.map((st) => (
@@ -231,7 +231,7 @@ export function LedgerView() {
               {row.tags.map((t) => (
                 <span
                   key={t}
-                  className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-sunken px-2 py-0.5 text-[11px] whitespace-nowrap text-ink-secondary"
+                  className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-sunken px-2 py-0.5 text-[12px] whitespace-nowrap text-ink-secondary"
                 >
                   <button
                     type="button"
@@ -266,7 +266,7 @@ export function LedgerView() {
                     }
                   }}
                   placeholder="标签…"
-                  className="w-20 rounded-full border border-[var(--hairline-strong)] bg-paper px-2 py-0.5 text-[11px] text-ink"
+                  className="w-20 rounded-full border border-[var(--hairline-strong)] bg-paper px-2 py-0.5 text-[12px] text-ink"
                 />
               ) : (
                 <button
@@ -276,7 +276,7 @@ export function LedgerView() {
                     setAddingTagLeafId(row.leaf.id);
                     setTagDraft('');
                   }}
-                  className="cure-wash rounded-full px-1.5 py-0.5 text-[11px] text-ink-faint hover:text-ink"
+                  className="cure-wash rounded-full px-1.5 py-0.5 text-[12px] text-ink-faint hover:text-ink"
                 >
                   +
                 </button>
@@ -300,7 +300,7 @@ export function LedgerView() {
         cell: (info) => {
           const row = info.row.original;
           if (!row.sourceLabel || !row.leaf.sourceId) {
-            return <span className="text-[11.5px] text-ink-faint">—</span>;
+            return <span className="text-[12px] text-ink-faint">—</span>;
           }
           return (
             <button
@@ -311,7 +311,7 @@ export function LedgerView() {
                   annotationId: row.leaf.sourceAnnotationId ?? undefined
                 })
               }
-              className="inline-flex max-w-[160px] items-center gap-1 truncate rounded bg-[var(--accent-indigo-soft)] px-1.5 py-0.5 text-[11px] text-[var(--accent-indigo)] hover:underline"
+              className="inline-flex max-w-[160px] items-center gap-1 truncate rounded bg-[var(--accent-indigo-soft)] px-1.5 py-0.5 text-[12px] text-[var(--accent-indigo)] hover:underline"
             >
               <BookOpen size={11} className="shrink-0" />
               <span className="truncate">{row.sourceLabel}</span>
@@ -502,7 +502,7 @@ export function LedgerView() {
                     type="button"
                     aria-pressed={active}
                     onClick={() => setTagFilter((prev) => (prev === tag ? null : tag))}
-                    className="cure-wash cure-tabular shrink-0 rounded-full px-2 py-0.5 text-[11.5px] whitespace-nowrap"
+                    className="cure-wash cure-tabular shrink-0 rounded-full px-2 py-0.5 text-[12px] whitespace-nowrap"
                     style={{
                       backgroundColor: active ? 'var(--accent-seal-soft)' : 'var(--wash-subtle)',
                       color: active ? 'var(--accent-seal)' : 'var(--ink-secondary)'
@@ -516,7 +516,7 @@ export function LedgerView() {
                 <button
                   type="button"
                   onClick={() => setTagFilter(null)}
-                  className="ml-1 text-[11.5px] text-ink-muted hover:text-ink"
+                  className="ml-1 text-[12px] text-ink-muted hover:text-ink"
                 >
                   清除筛选
                 </button>
@@ -532,7 +532,7 @@ export function LedgerView() {
           <table className="w-full min-w-[780px] border-collapse text-left text-[13px]">
             <thead>
               {table.getHeaderGroups().map((hg) => (
-                <tr key={hg.id} className="border-b border-[var(--hairline-strong)] text-[11.5px] text-ink-muted">
+                <tr key={hg.id} className="border-b border-[var(--hairline-strong)] text-[12px] text-ink-muted">
                   {hg.headers.map((header) => (
                     <th key={header.id} className="px-3 py-2 font-medium whitespace-nowrap">
                       {header.isPlaceholder ? null : header.column.getCanSort() ? (
@@ -609,7 +609,7 @@ export function LedgerView() {
                   <div className="flex items-center gap-2">
                     <span className="h-2 w-2 rounded-full" style={{ backgroundColor: meta.dot }} />
                     <span className="text-[13px] font-semibold text-ink">{meta.label}</span>
-                    <span className="cure-tabular rounded-full bg-sunken px-1.5 py-0.5 text-[10.5px] text-ink-muted">
+                    <span className="cure-tabular rounded-full bg-sunken px-1.5 py-0.5 text-[12px] text-ink-muted">
                       {colRows.length}
                     </span>
                   </div>
@@ -660,7 +660,7 @@ export function LedgerView() {
                           {row.tags.slice(0, 3).map((t) => (
                             <span
                               key={t}
-                              className="rounded-full bg-sunken px-1.5 py-0.5 text-[10.5px] text-ink-secondary"
+                              className="rounded-full bg-sunken px-1.5 py-0.5 text-[12px] text-ink-secondary"
                             >
                               #{t}
                             </span>
@@ -674,7 +674,7 @@ export function LedgerView() {
                                   annotationId: row.leaf.sourceAnnotationId ?? undefined
                                 })
                               }
-                              className="inline-flex max-w-full items-center gap-0.5 truncate rounded bg-[var(--accent-indigo-soft)] px-1.5 py-0.5 text-[10.5px] text-[var(--accent-indigo)]"
+                              className="inline-flex max-w-full items-center gap-0.5 truncate rounded bg-[var(--accent-indigo-soft)] px-1.5 py-0.5 text-[12px] text-[var(--accent-indigo)]"
                             >
                               <BookOpen size={10} className="shrink-0" />
                               <span className="truncate">{row.sourceLabel}</span>
@@ -685,7 +685,7 @@ export function LedgerView() {
                     </div>
                   ))}
                   {colRows.length === 0 && (
-                    <div className="rounded-[var(--radius-sm)] border border-dashed border-[var(--hairline)] py-8 text-center text-[11.5px] text-ink-faint">
+                    <div className="rounded-[var(--radius-sm)] border border-dashed border-[var(--hairline)] py-8 text-center text-[12px] text-ink-faint">
                       拖入卡片至此列
                     </div>
                   )}

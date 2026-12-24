@@ -448,7 +448,7 @@ export function MindmapView({ deskId }: { deskId: string }) {
                     e.stopPropagation();
                     toggleCollapse(node.id);
                   }}
-                  className="cure-tabular absolute top-1/2 -right-3 flex h-5 min-w-5 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--hairline-strong)] bg-paper px-1 text-[10px] font-medium text-ink-secondary shadow-xs"
+                  className="cure-tabular absolute top-1/2 -right-3 flex h-5 min-w-5 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--hairline-strong)] bg-paper px-1 text-[12px] font-medium text-ink-secondary shadow-xs"
                 >
                   {node.collapsed ? node.hiddenChildCount : <ChevronRight size={10} />}
                 </button>
@@ -464,7 +464,7 @@ export function MindmapView({ deskId }: { deskId: string }) {
         className="cure-elevated cure-no-print absolute top-3.5 left-3.5 flex items-center gap-1 rounded-[var(--radius-sm)] px-2 py-1 text-[12px] text-ink-secondary"
         style={{ zIndex: 'var(--z-rail)' }}
       >
-        <span className="mr-1 px-1 text-[11px] font-medium text-ink-muted">
+        <span className="mr-1 px-1 text-[12px] font-medium text-ink-muted">
           脑图（与白板、笔记实时同步）
         </span>
         <div className="h-3.5 w-px bg-[var(--hairline-strong)]" />
@@ -520,7 +520,7 @@ export function MindmapView({ deskId }: { deskId: string }) {
       {/* Bottom-right zoom pill */}
       <div
         data-mm-ui="true"
-        className="cure-elevated cure-no-print cure-tabular absolute right-3.5 bottom-3 flex items-center gap-0.5 rounded-[var(--radius-sm)] px-1 py-0.5 text-[11.5px] text-ink-secondary"
+        className="cure-elevated cure-no-print cure-tabular absolute right-3.5 bottom-3 flex items-center gap-0.5 rounded-[var(--radius-sm)] px-1 py-0.5 text-[12px] text-ink-secondary"
         style={{ zIndex: 'var(--z-rail)' }}
       >
         <button

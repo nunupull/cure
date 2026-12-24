@@ -1,39 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
-  <defs>
-    <linearGradient id="tileBg" x1="256" y1="24" x2="256" y2="488" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#282522" />
-      <stop offset="100%" stop-color="#151311" />
-    </linearGradient>
-    <linearGradient id="tileRim" x1="256" y1="24" x2="256" y2="488" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#fff8ee" stop-opacity="0.18" />
-      <stop offset="45%" stop-color="#fff8ee" stop-opacity="0.06" />
-      <stop offset="100%" stop-color="#000000" stop-opacity="0.35" />
-    </linearGradient>
-    <linearGradient id="spineFill" x1="179" y1="120" x2="179" y2="392" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#fbf7f0" />
-      <stop offset="100%" stop-color="#e8e0d3" />
-    </linearGradient>
-    <linearGradient id="sealFill" x1="333" y1="120" x2="333" y2="238" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#e76a5d" />
-      <stop offset="100%" stop-color="#c63f34" />
-    </linearGradient>
-    <linearGradient id="cardFill" x1="333" y1="274" x2="333" y2="392" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#afa79b" />
-      <stop offset="100%" stop-color="#8b8378" />
-    </linearGradient>
-    <filter id="markShadow" x="96" y="104" width="320" height="320" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000000" flood-opacity="0.38" />
-    </filter>
-  </defs>
-
-  <!-- Squircle app tile -->
-  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#tileBg)" />
-  <rect x="26" y="26" width="460" height="460" rx="110" stroke="url(#tileRim)" stroke-width="4" />
-
-  <!-- Core Swiss-grid mark (118 + 36 + 118 = 272, centered at 256,256) -->
-  <g filter="url(#markShadow)">
-    <rect x="120" y="120" width="118" height="272" rx="40" fill="url(#spineFill)" />
-    <rect x="274" y="120" width="118" height="118" rx="36" fill="url(#sealFill)" />
-    <rect x="274" y="274" width="118" height="118" rx="36" fill="url(#cardFill)" />
-  </g>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none" data-icon-pack="foundry-2d-math">
+      <path d="M 164 38 C 164 29.32 158.68 24 150 24 L 73.94 24 C 67.78 24 61.33 26.67 56.97 31.03 L 31.03 56.97 C 26.67 61.33 24 67.78 24 73.94 L 24 182.06 C 24 188.22 26.67 194.67 31.03 199.03 L 56.97 224.97 C 61.33 229.33 67.78 232 73.94 232 L 212 232 C 221.92 232 228 225.92 228 216 L 228 184 C 228 174.08 221.92 168 212 168 L 106 168 C 98.56 168 94 163.44 94 156 L 94 100 C 94 92.56 98.56 88 106 88 L 150 88 C 158.68 88 164 82.68 164 74 Z" fill="#F5F0E6" stroke="#64748B" stroke-opacity="0.28" stroke-width="2.2"/>
+      <path d="M 94 140 L 136 168 L 94 168 Z" fill="#CBD5E1"/>
+      <path d="M 188 24 L 204 24 C 221.92 24 232 34.08 232 52 L 232 72 C 232 82.24 226.24 88 216 88 L 188 88 C 177.76 88 172 82.24 172 72 L 172 40 C 172 29.76 177.76 24 188 24 Z" fill="#D9483B"/>
+    </svg>

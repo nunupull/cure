@@ -183,7 +183,7 @@ export function DeskToolbar({ onImportFiles, onInsertUrl }: DeskToolbarProps) {
                 submitUrl();
               }}
             >
-              <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-ink-secondary">
+              <div className="flex items-center gap-1.5 text-[12px] font-medium text-ink-secondary">
                 <Globe size={12.5} className="text-ink-muted" />
                 <span>粘贴视频或网页链接</span>
               </div>
@@ -204,7 +204,7 @@ export function DeskToolbar({ onImportFiles, onInsertUrl }: DeskToolbarProps) {
                   放入
                 </button>
               </div>
-              <p className="text-[11px] leading-relaxed text-ink-faint">
+              <p className="text-[12px] leading-relaxed text-ink-faint">
                 支持图片、音视频、PDF/Office/EPUB 等任意文件，以及视频内嵌播放与网页链接。
               </p>
             </form>

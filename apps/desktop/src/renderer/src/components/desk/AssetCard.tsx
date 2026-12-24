@@ -202,7 +202,7 @@ export function AssetCard({ leaf, compact }: { leaf: Leaf; compact: boolean }) {
   if (compact) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-1.5 py-3 text-center">
-        <span className="rounded bg-sunken px-2 py-0.5 font-mono text-[11px] font-semibold text-ink-secondary">
+        <span className="rounded bg-sunken px-2 py-0.5 font-mono text-[12px] font-semibold text-ink-secondary">
           {badge}
         </span>
         <span className="line-clamp-3 text-[15px] font-semibold text-ink">{title}</span>
@@ -237,7 +237,7 @@ export function AssetCard({ leaf, compact }: { leaf: Leaf; compact: boolean }) {
         <button
           type="button"
           onClick={() => setEditingCaption(true)}
-          className="block w-full text-left text-[11.5px] leading-relaxed text-ink-muted hover:text-ink"
+          className="block w-full text-left text-[12px] leading-relaxed text-ink-muted hover:text-ink"
         >
           {asset.caption ? (
             <span className="whitespace-pre-wrap text-ink-secondary">{asset.caption}</span>
@@ -298,7 +298,7 @@ export function AssetCard({ leaf, compact }: { leaf: Leaf; compact: boolean }) {
             </div>
           )}
         </div>
-        <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-ink-faint">
+        <div className="mt-1.5 flex items-center justify-between gap-2 text-[12px] text-ink-faint">
           <span className="truncate" title={title}>
             {title}
           </span>
@@ -362,12 +362,12 @@ export function AssetCard({ leaf, compact }: { leaf: Leaf; compact: boolean }) {
             </div>
           )}
         </div>
-        <div className="mt-1.5 flex items-center justify-between gap-2 text-[11.5px] text-ink-muted">
+        <div className="mt-1.5 flex items-center justify-between gap-2 text-[12px] text-ink-muted">
           <span className="truncate font-medium text-ink" title={title}>
             {title}
           </span>
           <div className="flex shrink-0 items-center gap-1.5" onPointerDown={stopLeftPointer}>
-            {sizeText && <span className="cure-tabular text-[11px] text-ink-faint">{sizeText}</span>}
+            {sizeText && <span className="cure-tabular text-[12px] text-ink-faint">{sizeText}</span>}
             {isElectronEnv && asset.blobId && (
               <button
                 type="button"
@@ -397,7 +397,7 @@ export function AssetCard({ leaf, compact }: { leaf: Leaf; compact: boolean }) {
             <div className="truncate text-[13px] font-semibold text-ink" title={title}>
               {title}
             </div>
-            <div className="cure-tabular text-[11px] text-ink-faint">
+            <div className="cure-tabular text-[12px] text-ink-faint">
               {badge}
               {sizeText ? ` · ${sizeText}` : ''}
             </div>
@@ -407,7 +407,7 @@ export function AssetCard({ leaf, compact }: { leaf: Leaf; compact: boolean }) {
           {blobUrl ? (
             <audio src={blobUrl} controls preload="metadata" className="h-9 w-full" />
           ) : (
-            <div className="py-2 text-[11.5px] text-ink-faint">音频载入中…</div>
+            <div className="py-2 text-[12px] text-ink-faint">音频载入中…</div>
           )}
         </div>
         {captionBlock}
@@ -446,8 +446,8 @@ export function AssetCard({ leaf, compact }: { leaf: Leaf; compact: boolean }) {
             <div className="line-clamp-2 text-[13.5px] leading-snug font-semibold text-ink" title={title}>
               {title}
             </div>
-            <div className="cure-tabular mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-faint">
-              <span className="rounded bg-sunken px-1.5 py-0.2 font-mono text-[10px] font-medium text-ink-secondary">
+            <div className="cure-tabular mt-0.5 flex flex-wrap items-center gap-1.5 text-[12px] text-ink-faint">
+              <span className="rounded bg-sunken px-1.5 py-0.2 font-mono text-[12px] font-medium text-ink-secondary">
                 {badge}
               </span>
               {sizeText && <span>{sizeText}</span>}
@@ -463,7 +463,7 @@ export function AssetCard({ leaf, compact }: { leaf: Leaf; compact: boolean }) {
         )}
 
         <div
-          className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11.5px]"
+          className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[12px]"
           onPointerDown={stopLeftPointer}
         >
           {sourceId && (
@@ -518,7 +518,7 @@ export function AssetCard({ leaf, compact }: { leaf: Leaf; compact: boolean }) {
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1" onPointerDown={stopLeftPointer}>
-            <span className="rounded bg-sunken px-1.5 py-0.2 font-mono text-[10px] text-ink-secondary">
+            <span className="rounded bg-sunken px-1.5 py-0.2 font-mono text-[12px] text-ink-secondary">
               {(asset.language || badge).toUpperCase()}
             </span>
             <button
@@ -550,7 +550,7 @@ export function AssetCard({ leaf, compact }: { leaf: Leaf; compact: boolean }) {
 
         <pre
           onPointerDown={stopLeftPointer}
-          className={`mt-2 overflow-x-auto rounded-[var(--radius-xs)] bg-sunken/80 p-2.5 font-mono text-[11px] leading-relaxed text-ink select-text ${
+          className={`mt-2 overflow-x-auto rounded-[var(--radius-xs)] bg-sunken/80 p-2.5 font-mono text-[12px] leading-relaxed text-ink select-text ${
             codeExpanded ? 'max-h-72 overflow-y-auto' : 'max-h-48 overflow-hidden'
           }`}
         >
@@ -561,7 +561,7 @@ export function AssetCard({ leaf, compact }: { leaf: Leaf; compact: boolean }) {
             type="button"
             onPointerDown={stopLeftPointer}
             onClick={() => setCodeExpanded((v) => !v)}
-            className="mt-1 text-[11px] text-[var(--accent-indigo)] hover:underline"
+            className="mt-1 text-[12px] text-[var(--accent-indigo)] hover:underline"
           >
             {codeExpanded ? '收起代码' : `展开预览（共 ${lines.length} 行）`}
           </button>
@@ -617,7 +617,7 @@ export function AssetCard({ leaf, compact }: { leaf: Leaf; compact: boolean }) {
                   type="button"
                   title="收起播放器"
                   onClick={() => setEmbedPlaying(false)}
-                  className="absolute top-1.5 right-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[10.5px] text-white/90 hover:bg-black"
+                  className="absolute top-1.5 right-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[12px] text-white/90 hover:bg-black"
                 >
                   收起
                 </button>
@@ -651,9 +651,9 @@ export function AssetCard({ leaf, compact }: { leaf: Leaf; compact: boolean }) {
           </div>
           <div className="min-w-0 flex-1">
             <div className="line-clamp-2 text-[13.5px] leading-snug font-semibold text-ink">{title}</div>
-            <div className="flex items-center gap-1.5 truncate font-mono text-[11px] text-ink-faint">
+            <div className="flex items-center gap-1.5 truncate font-mono text-[12px] text-ink-faint">
               {videoEmbed && (
-                <span className="rounded bg-sunken px-1 py-0.2 font-sans text-[10px] text-ink-secondary">
+                <span className="rounded bg-sunken px-1 py-0.2 font-sans text-[12px] text-ink-secondary">
                   {videoEmbed.label}
                 </span>
               )}
@@ -665,7 +665,7 @@ export function AssetCard({ leaf, compact }: { leaf: Leaf; compact: boolean }) {
           <p className="mt-2 line-clamp-3 text-[12px] leading-relaxed text-ink-secondary">{asset.previewText}</p>
         )}
         <div
-          className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11.5px]"
+          className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[12px]"
           onPointerDown={stopLeftPointer}
         >
           {asset.url && /^https?:\/\//i.test(asset.url) && (
@@ -725,8 +725,8 @@ export function AssetCard({ leaf, compact }: { leaf: Leaf; compact: boolean }) {
           <div className="line-clamp-2 text-[13px] leading-snug font-semibold text-ink" title={title}>
             {title}
           </div>
-          <div className="cure-tabular mt-0.5 flex items-center gap-1.5 text-[11px] text-ink-faint">
-            <span className="rounded bg-sunken px-1.5 py-0.2 font-mono text-[10px] font-medium text-ink-secondary">
+          <div className="cure-tabular mt-0.5 flex items-center gap-1.5 text-[12px] text-ink-faint">
+            <span className="rounded bg-sunken px-1.5 py-0.2 font-mono text-[12px] font-medium text-ink-secondary">
               {badge}
             </span>
             {sizeText && <span>{sizeText}</span>}
@@ -734,7 +734,7 @@ export function AssetCard({ leaf, compact }: { leaf: Leaf; compact: boolean }) {
         </div>
       </div>
       <div
-        className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11.5px]"
+        className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[12px]"
         onPointerDown={stopLeftPointer}
       >
         {isElectronEnv && asset.blobId && (

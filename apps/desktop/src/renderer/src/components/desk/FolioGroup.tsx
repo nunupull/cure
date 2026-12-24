@@ -154,7 +154,7 @@ export const FolioGroup = memo(function FolioGroup({
             </span>
           )}
 
-          <span className="cure-tabular rounded-full border border-[var(--hairline)] bg-paper/70 px-1.5 py-0.25 text-[10.5px] font-medium text-ink-muted">
+          <span className="cure-tabular rounded-full border border-[var(--hairline)] bg-paper/70 px-1.5 py-0.25 text-[12px] font-medium text-ink-muted">
             {childCount}
           </span>
         </div>

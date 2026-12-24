@@ -100,7 +100,7 @@ export function MobilePairModal({ onClose }: { onClose: () => void }) {
             <span className="text-[13.5px] font-semibold text-ink">手机扫码直连</span>
             {info?.running && (
               <span
-                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[12px] font-medium"
                 style={{
                   backgroundColor:
                     info.connectedClients > 0 ? 'var(--sem-success-soft)' : 'var(--wash-subtle)',
@@ -151,7 +151,7 @@ export function MobilePairModal({ onClose }: { onClose: () => void }) {
                   onClick={() => void copyUrl()}
                   className="cure-wash flex w-full items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper px-3 py-2 text-left"
                 >
-                  <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ink-secondary">
+                  <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink-secondary">
                     {info.url}
                   </span>
                   <span className="shrink-0 text-ink-muted">
@@ -169,7 +169,7 @@ export function MobilePairModal({ onClose }: { onClose: () => void }) {
                         key={alt}
                         type="button"
                         onClick={() => void copyUrl(alt)}
-                        className="cure-wash rounded-full border border-[var(--hairline)] px-2.5 py-0.5 font-mono text-[11px] text-ink-muted"
+                        className="cure-wash rounded-full border border-[var(--hairline)] px-2.5 py-0.5 font-mono text-[12px] text-ink-muted"
                       >
                         备用：{host}
                       </button>
@@ -188,7 +188,7 @@ export function MobilePairModal({ onClose }: { onClose: () => void }) {
                   <RefreshCw size={12.5} className={rotating ? 'animate-spin' : ''} />
                   刷新配对码
                 </button>
-                <span className="text-[11.5px] text-ink-muted">
+                <span className="text-[12px] text-ink-muted">
                   手机扫码即直连本机数据
                 </span>
               </div>

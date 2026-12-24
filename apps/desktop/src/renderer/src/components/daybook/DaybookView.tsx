@@ -146,7 +146,7 @@ export function DaybookView() {
           </div>
         </div>
 
-        <div className="mb-1 grid grid-cols-7 text-center text-[11px] text-ink-faint">
+        <div className="mb-1 grid grid-cols-7 text-center text-[12px] text-ink-faint">
           {WEEKDAYS.map((w) => (
             <div key={w} className="py-1">
               {w}
@@ -209,7 +209,7 @@ export function DaybookView() {
         )}
 
         <div className="mt-5 flex-1 overflow-y-auto border-t border-[var(--hairline)] pt-3">
-          <div className="mb-2 text-[11px] font-medium tracking-wider text-ink-muted uppercase">
+          <div className="mb-2 text-[12px] font-medium tracking-wider text-ink-muted uppercase">
             近期日记
           </div>
           <div className="flex flex-col gap-0.5">
@@ -228,13 +228,13 @@ export function DaybookView() {
                   }}
                 >
                   <span className="cure-tabular font-medium">{iso}</span>
-                  <span className="truncate text-[11px] text-ink-faint">
+                  <span className="truncate text-[12px] text-ink-faint">
                     {leaf.plainText.slice(0, 18) || '空白'}
                   </span>
                 </button>
               ))}
             {daybookByDate.size === 0 && (
-              <p className="px-2 py-1 text-[11.5px] text-ink-faint">暂无日记记录</p>
+              <p className="px-2 py-1 text-[12px] text-ink-faint">暂无日记记录</p>
             )}
           </div>
         </div>
@@ -364,7 +364,7 @@ export function DaybookView() {
                           <span className="truncate text-[13.5px] font-medium text-ink">
                             {leaf.title || '未命名卡片'}
                           </span>
-                          <span className="cure-tabular shrink-0 text-[11px] text-ink-faint">
+                          <span className="cure-tabular shrink-0 text-[12px] text-ink-faint">
                             {timeStr}
                           </span>
                         </div>
@@ -377,7 +377,7 @@ export function DaybookView() {
                         {tags.slice(0, 2).map((t) => (
                           <span
                             key={t}
-                            className="rounded-full bg-sunken px-2 py-0.5 text-[11px] text-ink-secondary"
+                            className="rounded-full bg-sunken px-2 py-0.5 text-[12px] text-ink-secondary"
                           >
                             #{t}
                           </span>

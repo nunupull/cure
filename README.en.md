@@ -1,8 +1,9 @@
-# Cure
-
-A local-first knowledge and long-form writing workspace combining a 2D spatial whiteboard, real-time synced linear manuscripts, an offline-first mobile PWA, and a single-container self-hosted sync server.
-
-[简体中文](./README.md) · [Interactive Website & Mobile Sandbox](https://nunupull.github.io/cure/) · [Download Windows Release (v0.2.0)](https://github.com/nunupull/cure/releases/latest) · [Architecture](./docs/architecture.md)
+<div align="center">
+  <img src="apps/desktop/build/icon.svg" width="72" height="72" alt="">
+  <h1>Cure</h1>
+  <p>A local-first knowledge and long-form writing workspace combining a 2D spatial whiteboard, real-time synced linear manuscripts, an offline-first mobile PWA, and a single-container self-hosted sync server.</p>
+  <p><a href="./README.md">简体中文</a> · <a href="https://nunupull.github.io/cure/">Interactive Website &amp; Mobile Sandbox</a> · <a href="https://github.com/nunupull/cure/releases/latest">Download Windows Release (v0.2.0)</a> · <a href="./docs/architecture.md">Architecture</a></p>
+</div>
 
 Cure is an open-source (MIT) Electron desktop app and offline-first web/mobile companion built with TypeScript, React 19, Yjs CRDT, and Node 24's built-in `node:sqlite` (WAL mode, zero C++ native addon compilation). Whiteboard, split-view, continuous manuscript, and mind map are four live projections of the same local cards—backed by open Markdown (`.md`) and JSON Canvas 1.0 (`.canvas`) import/export.
 

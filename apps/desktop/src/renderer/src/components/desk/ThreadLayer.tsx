@@ -250,7 +250,7 @@ const ThreadItem = memo(function ThreadItem({
             textAnchor="middle"
             dominantBaseline="central"
             fill="var(--ink-primary)"
-            fontSize={11}
+            fontSize={12}
             fontWeight={500}
             fontFamily="var(--font-ui)"
           >

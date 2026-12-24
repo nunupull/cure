@@ -366,7 +366,7 @@ export function MobileFormatBar({
                   {newTag.trim() && (
                     <button
                       type="submit"
-                      className="rounded-full bg-[var(--accent-seal)] px-2.5 py-0.5 text-[11.5px] font-semibold text-[var(--ink-on-seal)]"
+                      className="rounded-full bg-[var(--accent-seal)] px-2.5 py-0.5 text-[12px] font-semibold text-[var(--ink-on-seal)]"
                     >
                       添加
                     </button>

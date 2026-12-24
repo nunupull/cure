@@ -145,7 +145,7 @@ export function JournalSheet() {
               <CalendarDays size={16} style={{ color: 'var(--accent-seal)' }} />
               <span className="text-[14.5px] font-semibold text-ink">日记</span>
               {saveState !== 'idle' && (
-                <span className="rounded-full bg-sunken px-2 py-0.5 text-[11px] text-ink-muted">
+                <span className="rounded-full bg-sunken px-2 py-0.5 text-[12px] text-ink-muted">
                   {saveState === 'saving' ? '保存中…' : '已保存'}
                 </span>
               )}
@@ -208,7 +208,7 @@ export function JournalSheet() {
 
             {dayCards.length > 0 && (
               <div className="mt-6 border-t border-[var(--hairline)] pt-4">
-                <div className="mb-2 text-[11.5px] font-medium text-ink-muted">
+                <div className="mb-2 text-[12px] font-medium text-ink-muted">
                   当日更新的卡片 · {dayCards.length}
                 </div>
                 <div className="flex flex-wrap gap-1.5">

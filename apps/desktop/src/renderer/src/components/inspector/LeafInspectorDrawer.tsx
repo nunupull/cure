@@ -104,14 +104,14 @@ export function LeafInspectorDrawer() {
         <h2 className="text-[14.5px] leading-snug font-semibold text-ink">
           {leaf.title || '未命名卡片'}
         </h2>
-        <p className="cure-tabular mt-0.5 text-[11px] text-ink-faint">
+        <p className="cure-tabular mt-0.5 text-[12px] text-ink-faint">
           更新于 {new Date(leaf.updatedAt).toLocaleString('zh-CN')}
         </p>
 
         {/* Source provenance */}
         {source && (
           <section className="mt-4">
-            <h3 className="mb-1.5 text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
+            <h3 className="mb-1.5 text-[12px] font-semibold tracking-wider text-ink-muted uppercase">
               文献来源
             </h3>
             <button
@@ -127,7 +127,7 @@ export function LeafInspectorDrawer() {
               <BookOpen size={14} style={{ color: 'var(--accent-indigo)' }} className="shrink-0" />
               <div className="min-w-0 flex-1">
                 <div className="truncate font-medium text-ink">{source.title}</div>
-                <div className="text-[11px] text-[var(--accent-indigo)]">
+                <div className="text-[12px] text-[var(--accent-indigo)]">
                   {source.kind === 'pdf' && leaf.sourcePage
                     ? `跳到第 ${leaf.sourcePage} 页原文 →`
                     : source.kind === 'web'
@@ -142,14 +142,14 @@ export function LeafInspectorDrawer() {
         {/* Status & tags */}
         <section className="mt-4 border-t border-[var(--hairline)] pt-3.5">
           <div className="mb-2 flex items-center justify-between">
-            <span className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
+            <span className="text-[12px] font-semibold tracking-wider text-ink-muted uppercase">
               状态与标签
             </span>
             <select
               aria-label="卡片状态"
               value={leaf.status}
               onChange={(e) => updateLeafMeta(leaf.id, { status: e.target.value as LeafStatus })}
-              className="rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper px-1.5 py-0.5 text-[11.5px] text-ink"
+              className="rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper px-1.5 py-0.5 text-[12px] text-ink"
             >
               {LEAF_STATUS_LIST.map((st) => (
                 <option key={st.id} value={st.id}>
@@ -162,7 +162,7 @@ export function LeafInspectorDrawer() {
             {mergedTags.map((t) => (
               <span
                 key={t}
-                className="inline-flex items-center gap-0.5 rounded-full bg-sunken px-2 py-0.5 text-[11px] text-ink-secondary"
+                className="inline-flex items-center gap-0.5 rounded-full bg-sunken px-2 py-0.5 text-[12px] text-ink-secondary"
               >
                 #{t}
                 {leaf.tags.includes(t) && (
@@ -187,7 +187,7 @@ export function LeafInspectorDrawer() {
                 }
               }}
               placeholder="+ 回车加标签"
-              className="w-24 rounded-full border border-dashed border-[var(--hairline-strong)] bg-transparent px-2 py-0.5 text-[11px] text-ink placeholder:text-ink-faint"
+              className="w-24 rounded-full border border-dashed border-[var(--hairline-strong)] bg-transparent px-2 py-0.5 text-[12px] text-ink placeholder:text-ink-faint"
             />
           </div>
         </section>
@@ -195,7 +195,7 @@ export function LeafInspectorDrawer() {
         {/* Appearances across desks */}
         <section className="mt-4 border-t border-[var(--hairline)] pt-3.5">
           <div className="mb-1.5 flex items-center justify-between">
-            <h3 className="text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
+            <h3 className="text-[12px] font-semibold tracking-wider text-ink-muted uppercase">
               出现位置（{appearances.length}）
             </h3>
             {activeDeskId && (
@@ -205,7 +205,7 @@ export function LeafInspectorDrawer() {
                   placeExistingLeafOnDesk(activeDeskId, leaf.id, 140, 140);
                   toast.success('已放入当前白板');
                 }}
-                className="cure-wash inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] text-ink-muted hover:text-ink"
+                className="cure-wash inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[12px] text-ink-muted hover:text-ink"
               >
                 <Plus size={11} />
                 放入当前白板
@@ -213,7 +213,7 @@ export function LeafInspectorDrawer() {
             )}
           </div>
           {appearances.length === 0 ? (
-            <p className="text-[11.5px] text-ink-faint">尚未放入任何白板。</p>
+            <p className="text-[12px] text-ink-faint">尚未放入任何白板。</p>
           ) : (
             <div className="flex flex-col gap-1">
               {appearances.map((p) => {
@@ -233,7 +233,7 @@ export function LeafInspectorDrawer() {
                       <LayoutDashboard size={12.5} className="shrink-0 text-ink-muted" />
                       <span className="truncate">{desk?.title ?? '未命名白板'}</span>
                     </span>
-                    <span className="shrink-0 rounded bg-sunken px-1.5 py-0.5 text-[10.5px] text-ink-muted">
+                    <span className="shrink-0 rounded bg-sunken px-1.5 py-0.5 text-[12px] text-ink-muted">
                       {ROLE_LABELS[p.flowRole]}
                     </span>
                   </button>
@@ -245,12 +245,12 @@ export function LeafInspectorDrawer() {
 
         {/* Incoming backlinks */}
         <section className="mt-4 border-t border-[var(--hairline)] pt-3.5">
-          <h3 className="mb-1.5 flex items-center gap-1 text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
+          <h3 className="mb-1.5 flex items-center gap-1 text-[12px] font-semibold tracking-wider text-ink-muted uppercase">
             <ArrowLeft size={11} />
             反向链接（{incoming.length}）
           </h3>
           {incoming.length === 0 ? (
-            <p className="text-[11.5px] text-ink-faint">暂无其他卡片通过 [[{leaf.title}]] 引用此卡片。</p>
+            <p className="text-[12px] text-ink-faint">暂无其他卡片通过 [[{leaf.title}]] 引用此卡片。</p>
           ) : (
             <div className="flex flex-col gap-1.5">
               {incoming.map((b, idx) => (
@@ -261,7 +261,7 @@ export function LeafInspectorDrawer() {
                   className="cure-wash rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper/75 px-2.5 py-2 text-left"
                 >
                   <div className="truncate font-medium text-ink">{b.sourceTitle}</div>
-                  <p className="mt-0.5 line-clamp-2 text-[11.5px] text-ink-muted">{b.snippet}</p>
+                  <p className="mt-0.5 line-clamp-2 text-[12px] text-ink-muted">{b.snippet}</p>
                 </button>
               ))}
             </div>
@@ -270,12 +270,12 @@ export function LeafInspectorDrawer() {
 
         {/* Outgoing wiki-links */}
         <section className="mt-4 border-t border-[var(--hairline)] pt-3.5">
-          <h3 className="mb-1.5 flex items-center gap-1 text-[11px] font-semibold tracking-wider text-ink-muted uppercase">
+          <h3 className="mb-1.5 flex items-center gap-1 text-[12px] font-semibold tracking-wider text-ink-muted uppercase">
             <ArrowRight size={11} />
             正向链接（{outgoing.length}）
           </h3>
           {outgoing.length === 0 ? (
-            <p className="text-[11.5px] text-ink-faint">在正文输入 [[卡片标题]] 即可建立双向链接。</p>
+            <p className="text-[12px] text-ink-faint">在正文输入 [[卡片标题]] 即可建立双向链接。</p>
           ) : (
             <div className="flex flex-col gap-1">
               {outgoing.map((o) =>
@@ -300,7 +300,7 @@ export function LeafInspectorDrawer() {
                     className="cure-wash flex items-center justify-between gap-2 rounded-[var(--radius-xs)] border border-dashed border-[var(--hairline-strong)] px-2 py-1 text-left text-ink-muted"
                   >
                     <span className="truncate">[[{o.target}]]</span>
-                    <span className="shrink-0 text-[10.5px] text-[var(--accent-seal)]">+ 创建</span>
+                    <span className="shrink-0 text-[12px] text-[var(--accent-seal)]">+ 创建</span>
                   </button>
                 )
               )}

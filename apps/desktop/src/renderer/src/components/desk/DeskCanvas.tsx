@@ -1933,7 +1933,7 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
                 aria-label={`笔触${s.label}`}
                 aria-pressed={inkSize === s.value}
                 onClick={() => setInkSize(s.value)}
-                className="cure-wash rounded-full px-1.5 py-0.5 text-[11px]"
+                className="cure-wash rounded-full px-1.5 py-0.5 text-[12px]"
                 style={{
                   backgroundColor: inkSize === s.value ? 'var(--wash-hover)' : undefined,
                   color: inkSize === s.value ? 'var(--ink-primary)' : undefined
@@ -1972,7 +1972,7 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
 
       {/* Subtle zoom pill */}
       <div
-        className="cure-elevated cure-focus-fade cure-no-print cure-tabular absolute right-3.5 bottom-3 flex items-center gap-0.5 rounded-[var(--radius-sm)] px-1 py-0.5 text-[11.5px] text-ink-secondary opacity-80 transition-opacity hover:opacity-100"
+        className="cure-elevated cure-focus-fade cure-no-print cure-tabular absolute right-3.5 bottom-3 flex items-center gap-0.5 rounded-[var(--radius-sm)] px-1 py-0.5 text-[12px] text-ink-secondary opacity-80 transition-opacity hover:opacity-100"
         style={{ zIndex: 'var(--z-rail)' }}
         onPointerDown={(e) => e.stopPropagation()}
       >

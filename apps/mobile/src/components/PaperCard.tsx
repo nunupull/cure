@@ -122,7 +122,7 @@ export function PaperCard({
       {swipeHint < -16 && (
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute top-1/2 right-4 flex -translate-y-1/2 items-center gap-1 rounded-full bg-[var(--accent-seal-soft)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--accent-seal)]"
+          className="pointer-events-none absolute top-1/2 right-4 flex -translate-y-1/2 items-center gap-1 rounded-full bg-[var(--accent-seal-soft)] px-2.5 py-1 text-[12px] font-medium text-[var(--accent-seal)]"
         >
           <MessageSquarePlus size={12.5} />
           <span>{asides.length > 0 ? '拉出旁注' : '挂旁注'}</span>
@@ -163,7 +163,7 @@ export function PaperCard({
                 haptic(8);
                 setFlipped(true);
               }}
-              className="absolute top-2.5 right-2.5 flex h-7 items-center gap-1 rounded-full px-2 text-[11px] text-ink-faint transition-colors active:bg-sunken"
+              className="absolute top-2.5 right-2.5 flex h-7 items-center gap-1 rounded-full px-2 text-[12px] text-ink-faint transition-colors active:bg-sunken"
             >
               {evidenceCount > 0 && <span className="cure-tabular font-medium">{evidenceCount}</span>}
               <RotateCw size={12.5} />
@@ -189,7 +189,7 @@ export function PaperCard({
                 {leaf.tags.map((t) => (
                   <span
                     key={t}
-                    className="rounded-full bg-sunken/80 px-2 py-0.5 text-[11px] text-ink-muted ring-1 ring-[var(--hairline)]"
+                    className="rounded-full bg-sunken/80 px-2 py-0.5 text-[12px] text-ink-muted ring-1 ring-[var(--hairline)]"
                   >
                     #{t}
                   </span>
@@ -218,7 +218,7 @@ export function PaperCard({
                     haptic(8);
                     setFlipped(false);
                   }}
-                  className="inline-flex items-center gap-1 rounded-full bg-sunken px-2.5 py-1 text-[11.5px] font-medium text-ink"
+                  className="inline-flex items-center gap-1 rounded-full bg-sunken px-2.5 py-1 text-[12px] font-medium text-ink"
                 >
                   <RotateCw size={11.5} />
                   翻回正面
@@ -240,14 +240,14 @@ export function PaperCard({
                     {source.title}
                     {leaf.sourcePage ? ` · 第 ${leaf.sourcePage} 页` : ''}
                   </span>
-                  <span className="shrink-0 text-[11px] opacity-80">阅读</span>
+                  <span className="shrink-0 text-[12px] opacity-80">阅读</span>
                 </button>
               )}
 
               {/* Backlinks & Outgoing links */}
               {(incomingLinks.length > 0 || outgoingLinks.length > 0) && (
                 <div className="space-y-1.5">
-                  <div className="flex items-center gap-1 text-[11px] font-medium text-ink-muted">
+                  <div className="flex items-center gap-1 text-[12px] font-medium text-ink-muted">
                     <Link2 size={11.5} />
                     <span>双链关联</span>
                   </div>
@@ -260,7 +260,7 @@ export function PaperCard({
                           setFlipped(false);
                           onJumpLeaf(b.sourceLeafId);
                         }}
-                        className="rounded-full bg-sunken px-2.5 py-1 text-[11.5px] text-ink-secondary ring-1 ring-[var(--hairline)]"
+                        className="rounded-full bg-sunken px-2.5 py-1 text-[12px] text-ink-secondary ring-1 ring-[var(--hairline)]"
                       >
                         ← {b.sourceTitle}
                       </button>
@@ -275,7 +275,7 @@ export function PaperCard({
                             setFlipped(false);
                             onJumpLeaf(o.resolvedLeafId!);
                           }}
-                          className="rounded-full bg-[var(--accent-indigo-soft)] px-2.5 py-1 text-[11.5px] text-[var(--accent-indigo)]"
+                          className="rounded-full bg-[var(--accent-indigo-soft)] px-2.5 py-1 text-[12px] text-[var(--accent-indigo)]"
                         >
                           → {o.targetTitle}
                         </button>
@@ -286,7 +286,7 @@ export function PaperCard({
 
               {/* Role selector */}
               <div className="space-y-1.5">
-                <div className="text-[11px] font-medium text-ink-muted">笔记角色</div>
+                <div className="text-[12px] font-medium text-ink-muted">笔记角色</div>
                 <div className="grid grid-cols-3 gap-1.5">
                   {ROLE_OPTIONS.map((opt) => {
                     const Icon = opt.icon;
@@ -317,7 +317,7 @@ export function PaperCard({
               {/* Group mover */}
               {folios.length > 0 && (
                 <div className="space-y-1.5">
-                  <div className="flex items-center gap-1 text-[11px] font-medium text-ink-muted">
+                  <div className="flex items-center gap-1 text-[12px] font-medium text-ink-muted">
                     <FolderOpen size={11.5} />
                     <span>所属分组</span>
                   </div>
@@ -332,7 +332,7 @@ export function PaperCard({
                             onMoveFolio(f.id);
                             setFlipped(false);
                           }}
-                          className="max-w-full truncate rounded-full px-2.5 py-1 text-[11.5px] font-medium"
+                          className="max-w-full truncate rounded-full px-2.5 py-1 text-[12px] font-medium"
                           style={{
                             backgroundColor: active ? 'var(--accent-seal)' : 'var(--surface-sunken)',
                             color: active ? 'var(--ink-on-seal)' : 'var(--ink-secondary)'
@@ -401,7 +401,7 @@ export function PaperCard({
               style={{ backgroundColor: 'var(--accent-seal)' }}
             />
             <span
-              className="cure-tabular text-[10px] leading-none font-bold"
+              className="cure-tabular text-[12px] leading-none font-bold"
               style={{ color: 'var(--accent-seal)' }}
             >
               {asides.length}

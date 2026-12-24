@@ -401,7 +401,7 @@ export function SyncSettingsModal() {
         <div className="flex max-h-[76vh] flex-col gap-5 overflow-y-auto px-5 py-4 text-[13px]">
           {/* Appearance */}
           <section>
-            <h3 className="mb-2 text-[11.5px] font-semibold tracking-wider text-ink-muted uppercase">
+            <h3 className="mb-2 text-[12px] font-semibold tracking-wider text-ink-muted uppercase">
               外观与排版
             </h3>
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] bg-sunken/70 p-3">
@@ -469,7 +469,7 @@ export function SyncSettingsModal() {
               </label>
             </div>
             <div className="mt-3 rounded-[var(--radius-md)] bg-sunken/70 p-3">
-              <div className="mb-1.5 text-[11.5px] font-medium text-ink-secondary">
+              <div className="mb-1.5 text-[12px] font-medium text-ink-secondary">
                 界面入口（未勾选时仍可通过 Ctrl+K 或快捷键唤出）
               </div>
               <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-[12px] text-ink-secondary">
@@ -499,7 +499,7 @@ export function SyncSettingsModal() {
 
           {/* Self-hosted sync */}
           <section>
-            <h3 className="mb-2 flex items-center gap-1.5 text-[11.5px] font-semibold tracking-wider text-ink-muted uppercase">
+            <h3 className="mb-2 flex items-center gap-1.5 text-[12px] font-semibold tracking-wider text-ink-muted uppercase">
               <Cloud size={13.5} />
               {isE2eeActive ? '自托管同步（端到端加密）' : '自托管同步（默认明文）'}
             </h3>
@@ -510,13 +510,13 @@ export function SyncSettingsModal() {
                   {isE2eeActive ? (
                     <strong className="inline-flex items-center gap-1 text-ink">
                       <Lock size={11.5} className="text-[var(--accent-seal)]" />
-                      端到端加密（指纹 <code className="text-[11px]">{session?.e2ee?.keyId}</code>）
+                      端到端加密（指纹 <code className="text-[12px]">{session?.e2ee?.keyId}</code>）
                     </strong>
                   ) : (
                     <strong className="text-ink">明文（默认）</strong>
                   )}
                 </span>
-                <span className="cure-tabular rounded-full bg-paper px-2 py-0.5 text-[11px] text-ink-muted">
+                <span className="cure-tabular rounded-full bg-paper px-2 py-0.5 text-[12px] text-ink-muted">
                   待同步队列：{outboxCount}
                 </span>
               </div>
@@ -526,7 +526,7 @@ export function SyncSettingsModal() {
                   <div className="flex items-center justify-between gap-2 rounded-[var(--radius-xs)] bg-paper px-3 py-2 text-[12.5px]">
                     <div className="min-w-0">
                       <div className="font-medium text-ink">已连接：{session.username}</div>
-                      <div className="truncate font-mono text-[11px] text-ink-muted">
+                      <div className="truncate font-mono text-[12px] text-ink-muted">
                         {session.serverUrl} · 状态：
                         {syncState.status === 'syncing'
                           ? '同步中'
@@ -572,7 +572,7 @@ export function SyncSettingsModal() {
                   </div>
 
                   {syncState.lastError && (
-                    <div className="rounded-[var(--radius-xs)] bg-[var(--sem-danger-soft)] px-2.5 py-1.5 text-[11.5px] text-[var(--sem-danger)]">
+                    <div className="rounded-[var(--radius-xs)] bg-[var(--sem-danger-soft)] px-2.5 py-1.5 text-[12px] text-[var(--sem-danger)]">
                       {syncState.lastError}
                     </div>
                   )}
@@ -607,12 +607,12 @@ export function SyncSettingsModal() {
                             value={e2eeSalt}
                             onChange={(e) => setE2eeSalt(e.target.value)}
                             placeholder="密钥盐值（多设备需一致）"
-                            className="min-w-0 flex-1 rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper px-2 py-1 font-mono text-[11px] text-ink"
+                            className="min-w-0 flex-1 rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper px-2 py-1 font-mono text-[12px] text-ink"
                           />
                           <button
                             type="button"
                             onClick={() => setE2eeSalt(generateSaltBase64())}
-                            className="cure-wash shrink-0 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] px-2 py-1 text-[11px] text-ink"
+                            className="cure-wash shrink-0 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] px-2 py-1 text-[12px] text-ink"
                           >
                             重新生成
                           </button>
@@ -625,7 +625,7 @@ export function SyncSettingsModal() {
                             <Copy size={12} />
                           </button>
                         </div>
-                        <p className="text-[11px] leading-relaxed text-ink-muted">
+                        <p className="text-[12px] leading-relaxed text-ink-muted">
                           密钥仅在本机生成，不会上传到服务器。多台设备同步时请填写相同的口令与盐值。
                         </p>
                         <div className="flex items-center justify-end gap-2">
@@ -634,7 +634,7 @@ export function SyncSettingsModal() {
                               type="button"
                               disabled={savingE2ee}
                               onClick={() => void handleSaveConnectedE2ee(false)}
-                              className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] px-2.5 py-1 text-[11.5px] text-ink-secondary disabled:opacity-50"
+                              className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] px-2.5 py-1 text-[12px] text-ink-secondary disabled:opacity-50"
                             >
                               <ShieldOff size={12} />
                               切回明文
@@ -644,7 +644,7 @@ export function SyncSettingsModal() {
                             type="button"
                             disabled={savingE2ee}
                             onClick={() => void handleSaveConnectedE2ee(true)}
-                            className="rounded-[var(--radius-xs)] bg-[var(--accent-seal)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)] disabled:opacity-50"
+                            className="rounded-[var(--radius-xs)] bg-[var(--accent-seal)] px-2.5 py-1 text-[12px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)] disabled:opacity-50"
                           >
                             {savingE2ee ? '生成密钥中…' : isE2eeActive ? '更新口令' : '启用加密'}
                           </button>
@@ -667,7 +667,7 @@ export function SyncSettingsModal() {
                       {devicesOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                     </button>
                     {devicesOpen && (
-                      <div className="flex flex-col gap-1.5 border-t border-[var(--hairline)] px-3 py-2 text-[11.5px]">
+                      <div className="flex flex-col gap-1.5 border-t border-[var(--hairline)] px-3 py-2 text-[12px]">
                         {devicesLoading ? (
                           <div className="py-1 text-ink-muted">正在读取设备列表…</div>
                         ) : devices.length === 0 ? (
@@ -685,17 +685,17 @@ export function SyncSettingsModal() {
                                   <div className="flex items-center gap-1.5 truncate font-medium text-ink">
                                     <span className="truncate">{d.name}</span>
                                     {isSelf && (
-                                      <span className="shrink-0 rounded bg-paper px-1.5 py-0.2 text-[10px] text-[var(--accent-indigo)]">
+                                      <span className="shrink-0 rounded bg-paper px-1.5 py-0.2 text-[12px] text-[var(--accent-indigo)]">
                                         当前
                                       </span>
                                     )}
                                     {isRevoked && (
-                                      <span className="shrink-0 rounded bg-[var(--sem-danger-soft)] px-1.5 py-0.2 text-[10px] text-[var(--sem-danger)]">
+                                      <span className="shrink-0 rounded bg-[var(--sem-danger-soft)] px-1.5 py-0.2 text-[12px] text-[var(--sem-danger)]">
                                         已注销
                                       </span>
                                     )}
                                   </div>
-                                  <div className="truncate font-mono text-[10.5px] text-ink-muted">
+                                  <div className="truncate font-mono text-[12px] text-ink-muted">
                                     最近活跃：{new Date(d.last_seen_at).toLocaleString()}
                                   </div>
                                 </div>
@@ -703,7 +703,7 @@ export function SyncSettingsModal() {
                                   <button
                                     type="button"
                                     onClick={() => void handleRevokeDevice(d)}
-                                    className="cure-wash inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] px-2 py-0.5 text-[11px] text-ink-secondary hover:text-[var(--sem-danger)]"
+                                    className="cure-wash inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] px-2 py-0.5 text-[12px] text-ink-secondary hover:text-[var(--sem-danger)]"
                                   >
                                     <Trash2 size={11} />
                                     踢出
@@ -765,7 +765,7 @@ export function SyncSettingsModal() {
                   </div>
                   {connResult && (
                     <div
-                      className="rounded-[var(--radius-xs)] px-2.5 py-1 text-[11.5px]"
+                      className="rounded-[var(--radius-xs)] px-2.5 py-1 text-[12px]"
                       style={{
                         backgroundColor: connResult.ok
                           ? 'var(--sem-success-soft)'
@@ -826,12 +826,12 @@ export function SyncSettingsModal() {
                             value={e2eeSalt}
                             onChange={(e) => setE2eeSalt(e.target.value)}
                             placeholder="密钥盐值（多设备需一致）"
-                            className="min-w-0 flex-1 rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper px-2 py-1 font-mono text-[11px] text-ink"
+                            className="min-w-0 flex-1 rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper px-2 py-1 font-mono text-[12px] text-ink"
                           />
                           <button
                             type="button"
                             onClick={() => setE2eeSalt(generateSaltBase64())}
-                            className="cure-wash shrink-0 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] px-2 py-1 text-[11px] text-ink"
+                            className="cure-wash shrink-0 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] px-2 py-1 text-[12px] text-ink"
                           >
                             生成
                           </button>
@@ -844,7 +844,7 @@ export function SyncSettingsModal() {
                             <Copy size={12} />
                           </button>
                         </div>
-                        <p className="text-[11px] leading-relaxed text-ink-muted">
+                        <p className="text-[12px] leading-relaxed text-ink-muted">
                           口令与盐值仅保存在本机钥匙串，遗失后服务器无法代为恢复。
                         </p>
                       </div>
@@ -869,7 +869,7 @@ export function SyncSettingsModal() {
                   </div>
                 </form>
               )}
-              <p className="mt-2 text-[11.5px] leading-relaxed text-ink-muted">
+              <p className="mt-2 text-[12px] leading-relaxed text-ink-muted">
                 支持连接自建同步服务（单 Docker 容器即可部署，详见{' '}
                 <code>apps/sync-server/docker-compose.yml</code>）。离线编辑会在联网后自动合并，附件按内容自动去重。
               </p>
@@ -878,7 +878,7 @@ export function SyncSettingsModal() {
 
           {/* Optional local hybrid semantic search (E2EE-compatible) */}
           <section>
-            <h3 className="mb-2 flex items-center gap-1.5 text-[11.5px] font-semibold tracking-wider text-ink-muted uppercase">
+            <h3 className="mb-2 flex items-center gap-1.5 text-[12px] font-semibold tracking-wider text-ink-muted uppercase">
               <Search size={13.5} />
               本地语义搜索（可选，兼容端到端加密）
             </h3>
@@ -900,7 +900,7 @@ export function SyncSettingsModal() {
                   {embedBusy ? '索引中…' : '保存并索引'}
                 </button>
               </div>
-              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted">
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[12px] text-ink-muted">
                 <span className="min-w-0 flex-1 leading-relaxed">
                   复用 AI 助手接口设置（<code className="font-mono break-all">{aiBaseUrl}</code>），索引仅保存在本机。
                 </span>
@@ -913,10 +913,10 @@ export function SyncSettingsModal() {
                 )}
               </div>
               {!isElectronEnv && (
-                <p className="mt-1 text-[11px] text-ink-muted">仅桌面端支持本地语义搜索。</p>
+                <p className="mt-1 text-[12px] text-ink-muted">仅桌面端支持本地语义搜索。</p>
               )}
               {embedStatus?.lastError && (
-                <div className="mt-1.5 rounded-[var(--radius-xs)] bg-[var(--sem-danger-soft)] px-2.5 py-1 text-[11px] text-[var(--sem-danger)]">
+                <div className="mt-1.5 rounded-[var(--radius-xs)] bg-[var(--sem-danger-soft)] px-2.5 py-1 text-[12px] text-[var(--sem-danger)]">
                   {embedStatus.lastError}
                 </div>
               )}
@@ -925,11 +925,11 @@ export function SyncSettingsModal() {
 
           {/* Local vault & bidirectional open export/import */}
           <section>
-            <h3 className="mb-2 flex items-center gap-1.5 text-[11.5px] font-semibold tracking-wider text-ink-muted uppercase">
+            <h3 className="mb-2 flex items-center gap-1.5 text-[12px] font-semibold tracking-wider text-ink-muted uppercase">
               <HardDrive size={13.5} />
               本地存储与导入导出
             </h3>
-            <div className="mb-2.5 truncate rounded-[var(--radius-xs)] bg-sunken/70 px-3 py-2 font-mono text-[11.5px] text-ink-secondary">
+            <div className="mb-2.5 truncate rounded-[var(--radius-xs)] bg-sunken/70 px-3 py-2 font-mono text-[12px] text-ink-secondary">
               {vaultPath}
             </div>
             <div className="flex flex-wrap gap-2">
@@ -984,15 +984,15 @@ export function SyncSettingsModal() {
                     本地文件夹同步（可选）
                   </div>
                   {!isElectronEnv ? (
-                    <p className="mt-0.5 text-[11px] text-ink-muted">
+                    <p className="mt-0.5 text-[12px] text-ink-muted">
                       仅桌面端支持与本地文件夹的 Markdown / .canvas 双向同步。
                     </p>
                   ) : mirrorStatus?.enabled ? (
                     <div className="mt-0.5 space-y-0.5">
-                      <div className="truncate font-mono text-[11px] text-ink-secondary" title={mirrorStatus.dir ?? ''}>
+                      <div className="truncate font-mono text-[12px] text-ink-secondary" title={mirrorStatus.dir ?? ''}>
                         {mirrorStatus.dir}
                       </div>
-                      <div className="cure-tabular text-[11px] text-ink-muted">
+                      <div className="cure-tabular text-[12px] text-ink-muted">
                         已同步 {mirrorStatus.leafCount} 张卡片 / {mirrorStatus.deskCount} 个白板
                         {mirrorStatus.lastSyncedAt
                           ? ` · ${new Date(mirrorStatus.lastSyncedAt).toLocaleTimeString()}`
@@ -1000,7 +1000,7 @@ export function SyncSettingsModal() {
                       </div>
                     </div>
                   ) : (
-                    <p className="mt-0.5 text-[11px] text-ink-muted">
+                    <p className="mt-0.5 text-[12px] text-ink-muted">
                       将卡片与白板实时同步为标准 .md 与 .canvas 文件；外部编辑会自动回写，且不改动目录中原有的其他文件。
                     </p>
                   )}
@@ -1013,7 +1013,7 @@ export function SyncSettingsModal() {
                           type="button"
                           disabled={mirrorBusy}
                           onClick={() => void handleSyncMirrorNow()}
-                          className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1 text-[11.5px] text-ink disabled:opacity-50"
+                          className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1 text-[12px] text-ink disabled:opacity-50"
                         >
                           <RefreshCw size={11.5} className={mirrorBusy ? 'animate-spin' : ''} />
                           立即同步
@@ -1022,7 +1022,7 @@ export function SyncSettingsModal() {
                           type="button"
                           disabled={mirrorBusy}
                           onClick={() => void handleDisableMirror()}
-                          className="cure-wash rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1 text-[11.5px] text-ink-secondary hover:text-[var(--sem-danger)] disabled:opacity-50"
+                          className="cure-wash rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1 text-[12px] text-ink-secondary hover:text-[var(--sem-danger)] disabled:opacity-50"
                         >
                           停止
                         </button>
@@ -1032,7 +1032,7 @@ export function SyncSettingsModal() {
                         type="button"
                         disabled={mirrorBusy}
                         onClick={() => void handlePickMirror()}
-                        className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1 text-[11.5px] text-ink disabled:opacity-50"
+                        className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1 text-[12px] text-ink disabled:opacity-50"
                       >
                         <FolderOpen size={11.5} />
                         选择同步文件夹
@@ -1042,7 +1042,7 @@ export function SyncSettingsModal() {
                 )}
               </div>
               {mirrorStatus?.lastError && (
-                <div className="mt-1.5 rounded-[var(--radius-xs)] bg-[var(--sem-danger-soft)] px-2.5 py-1 text-[11px] text-[var(--sem-danger)]">
+                <div className="mt-1.5 rounded-[var(--radius-xs)] bg-[var(--sem-danger-soft)] px-2.5 py-1 text-[12px] text-[var(--sem-danger)]">
                   {mirrorStatus.lastError}
                 </div>
               )}

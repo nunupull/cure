@@ -75,7 +75,7 @@ export function LeafLibrary() {
                   </p>
                 </div>
 
-                <div className="mt-4 flex items-center justify-between gap-2 border-t border-[var(--hairline)] pt-2.5 text-[11.5px] text-ink-muted">
+                <div className="mt-4 flex items-center justify-between gap-2 border-t border-[var(--hairline)] pt-2.5 text-[12px] text-ink-muted">
                   <span className="truncate">
                     {deskNames.length > 0 ? `位于：${deskNames.join('、')}` : '未放入白板'}
                   </span>

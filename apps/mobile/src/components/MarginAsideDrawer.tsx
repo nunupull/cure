@@ -86,7 +86,7 @@ export function MarginAsideDrawer({
 
             <div className="flex items-center justify-between border-b border-[var(--hairline)] px-4 py-3.5">
               <div className="min-w-0 pr-2">
-                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--accent-seal)]">
+                <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--accent-seal)]">
                   <span>旁注纸签</span>
                   <span className="cure-tabular rounded-full bg-[var(--accent-seal-soft)] px-1.5 py-0.2">
                     {asides.length}
@@ -123,7 +123,7 @@ export function MarginAsideDrawer({
                     <button
                       type="button"
                       onClick={() => onEditAside(leaf.id)}
-                      className="inline-flex items-center gap-1 rounded-full bg-sunken/80 px-2.5 py-1 text-[11.5px] text-ink-secondary"
+                      className="inline-flex items-center gap-1 rounded-full bg-sunken/80 px-2.5 py-1 text-[12px] text-ink-secondary"
                     >
                       <Edit3 size={11} />
                       编辑

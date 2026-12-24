@@ -194,14 +194,14 @@ export function AssistantDrawer() {
                 key={p.label}
                 type="button"
                 onClick={() => setConfig((c) => ({ ...c, baseUrl: p.baseUrl, model: p.model }))}
-                className="cure-wash rounded-full border border-[var(--hairline)] bg-paper px-2 py-0.5 text-[11px] text-ink-secondary"
+                className="cure-wash rounded-full border border-[var(--hairline)] bg-paper px-2 py-0.5 text-[12px] text-ink-secondary"
               >
                 {p.label}
               </button>
             ))}
           </div>
           <label className="flex flex-col gap-0.5">
-            <span className="text-[11px] text-ink-muted">Base URL（OpenAI 兼容）</span>
+            <span className="text-[12px] text-ink-muted">Base URL（OpenAI 兼容）</span>
             <input
               value={config.baseUrl}
               onChange={(e) => setConfig((c) => ({ ...c, baseUrl: e.target.value }))}
@@ -210,7 +210,7 @@ export function AssistantDrawer() {
           </label>
           <div className="grid grid-cols-2 gap-2">
             <label className="flex flex-col gap-0.5">
-              <span className="text-[11px] text-ink-muted">模型名称</span>
+              <span className="text-[12px] text-ink-muted">模型名称</span>
               <input
                 value={config.model}
                 onChange={(e) => setConfig((c) => ({ ...c, model: e.target.value }))}
@@ -218,7 +218,7 @@ export function AssistantDrawer() {
               />
             </label>
             <label className="flex flex-col gap-0.5">
-              <span className="text-[11px] text-ink-muted">API Key（本地加密）</span>
+              <span className="text-[12px] text-ink-muted">API Key（本地加密）</span>
               <input
                 type="password"
                 value={config.apiKey}
@@ -228,7 +228,7 @@ export function AssistantDrawer() {
               />
             </label>
           </div>
-          <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+          <div className="grid grid-cols-3 gap-1.5 text-[12px]">
             <label className="flex flex-col gap-0.5">
               <span className="text-ink-muted">步数上限</span>
               <input
@@ -265,7 +265,7 @@ export function AssistantDrawer() {
           </div>
 
           <div className="flex items-center justify-between border-t border-[var(--hairline)] pt-2">
-            <span className="flex items-center gap-1 text-[11px] text-ink-muted">
+            <span className="flex items-center gap-1 text-[12px] text-ink-muted">
               <Terminal size={11.5} />
               {bridge.running ? `本地桥接 :${bridge.port}` : '桥接仅桌面端启用'}
             </span>
@@ -273,7 +273,7 @@ export function AssistantDrawer() {
               <button
                 type="button"
                 onClick={() => void copyMcpConfig()}
-                className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper px-2 py-0.5 text-[11px] text-ink-secondary"
+                className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper px-2 py-0.5 text-[12px] text-ink-secondary"
               >
                 <Copy size={10.5} />
                 MCP 配置
@@ -281,7 +281,7 @@ export function AssistantDrawer() {
               <button
                 type="button"
                 onClick={() => void handleSaveConfig()}
-                className="rounded-[var(--radius-xs)] bg-[var(--accent-seal)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink-on-seal)]"
+                className="rounded-[var(--radius-xs)] bg-[var(--accent-seal)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--ink-on-seal)]"
               >
                 保存
               </button>
@@ -312,7 +312,7 @@ export function AssistantDrawer() {
             <button
               type="button"
               onClick={() => setShowConfig(true)}
-              className="mt-2 text-left text-[11.5px] text-[var(--accent-indigo)] hover:underline"
+              className="mt-2 text-left text-[12px] text-[var(--accent-indigo)] hover:underline"
             >
               配置模型 / 复制外部 MCP 接入配置 →
             </button>
@@ -331,7 +331,7 @@ export function AssistantDrawer() {
                 }`}
               >
                 {t.steps && t.steps.length > 0 && (
-                  <div className="mb-2 flex flex-col gap-1 border-b border-[var(--hairline)] pb-1.5 text-[11px]">
+                  <div className="mb-2 flex flex-col gap-1 border-b border-[var(--hairline)] pb-1.5 text-[12px]">
                     {t.steps.map((st, idx) => (
                       <div key={idx} className="flex items-center gap-1.5 text-ink-muted">
                         {st.ok ? (
@@ -339,8 +339,8 @@ export function AssistantDrawer() {
                         ) : (
                           <XCircle size={11} style={{ color: 'var(--sem-danger)' }} className="shrink-0" />
                         )}
-                        <code className="truncate font-mono text-[10.5px] text-ink-secondary">{st.tool}</code>
-                        <span className="shrink-0 rounded bg-sunken px-1 text-[9.5px]">
+                        <code className="truncate font-mono text-[12px] text-ink-secondary">{st.tool}</code>
+                        <span className="shrink-0 rounded bg-sunken px-1 text-[12px]">
                           {st.kind === 'write' ? '写' : '读'}
                         </span>
                       </div>
@@ -349,7 +349,7 @@ export function AssistantDrawer() {
                 )}
                 <div>{t.content}</div>
                 {typeof t.tokens === 'number' && t.tokens > 0 && (
-                  <div className="cure-tabular mt-1 text-right text-[10px] text-ink-faint">
+                  <div className="cure-tabular mt-1 text-right text-[12px] text-ink-faint">
                     消耗 {t.tokens} tokens
                   </div>
                 )}

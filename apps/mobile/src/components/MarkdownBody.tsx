@@ -163,14 +163,14 @@ export function MarkdownBody({
         </div>
         <div className="min-w-0 flex-1">
           <div className="truncate text-[14px] font-semibold text-ink">{leaf.title || filename}</div>
-          <div className="mt-0.5 flex items-center gap-2 text-[11.5px] text-ink-muted">
+          <div className="mt-0.5 flex items-center gap-2 text-[12px] text-ink-muted">
             {formatLabel && <span>{formatLabel}</span>}
             {size > 0 && <span>{formatFileSize(size)}</span>}
             {url && <span className="truncate">{url.replace(/^https?:\/\//, '')}</span>}
           </div>
         </div>
         {canRead ? (
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--accent-indigo-soft)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--accent-indigo)]">
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--accent-indigo-soft)] px-2.5 py-1 text-[12px] font-medium text-[var(--accent-indigo)]">
             <BookOpen size={12} />
             阅读
           </span>
