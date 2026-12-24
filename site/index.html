@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Cure — Local-First Spatial Canvas &amp; Continuous Manuscript Writer</title>
+  <meta name="description" content="Open-source local-first desktop app and offline-first mobile PWA syncing a 2D spatial whiteboard live with continuous long-form manuscripts on node:sqlite WAL and Yjs CRDT." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Cure — Spatial Canvas &amp; Continuous Manuscript Writer" />
+  <meta property="og:description" content="Arrange research cards on a 2D whiteboard and watch your linear manuscript stay synced in real time. Built on node:sqlite WAL, Yjs CRDT, and a single-container self-hosted sync server." />
+  <meta property="og:image" content="https://nunupull.github.io/cure/social-preview.png" />
+  <meta property="og:url" content="https://nunupull.github.io/cure/" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://nunupull.github.io/cure/social-preview.png" />
+  <style>
+    :root { --bg: #faf9f6; --card: #ffffff; --ink: #18181b; --muted: #52525b; --line: #e4e4e7; --accent: #b4233c; --accent-soft: #fff1f2; --ref: #1d4ed8; --ref-soft: #eff6ff; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.65 "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 36px 24px 72px; }
+    header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid var(--line); padding-bottom: 20px; }
+    .brand { display: flex; align-items: center; gap: 14px; text-decoration: none; color: inherit; }
+    .mono { width: 42px; height: 42px; border-radius: 10px; background: var(--accent); color: #fff; font-weight: 700; font-size: 22px; display: flex; align-items: center; justify-content: center; }
+    .brand strong { font-size: 22px; letter-spacing: -0.02em; }
+    nav { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    nav a { color: var(--ink); text-decoration: none; font-size: 15px; font-weight: 500; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); }
+    nav a.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .hero { padding: 40px 0 28px; }
+    h1 { font-size: clamp(30px, 4.4vw, 44px); line-height: 1.15; letter-spacing: -0.025em; margin: 0 0 14px; }
+    .lead { font-size: 18px; color: var(--muted); max-width: 820px; margin: 0 0 22px; }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 22px; }
+    .cta { display: inline-flex; align-items: center; padding: 11px 18px; border-radius: 9px; font-size: 15px; font-weight: 600; text-decoration: none; border: 1px solid var(--line); background: var(--card); color: var(--ink); }
+    .cta.solid { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 16px 0 30px; }
+    @media (max-width: 780px) { .metrics { grid-template-columns: repeat(2, 1fr); } }
+    .metric { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+    .metric strong { display: block; font-size: 22px; color: var(--ink); }
+    .metric span { font-size: 14px; color: var(--muted); }
+    .sandbox { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 24px; margin: 10px 0 38px; box-shadow: 0 10px 28px rgba(15, 23, 42, 0.05); }
+    .toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; padding-bottom: 16px; margin-bottom: 18px; border-bottom: 1px solid var(--line); }
+    .toolbar h2 { margin: 0; font-size: 20px; }
+    button { cursor: pointer; font: 600 14px/1.2 inherit; padding: 8px 13px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+    .split { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+    @media (max-width: 820px) { .split { grid-template-columns: 1fr; } }
+    .canvas-pane { background: radial-gradient(#d4d4d8 1px, transparent 1px) 0 0 / 20px 20px, #f7f6f2; border: 1px solid var(--line); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+    .node { background: #fff; border: 1.5px solid var(--line); border-left: 4px solid var(--accent); border-radius: 10px; padding: 12px 14px; }
+    .node.margin { border-left-color: var(--ref); background: var(--ref-soft); }
+    .node-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+    .node-head strong { font-size: 15px; }
+    .node-actions { display: flex; gap: 6px; }
+    .node p { margin: 0; font-size: 14px; color: var(--muted); }
+    .doc-pane { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 20px 22px; }
+    .doc-pane h3 { margin: 0 0 12px; font-size: 19px; }
+    .doc-section { margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px dashed var(--line); }
+    .doc-section:last-child { border-bottom: none; margin-bottom: 0; }
+    .doc-note { margin-top: 8px; padding: 8px 12px; border-left: 3px solid var(--ref); background: var(--ref-soft); font-size: 14px; border-radius: 6px; }
+    .gallery { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; margin: 26px 0 40px; }
+    @media (max-width: 760px) { .gallery { grid-template-columns: 1fr; } }
+    figure { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+    figure img { width: 100%; display: block; border-bottom: 1px solid var(--line); }
+    figcaption { padding: 12px 16px; font-size: 15px; font-weight: 600; }
+    footer { border-top: 1px solid var(--line); padding-top: 22px; font-size: 15px; color: var(--muted); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+    footer a { color: var(--ink); font-weight: 500; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="brand" href="https://github.com/nunupull/cure">
+        <div class="mono">C</div>
+        <strong>Cure</strong>
+      </a>
+      <nav>
+        <a href="https://github.com/nunupull/cure/blob/main/README.en.md">English Docs</a>
+        <a href="https://github.com/nunupull/cure/blob/main/README.md">中文文档</a>
+        <a href="./llms.txt">llms.txt</a>
+        <a class="primary" href="./mobile/">Open Mobile PWA Sandbox</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <h1>Think on a 2D whiteboard. Write a continuous manuscript. Own every byte locally.</h1>
+      <p class="lead">Cure projects one shared local SQLite + Yjs dataset into four synchronized views (Whiteboard, Split, Manuscript, Mind Map) on desktop and a touch-native offline PWA on mobile, backed by a single-container Docker sync server.</p>
+      <div class="cta-row">
+        <a class="cta solid" href="./mobile/">Launch Live Offline Mobile PWA</a>
+        <a class="cta" href="https://github.com/nunupull/cure/releases/latest">Download Windows Installer (v0.2.0)</a>
+        <a class="cta" href="https://github.com/nunupull/cure">View Source on GitHub</a>
+      </div>
+      <div class="metrics">
+        <div class="metric"><strong>8.00 ms / frame</strong><span>10,000 cards hybrid LOD</span></div>
+        <div class="metric"><strong>579 kB</strong><span>Initial renderer bundle</span></div>
+        <div class="metric"><strong>node:sqlite WAL</strong><span>Zero C++ native addons</span></div>
+        <div class="metric"><strong>.md &amp; .canvas</strong><span>Open plaintext exports</span></div>
+      </div>
+    </section>
+
+    <section class="sandbox" aria-label="Spatial to Manuscript Live Projection Sandbox">
+      <div class="toolbar">
+        <h2>Interactive Projection · Reorder or Toggle Cards on the Left to Watch the Manuscript Update</h2>
+        <button id="btn-reset" type="button">Reset Order</button>
+      </div>
+      <div class="split">
+        <div class="canvas-pane" id="canvas-pane"></div>
+        <article class="doc-pane">
+          <h3>Live Projected Manuscript (Shared Y.Doc)</h3>
+          <div id="doc-body"></div>
+        </article>
+      </div>
+    </section>
+
+    <section class="gallery">
+      <figure>
+        <img src="./images/desk-spatial-canvas.png" alt="Cure desktop infinite whiteboard view" />
+        <figcaption>Desktop Whiteboard · Groups, Sequence Lines &amp; Embedded PDFs</figcaption>
+      </figure>
+      <figure>
+        <img src="./images/split-desk-manuscript.png" alt="Cure split view syncing spatial whiteboard and linear manuscript" />
+        <figcaption>Split View · Bidirectional Canvas-to-Manuscript Sync</figcaption>
+      </figure>
+    </section>
+
+    <footer>
+      <div>Local-First Workflow: <a href="https://nunupull.github.io/contextflow/">ContextFlow</a> · <a href="https://nunupull.github.io/subflow/">SubFlow</a> · <a href="https://github.com/nunupull/foreign-press-pdf">Foreign Press PDF</a> · <a href="https://nunupull.github.io/meteor-studio/">Meteor Studio</a></div>
+      <div><a href="https://github.com/nunupull/cure">github.com/nunupull/cure</a></div>
+    </footer>
+  </div>
+
+  <script>
+    const INITIAL_CARDS = [
+      { id: 'c1', role: 'main', title: '1. Entity / Instance Split', body: 'Storing atomic card content separately from board coordinates lets one card appear in multiple contexts without copy-paste drift.' },
+      { id: 'c2', role: 'main', title: '2. Hybrid DOM + Canvas LOD', body: 'Viewport-culled DOM editors preserve native IME and text selection up close; zoomed-out overviews switch seamlessly to a single canvas pass.' },
+      { id: 'c3', role: 'margin', title: 'Margin Reference · SQLite WAL', body: 'Built-in node:sqlite WAL + pre-migration .bak snapshots protect local drafts without compiling native C++ binaries.' },
+      { id: 'c4', role: 'main', title: '3. Offline-First Sync Convergence', body: 'Field-level HLC clocks paired with Yjs CRDT merge desktop and mobile edits cleanly once connectivity returns.' }
+    ];
+    let cards = INITIAL_CARDS.map((c) => ({ ...c }));
+
+    function render() {
+      const canvas = document.getElementById('canvas-pane');
+      const doc = document.getElementById('doc-body');
+      canvas.textContent = '';
+      doc.textContent = '';
+
+      cards.forEach((card, idx) => {
+        const box = document.createElement('div');
+        box.className = 'node' + (card.role === 'margin' ? ' margin' : '');
+        const head = document.createElement('div');
+        head.className = 'node-head';
+        const title = document.createElement('strong');
+        title.textContent = card.title + (card.role === 'margin' ? ' [Margin Note]' : ' [In Manuscript]');
+        const acts = document.createElement('div');
+        acts.className = 'node-actions';
+
+        const up = document.createElement('button');
+        up.type = 'button';
+        up.textContent = 'Up';
+        up.disabled = idx === 0;
+        up.addEventListener('click', () => {
+          [cards[idx - 1], cards[idx]] = [cards[idx], cards[idx - 1]];
+          render();
+        });
+
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.textContent = card.role === 'main' ? 'As Margin' : 'To Body';
+        toggle.addEventListener('click', () => {
+          card.role = card.role === 'main' ? 'margin' : 'main';
+          render();
+        });
+
+        acts.append(up, toggle);
+        head.append(title, acts);
+        const p = document.createElement('p');
+        p.textContent = card.body;
+        box.append(head, p);
+        canvas.appendChild(box);
+      });
+
+      let lastMainEl = null;
+      cards.forEach((card) => {
+        if (card.role === 'main') {
+          const sec = document.createElement('div');
+          sec.className = 'doc-section';
+          const h = document.createElement('strong');
+          h.textContent = card.title;
+          const p = document.createElement('p');
+          p.textContent = card.body;
+          sec.append(h, p);
+          doc.appendChild(sec);
+          lastMainEl = sec;
+        } else {
+          const note = document.createElement('div');
+          note.className = 'doc-note';
+          note.textContent = card.title + ': ' + card.body;
+          if (lastMainEl) lastMainEl.appendChild(note);
+          else doc.appendChild(note);
+        }
+      });
+    }
+
+    document.getElementById('btn-reset').addEventListener('click', () => {
+      cards = INITIAL_CARDS.map((c) => ({ ...c }));
+      render();
+    });
+    render();
+  </script>
+</body>
+</html>

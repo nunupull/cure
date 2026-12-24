@@ -2,6 +2,8 @@
 
 结合二维白板排布、连续笔记成稿与离线优先手机端的本地知识写作工具，附带单容器自托管同步服务端。
 
+[English](./README.en.md) · [在线交互体验与手机端沙盒](https://nunupull.github.io/cure/) · [下载 Windows 版 (v0.2.0)](https://github.com/nunupull/cure/releases/latest) · [架构与同步说明](./docs/architecture.md)
+
 <table>
   <tr>
     <th width="50%">桌面端「白板」视图 · 卡片分组、顺序连线与全格式素材</th>
@@ -115,6 +117,17 @@ cure/
 ```
 
 关于数据模型、二维白板到笔记的投影规则、同步协议与本地表结构，详见 [`docs/architecture.md`](./docs/architecture.md)。
+
+## 协同工作流工具
+
+本项目属于一套职责单一、本地优先、基于开放明文格式（`.md`、`.tsv`、`.srt`、`.pdf`）衔接的个人阅读与写作工具链：
+
+| 使用场景 | 项目 | 衔接方式 |
+| --- | --- | --- |
+| 在线外文网页精读 | [ContextFlow](https://github.com/nunupull/contextflow) | 全文语境双语翻译、公式保留、单击原位留痕与本地生词本 |
+| 观看外语公开课与访谈 | [SubFlow](https://github.com/nunupull/subflow) | 无字幕视频实时转写、碎轴自动字幕按句意重断句与本地音视频多格式字幕导出 |
+| 打印或平板批注外刊 | [Foreign Press PDF](https://github.com/nunupull/foreign-press-pdf) | 将英文长文排成带当页对齐词汇栏、结构图与长难句解析的双语 LaTeX 精读讲义 |
+| 文献摘录、白板理结构与长文成稿 | **Cure**（本仓库） | 拖入 PDF / Markdown 摘录卡，二维白板排布实时投影为连续长文 |
 
 ## 许可证
 

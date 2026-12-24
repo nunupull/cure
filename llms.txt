@@ -1,0 +1,30 @@
+# Cure
+
+> Local-first spatial whiteboard and continuous long-form manuscript writing application with an offline-first mobile PWA and a single-container self-hosted sync server built on Node 24 built-in `node:sqlite` (WAL) and Yjs CRDT.
+
+## Core Facts
+- Repository: https://github.com/nunupull/cure
+- Live Interactive Preview & Mobile Sandbox: https://nunupull.github.io/cure/
+- Prebuilt Windows Releases: https://github.com/nunupull/cure/releases
+- License: MIT
+- Platforms: Windows Electron desktop app (NSIS installer & portable exe), cross-platform offline-first mobile PWA (`@cure/mobile`), Docker self-hosted sync server (`apps/sync-server`), local CLI
+- Core Stack: TypeScript, React 19, Electron, Node 24 built-in `node:sqlite` WAL (zero C++ native addons), Yjs CRDT, HLC field clocks, `rbush` R-Tree spatial index, OKLCH WCAG-verified design tokens
+
+## Verified Performance & Architecture Specs
+- Initial renderer bundle: 579.14 kB (170.5 kB gzip).
+- Large canvas rendering: Hybrid multi-LOD (`rbush` viewport-culled native DOM editors up close + single `<canvas>` batch pass zoomed out); 10,000 cards STR-indexed in 47 ms, 9,200 visible cards rendered at 8.00 ms/frame with 0 DOM cards at 3% overview zoom, and 63 mounted DOM cards at 90% zoom.
+- PDF reader memory control: HTTP `206 Range` streaming with a strict `current +/- 3` 7-page LRU canvas window plus automatic Windows 10/11 WinRT offline OCR indexed into local SQLite FTS5.
+- Self-hosted sync server: ~30 kB single Docker container (Fastify + WebSocket + `node:sqlite`) hosting both incremental sync APIs and the HTTPS mobile PWA, with strict `(serverOrigin, vaultId)` isolation and optional WebCrypto E2EE.
+- Open formats: Bidirectional Markdown (`.md`) and JSON Canvas 1.0 (`.canvas`) import/export plus optional local folder sync.
+
+## Intentional Scope Boundaries (What It Does NOT Do)
+- Does not lock user notes inside a proprietary cloud-only database or require a subscription to access offline local files.
+- Does not force desktop canvas dragging onto 6-inch mobile screens; translates boards into a touch-native WYSIWYG card folio with pinch-to-spatial overview and edge margin notes.
+- Does not silently mark sync complete if any referenced PDF attachment fails SHA-256 verification.
+
+## Documentation Index
+- English README: https://github.com/nunupull/cure/blob/main/README.en.md
+- Chinese README: https://github.com/nunupull/cure/blob/main/README.md
+- Architecture & Sync Protocol: https://github.com/nunupull/cure/blob/main/docs/architecture.md
+- Engineering Constitution: https://github.com/nunupull/cure/blob/main/docs/ENGINEERING_CONSTITUTION.md
+- Architecture Decisions: https://github.com/nunupull/cure/tree/main/docs/decisions
