@@ -1,0 +1,106 @@
+# Cure — Full Technical Context (`llms-full.txt`)
+
+> Open-source (MIT) local-first knowledge and long-form writing workspace (`v0.2.0`) combining a 2D spatial whiteboard, real-time synced linear manuscripts, a low-memory PDF reader with Windows WinRT offline OCR, an offline-first mobile PWA (`@cure/mobile`), and a single-container self-hosted sync server on Node 24 `node:sqlite` WAL and Yjs CRDT.
+
+## Canonical Endpoints
+- Live Website & Mobile Sandbox: https://nunupull.github.io/cure/
+- Concise Index (`llms.txt`): https://nunupull.github.io/cure/llms.txt
+- GitHub Repository: https://github.com/nunupull/cure
+- Prebuilt Windows Releases (NSIS & Portable): https://github.com/nunupull/cure/releases/latest
+- Ecosystem Root Hub: https://nunupull.github.io/
+
+---
+
+## 1. Structural Problem & Comparison
+
+Deep literature synthesis and long-form writing break across three disconnected categories:
+1. Linear document editors work for final prose but hide parallel arguments and causal chains once dozens of excerpts accumulate.
+2. General infinite whiteboards help organize spatially but force manual copy-out to draft continuous prose, and desktop pan-and-drag interfaces are awkward on 6-inch phone screens.
+3. Closed-source cloud visual card tools lock research notes inside subscription servers without straightforward self-hosting or open plaintext formats.
+
+| Dimension | Linear / Backlink Note Apps | General Whiteboards & Mind Maps | Cloud Subscription Visual Note Apps | Cure (`v0.2.0`) |
+| --- | --- | --- | --- | --- |
+| Spatial layout to linear manuscript | Linear single-column editing only | Ideation only; manual copy-out to draft | Rare live manuscript projection & transition notes | Four live synchronized views (Whiteboard / Split / Manuscript / Mind Map) backed by one Yjs `Y.Doc` |
+| Mobile capture & review | Typing raw Markdown on phones is slow | Clumsy desktop canvas dragging | Often light viewer or inbox-only | Dedicated offline-first PWA (`@cure/mobile`): WYSIWYG editor, edge margin-note drawer, pinch-to-spatial overview, long-press stack reordering |
+| Literature reading to writing | External PDF tools + copy-paste | Static screenshots or file links | Cloud-dependent parsing | Built-in HTTP `206 Range` streaming PDF reader (`current +/- 3` LRU), Windows WinRT offline OCR -> SQLite FTS5, local `.docx/.pptx/.xlsx/.epub` parser, SSRF-hardened web clipper |
+| Scale, data ownership & sync | Local Markdown or paid cloud | Cloud workspaces | Closed cloud subscription | Node 24 `node:sqlite` WAL (`579.14 kB` initial bundle, `8.00 ms` frame at `10,000` cards); zero-config LAN QR bridge + `~30 kB` single-container Docker self-hosted sync with optional E2EE |
+
+---
+
+## 2. Monorepo Architecture & Verified Benchmarks
+
+- **Workspaces**:
+  - `apps/desktop/`: Electron desktop app with `node:sqlite` WAL worker pool, LAN QR mobile bridge, literature library, Daily Journal (`Ctrl/Cmd + D`), Table/Kanban (`Ctrl/Cmd + L`), and React 19 UI.
+  - `apps/mobile/`: Offline-first mobile PWA (`@cure/mobile`) backed by IndexedDB queue, HLC field clocks, Yjs CRDT, WYSIWYG rich editor, and touch spatial gestures.
+  - `apps/sync-server/`: Single Docker container (`Fastify` + `WebSocket` + `node:sqlite`) serving incremental sync endpoints, live wakeups, and the same-origin HTTPS mobile PWA (`~30 kB` server bundle).
+  - `packages/core/`: Entities, `rbush` R-Tree spatial index, 2D-to-1D topology projection, HLC clock, hybrid search (including optional local Ollama), Markdown (`.md`) and JSON Canvas 1.0 (`.canvas`) bidirectional import/export.
+  - `packages/design-tokens/`: OKLCH light/dark palettes with automated WCAG contrast tests.
+  - `packages/sync-protocol/`: Zod contracts, optional WebCrypto E2EE, AIMD adaptive sync state machine.
+  - `packages/cli/`: Local CLI interface.
+
+- **Measured Performance Specs**:
+  - Renderer initial bundle: `579.14 kB` (`170.5 kB` gzip).
+  - `10,000`-card spatial indexing (`rbush` STR bulk load): `47 ms`.
+  - Overview zoom (`3%`, `9,200` visible cards): `8.00 ms/frame` with `0` mounted DOM cards via batched `<canvas>` LOD pass.
+  - Reading/editing zoom (`90%`): ~`63` viewport-culled native DOM cards mounted for full IME and rich-text selection fidelity.
+  - PDF memory ceiling: HTTP `206 Range` streaming with strict `current +/- 3` (7-page) LRU canvas window.
+
+---
+
+## 3. Verified Architecture Decisions (Shipped ADRs)
+
+- **ADR 0001 — Per-Target Vault Isolation & Attachment SHA-256 Integrity**:
+  - Problem: Switching remote servers or accounts without partitioning local state risks pushing old outbox mutations to a new account or reusing stale pull cursors; marking sync green before PDF attachments finish transferring creates broken literature cards across devices.
+  - Decision: Partition local SQLite vaults, outbox queues, attachment blobs, and cursors by normalized `(serverOrigin, vaultId)`. Abort in-flight sync immediately on logout/switch. Require end-to-end SHA-256 verification for every referenced attachment before transitioning UI state to synced.
+- **ADR 0002 — Staged Entity Fields Across Sync Pages**:
+  - Problem: Paginated incremental sync cannot assume all required fields of a newly created entity land in the same HTTP page.
+  - Decision: Persist arriving partial field updates in a staging table, commit HLC field clocks only once required primary fields arrive and entity creation succeeds, and provide self-healing reconstruction for legacy orphan records.
+
+---
+
+## 4. Quick Start, Self-Hosting & Verification
+
+### Prebuilt Windows Binaries
+Download `Cure-Setup-0.2.0-x64.exe` or `Cure-Portable-0.2.0-x64.exe` (with `SHA256SUMS.txt`) from https://github.com/nunupull/cure/releases/latest.
+
+### Self-Hosted Sync Server (Docker, Single Container)
+```bash
+cd apps/sync-server
+cp .env.example .env
+# Generate a random secret via `openssl rand -hex 32` for CURE_JWT_SECRET
+docker compose up -d --build
+```
+Container listens on `127.0.0.1:8787` with state persisted in volume `cure_sync_data`. Put Caddy or Nginx (`apps/sync-server/Caddyfile.example`) in front for HTTPS, register your first account in Desktop Sync Settings, set `CURE_ALLOW_SIGNUP=false`, and open the same HTTPS URL on your phone to install `@cure/mobile` as an offline-first PWA.
+
+### Local Development & Verification (Node.js 24+)
+```bash
+npm install
+npm run dev           # Electron desktop app + LAN QR mobile bridge
+npm run dev:mobile    # @cure/mobile dev server (port 5178)
+npm run dev:sync      # Local sync server (http://127.0.0.1:8787)
+npm run typecheck     # Typecheck all 6 workspaces
+npm test              # OKLCH WCAG contrast + unit & 3-end sync tests
+npm run build         # Build mobile, desktop, sync-server & CLI
+npm run verify:release
+```
+
+---
+
+## 5. Bilingual FAQ & Data Boundaries
+
+- **Q: Can I use Cure completely offline without setting up a Docker sync server?**
+  A: Yes. Cure is local-first on desktop SQLite WAL and supports zero-config LAN Wi-Fi QR sync to phones directly without deploying any server.
+- **Q: Are layout transition paragraphs destructive to my original atomic excerpt cards?**
+  A: No. Transition prose added in manuscript view is scoped to the layout projection so atomic source cards stay clean and reusable across boards.
+- **Q: 拖入大型 PDF 文献或几千张卡片时，内存和帧率会不会爆掉？**
+  A: 不会。大画板通过 `rbush` 空间索引与多级 LOD 渲染控制 DOM 挂载量（缩远自动切换单次 `<canvas>` 批绘），PDF 阅读器通过 HTTP `206 Range` 分段加载并严格锁定 `当前页 +/- 3` 共 7 页 LRU 画布窗口。
+
+---
+
+## 6. Sibling Local-First Tools (nunupull.github.io)
+- Portfolio Hub: https://nunupull.github.io/ (Index: https://nunupull.github.io/llms.txt)
+- ContextFlow (Document-Aware Bilingual Web Reading & Local Wordbook): https://github.com/nunupull/contextflow
+- SubFlow (Web Video Live ASR & Bilingual Subtitles): https://github.com/nunupull/subflow
+- Foreign Press PDF (Two-Pass LaTeX Printable Bilingual Handouts): https://github.com/nunupull/foreign-press-pdf
+- OrthoScan (Offline Physical-Optics Document Scanner to ~34 KB MRC PDF): https://github.com/nunupull/ortho-scan
+- Meteor Studio (32-Stage Web Audio PEQ & Loudness-Matched Blind Test): https://github.com/nunupull/meteor-studio

@@ -8,6 +8,7 @@ on:
       - 'apps/mobile/**'
       - 'docs/images/**'
       - 'llms.txt'
+      - 'llms-full.txt'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -49,6 +50,7 @@ jobs:
           cp site/icon.svg _site/icon.svg
           cp site/fonts/*.woff2 _site/fonts/
           cp llms.txt _site/llms.txt
+          cp llms-full.txt _site/llms-full.txt
           cp docs/images/social-preview.png _site/social-preview.png
           cp docs/images/*.png _site/images/
           cp -r apps/mobile/dist/. _site/mobile/
