@@ -430,6 +430,12 @@ function createWebFallbackApi(): CureDesktopApi {
     pickAndEnableMirror: async () => null,
     syncMirrorNow: async () => ({ enabled: false, dir: null, leafCount: 0, deskCount: 0, lastSyncedAt: null, lastError: null }),
     disableMirror: async () => ({ enabled: false, dir: null, leafCount: 0, deskCount: 0, lastSyncedAt: null, lastError: null }),
+    exportVaultBackup: async () => {
+      throw new Error('仅 Cure 桌面端支持导出含二进制附件的 .curebak 整库归档');
+    },
+    pickAndRestoreVaultBackup: async () => {
+      throw new Error('仅 Cure 桌面端支持从 .curebak 归档恢复本地文库');
+    },
     exportFile: async ({ suggestedName, content }) => {
       const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
       const url = URL.createObjectURL(blob);

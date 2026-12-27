@@ -83,11 +83,16 @@ export class SqlitePool {
 
   async open(): Promise<void> {
     this.closed = false;
-    this.writer = this.spawn('writer');
-    // Writer must finish creating DB, setting WAL, and running migrations before readers attach
-    await this.sendDirect(this.writer, { op: 'open' });
-    this.readers = [this.spawn('reader'), this.spawn('reader')];
-    await Promise.all(this.readers.map((r) => this.sendDirect(r, { op: 'open' })));
+    try {
+      this.writer = this.spawn('writer');
+      // Writer must finish creating DB, setting WAL, and running migrations before readers attach
+      await this.sendDirect(this.writer, { op: 'open' });
+      this.readers = [this.spawn('reader'), this.spawn('reader')];
+      await Promise.all(this.readers.map((r) => this.sendDirect(r, { op: 'open' })));
+    } catch (err) {
+      await this.close();
+      throw err;
+    }
   }
 
   private enqueue(role: 'reader' | 'writer', payload: Record<string, unknown>): Promise<unknown> {
@@ -137,10 +142,22 @@ export class SqlitePool {
     return this.enqueue('writer', { op: 'execute', statements }) as Promise<void>;
   }
 
+  backupTo(destPath: string): Promise<void> {
+    return this.enqueue('writer', { op: 'backup', destPath }) as Promise<void>;
+  }
+
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    const queued = [...this.readQueue.splice(0), ...this.writeQueue.splice(0)];
+    for (const q of queued) {
+      q.reject(new Error('SqlitePool is closing'));
+    }
     const all = [...this.readers, ...(this.writer ? [this.writer] : [])];
+    const deadline = Date.now() + 1500;
+    while (all.some((s) => s.busy !== null) && Date.now() < deadline) {
+      await new Promise<void>((r) => setTimeout(r, 15));
+    }
     await Promise.allSettled(
       all.map(async (slot) => {
         if (!slot.busy) {

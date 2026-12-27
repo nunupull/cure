@@ -243,14 +243,25 @@ class SyncController {
     return { enabled: true, keyId: keys.keyId, salt };
   }
 
-  async signOut(): Promise<void> {
-    const prev = this.session;
+  resetLocalSyncRuntime(): void {
     this.engine?.cancel();
     this.disconnectWs();
     this.cachedKeys = null;
     this.session = null;
     this.engine = null;
-    this.state = { ...this.state, status: 'idle', lastError: null };
+    this.state = {
+      ...this.state,
+      status: 'idle',
+      pendingCount: 0,
+      lastSyncedAt: null,
+      lastError: null
+    };
+    this.emit();
+  }
+
+  async signOut(): Promise<void> {
+    const prev = this.session;
+    this.resetLocalSyncRuntime();
     await desktopApi.saveSyncSession(null);
     await useVaultStore.getState().updateSyncSettings({ syncEnabled: false });
     this.emit();

@@ -82,6 +82,13 @@ interface UiState {
   setTypingFocus: (active: boolean) => void;
   requestScrollToPlacement: (placementId: string) => void;
   requestFitView: () => void;
+  reconcileVaultEntities: (params: {
+    deskIds: ReadonlyMap<string, unknown>;
+    leafIds: ReadonlyMap<string, unknown>;
+    sourceIds: ReadonlyMap<string, unknown>;
+    fallbackDeskId: string | null;
+    fullReset: boolean;
+  }) => string | null;
 }
 
 function readInitialTheme(): ThemePreference {
@@ -344,5 +351,50 @@ export const useUiStore = create<UiState>((set, get) => ({
       scrollToPlacementRequest: { placementId, nonce: (s.scrollToPlacementRequest?.nonce ?? 0) + 1 }
     })),
 
-  requestFitView: () => set((s) => ({ fitViewNonce: s.fitViewNonce + 1 }))
+  requestFitView: () => set((s) => ({ fitViewNonce: s.fitViewNonce + 1 })),
+
+  reconcileVaultEntities: ({ deskIds, leafIds, sourceIds, fallbackDeskId, fullReset }) => {
+    let resolvedDeskId: string | null = null;
+    set((s) => {
+      const validTabs = s.tabs.filter((t) => deskIds.has(t.deskId));
+      const keepActive = s.activeDeskId && deskIds.has(s.activeDeskId) ? s.activeDeskId : null;
+      const nextActive = keepActive ?? validTabs[0]?.deskId ?? fallbackDeskId;
+      resolvedDeskId = nextActive;
+      const nextTabs =
+        nextActive && !validTabs.some((t) => t.deskId === nextActive)
+          ? [...validTabs, { id: `tab:${nextActive}`, deskId: nextActive }]
+          : validTabs;
+      const switchedDesk = nextActive !== s.activeDeskId;
+      const validActiveSource =
+        s.activeSourceId && sourceIds.has(s.activeSourceId) ? s.activeSourceId : null;
+      const nextInspector = fullReset
+        ? s.inspectorLeafId && leafIds.has(s.inspectorLeafId)
+          ? s.inspectorLeafId
+          : null
+        : s.inspectorLeafId;
+      return {
+        tabs: nextTabs,
+        activeDeskId: nextActive,
+        ...(switchedDesk && !fullReset ? { page: 'desk' as const } : {}),
+        ...(fullReset && s.page === 'reading' && !validActiveSource ? { page: 'desk' as const } : {}),
+        activeSourceId: validActiveSource,
+        readingJumpRequest:
+          s.readingJumpRequest && sourceIds.has(s.readingJumpRequest.sourceId) && !fullReset
+            ? s.readingJumpRequest
+            : null,
+        inspectorLeafId: nextInspector,
+        ...(fullReset || switchedDesk
+          ? {
+              selectedPlacementIds: new Set<string>(),
+              selectedFolioIds: new Set<string>(),
+              selectedThreadId: null,
+              focusingPlacementId: null,
+              hoveredLeafId: null,
+              scrollToPlacementRequest: null
+            }
+          : {})
+      };
+    });
+    return resolvedDeskId;
+  }
 }));

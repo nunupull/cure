@@ -84,6 +84,35 @@ export class SpatialIndex {
     this.tree.load(batch);
   }
 
+  /**
+   * Batch-update positions for moved placements/folios.
+   * For small selections (< 24 items and < 25% of desk), uses incremental R-tree remove+insert;
+   * for large group moves (e.g. 100–3,000 cards), updates the hash index in O(K) and re-packs
+   * the R-tree via STR `load()` in one pass, avoiding O(K * N) tree rebalancing & bbox bloat.
+   */
+  upsertMany(entries: ReadonlyArray<{ kind: SpatialItem['kind']; id: string; rect: Rect }>): void {
+    if (entries.length === 0) return;
+    if (entries.length < 24 && (this.byKey.size === 0 || entries.length * 4 < this.byKey.size)) {
+      for (const e of entries) {
+        this.upsert(e.kind, e.id, e.rect);
+      }
+      return;
+    }
+    for (const e of entries) {
+      const key = this.keyOf(e.kind, e.id);
+      this.byKey.set(key, {
+        minX: e.rect.x,
+        minY: e.rect.y,
+        maxX: e.rect.x + Math.max(0, e.rect.width),
+        maxY: e.rect.y + Math.max(0, e.rect.height),
+        id: e.id,
+        kind: e.kind
+      });
+    }
+    this.tree.clear();
+    this.tree.load([...this.byKey.values()]);
+  }
+
   queryRect(rect: Rect): SpatialItem[] {
     return this.tree.search({
       minX: rect.x,

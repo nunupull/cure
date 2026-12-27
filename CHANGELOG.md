@@ -2,6 +2,18 @@
 
 本项目遵循语义化版本规范：向后兼容的缺陷修复递增修订号（如 `0.1.1`），向后兼容的体验或能力增强递增次版本号（如 `0.2.0`），涉及不兼容存储协议变更时递增主版本号（如 `1.0.0`）。
 
+## [0.2.1] - 2026-12-24
+
+### 单文件离线备份恢复与数据可靠性加固
+- **含附件 SHA-256 清单的单文件备份与原子恢复（`.curebak`）**：新增 `apps/desktop/src/main/vaultBackup.ts` 与设置面板 / 顶部「文件」菜单中的「导出整库备份 (.curebak)」及「从备份恢复文库」入口。导出时经由 SQLite 写工作线程 `VACUUM INTO` 生成完整一致性快照（涵盖全部卡片、多步 Yjs 历史、HLC 字段时钟、排布坐标、分组连线与 OCR 页缓存，自动剥离原机 `device_id` 以防换机后多端设备标识冲突），并以 `64 KiB` 流式分块打包 `vault/blobs/` 原文件与 `manifest.json` SHA-256 清单；恢复时先在隔离目录完成 ZIP 结构、清单与归档条目双向对齐、全量 SHA-256 摘要、`PRAGMA user_version` 降级保护与 `PRAGMA quick_check` 核验，切换时内置 Windows NTFS 瞬态文件锁退避重试与异常自动回滚，并通过 `ydocHub` 代次重绑与失效标签页清理确保界面即时无损刷新。
+- **局域网手机桥接附件、`206 Range` 流媒体与文档预览修复**：修复 `mobileBridge` 与 `mobileBridgeExtras` 中 `blobs` 表主键列名（统一对齐 Schema `blob_id`）及扫描版文献 OCR 预览查询表名（对齐 `source_page_ocr` 与 `sources` 正文字段），补齐 `/api/mobile/blobs/:blobId` 的 HTTP `206 Partial Content` 分段流式响应与中断即时释放句柄，补齐手机端摘录卡片的 `sourceId` / `sourcePage` 溯源字段与初始 Yjs 状态写入。
+- **SQLite WAL 并发读连接附着加固**：在 `apps/desktop/src/main/db/worker.ts` 打开连接时前置设置 `PRAGMA busy_timeout = 5000` 并由写线程初始化 WAL 共享内存头后再挂载只读线程，消除紧凑快照库重开时双读线程并发触发 `database is locked` 的竞态；`SqlitePool.open()` 失败时自动清理已派生工作线程句柄。
+
+### 超百卡大白板性能优化与架构拆薄
+- **超百卡白板缩放拖拽与批量提交加速**：`ThreadLayer` 改为向 `ThreadItem` 传递端点标量坐标与取整命中线宽，避免单卡更新或细微缩放击穿 `React.memo` 引发全量 100+ 条连线重算；`DeskCanvas` 量化缩放状态刷新步长并补齐纯缩放视口裁剪触发（`lastCullZoom`），拖拽期间预筛当前白板候选分组；`SpatialIndex` 新增 `upsertMany()` STR 批量重排，`db/worker.ts` 新增容量 `128` 的 LRU 预编译语句缓存（360 卡批量移动事务 `P50` 耗时由 `15.14 ms` 降至 `3.84 ms`）。
+- **核心大模块职责拆分与体积棘轮门禁**：拆分 `vaultRepository.ts`、`syncRepository.ts`、`welcomeSeedRefresh.ts`、`mobileBridgeQueries.ts`、`mobileBridgeStore.ts`、`mobileTransport.ts`、`mobileCardActions.ts` 与 `LocalVaultStorageSection.tsx`（`mobileBridge.ts`、`mobileStore.ts`、`SyncSettingsModal.tsx` 均降至 `800` 行以内，`main/index.ts` 缩减逾 `1,350` 行），在 `scripts/check-release.mjs` 启用 `scripts/complexity-ratchet.json` 单向棘轮门禁，新增 14 项备份故障注入、渲染层恢复重绑、手机桥接、跨页同步与大白板基准回归测试（共 96 项自动化测试）。
+- **数据兼容性**：从 `0.1.x` / `0.2.0` 升级时直接沿用现有本地 SQLite（Schema v5）与同步协议，无需手动迁移。
+
 ## [0.2.0] - 2026-12-23
 
 ### 手机端独立 PWA（`@cure/mobile`）与多端实时同步

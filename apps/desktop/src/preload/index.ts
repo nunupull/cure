@@ -37,6 +37,8 @@ const api: CureDesktopApi = {
   pickAndEnableMirror: () => ipcRenderer.invoke('cure:mirror:pick-enable'),
   syncMirrorNow: () => ipcRenderer.invoke('cure:mirror:sync-now'),
   disableMirror: () => ipcRenderer.invoke('cure:mirror:disable'),
+  exportVaultBackup: () => ipcRenderer.invoke('cure:backup:export'),
+  pickAndRestoreVaultBackup: () => ipcRenderer.invoke('cure:backup:pick-restore'),
   exportFile: (params) => ipcRenderer.invoke('cure:export:file', params),
   pickAndImportTextFile: (params) => ipcRenderer.invoke('cure:import:text-file', params),
   exportPdf: (suggestedName) => ipcRenderer.invoke('cure:export:pdf', suggestedName),
@@ -70,7 +72,7 @@ const api: CureDesktopApi = {
   rotateMobileBridgeToken: () => ipcRenderer.invoke('cure:mobile-bridge:rotate'),
   captureScreenshot: () => ipcRenderer.invoke('cure:bridge:screenshot'),
   onVaultExternalChange: (cb) => {
-    const handler = (): void => cb();
+    const handler = (_event: unknown, opts?: { fullReset?: boolean }): void => cb(opts);
     ipcRenderer.on('cure:vault:external-change', handler);
     return () => ipcRenderer.removeListener('cure:vault:external-change', handler);
   }

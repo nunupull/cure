@@ -14,4 +14,5 @@ export * from './sandbox';
 export * from './widget-templates';
 export * from './operations';
 export * from './demo-seed';
+export * from './benchmark-fixture';
 export * from './assets';

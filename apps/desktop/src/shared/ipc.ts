@@ -115,6 +115,36 @@ export interface VaultMirrorStatusPayload {
   lastError: string | null;
 }
 
+export interface VaultBackupCounts {
+  desks: number;
+  folios: number;
+  placements: number;
+  threads: number;
+  leaves: number;
+  yjsUpdates: number;
+  sources: number;
+  annotations: number;
+  inkStrokes: number;
+  ocrPages: number;
+  blobs: number;
+  missingRemoteBlobs: number;
+}
+
+export interface ExportVaultBackupResult {
+  saved: boolean;
+  filePath?: string;
+  archiveBytes?: number;
+  counts?: VaultBackupCounts;
+}
+
+export interface RestoreVaultBackupResult {
+  restored: boolean;
+  canceled?: boolean;
+  appVersion?: string;
+  createdAt?: number;
+  counts?: VaultBackupCounts;
+}
+
 export interface AiToolStepLog {
   step: number;
   tool: string;
@@ -226,6 +256,8 @@ export interface CureDesktopApi {
   pickAndEnableMirror: () => Promise<VaultMirrorStatusPayload | null>;
   syncMirrorNow: () => Promise<VaultMirrorStatusPayload>;
   disableMirror: () => Promise<VaultMirrorStatusPayload>;
+  exportVaultBackup: () => Promise<ExportVaultBackupResult>;
+  pickAndRestoreVaultBackup: () => Promise<RestoreVaultBackupResult>;
   exportFile: (params: {
     suggestedName: string;
     filters: Array<{ name: string; extensions: string[] }>;
@@ -280,5 +312,5 @@ export interface CureDesktopApi {
   getMobileBridgeInfo: () => Promise<MobileBridgeInfo>;
   rotateMobileBridgeToken: () => Promise<MobileBridgeInfo>;
   captureScreenshot: () => Promise<{ available: boolean; base64?: string; note?: string }>;
-  onVaultExternalChange: (cb: () => void) => () => void;
+  onVaultExternalChange: (cb: (opts?: { fullReset?: boolean }) => void) => () => void;
 }

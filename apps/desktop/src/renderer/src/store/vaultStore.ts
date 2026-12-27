@@ -14,6 +14,7 @@ import {
   UndoStack,
   WIDGET_TEMPLATES,
   computeAnnotationSortKey,
+  createLargeDeskBenchmarkFixture,
   extractTitleFromMarkdown,
   generateKeyBetween,
   markdownToPlainText,
@@ -49,7 +50,7 @@ import {
   type VaultMeta,
   type Viewport
 } from '@cure/core';
-import type { FieldMutation, UpsertEntityPayload } from '../../../shared/ipc';
+import type { DeskBundleSlice, FieldMutation, UpsertEntityPayload } from '../../../shared/ipc';
 import { desktopApi } from './api';
 import { ydocHub } from './ydocHub';
 import { cameraStore } from './dragStore';
@@ -65,6 +66,8 @@ const ephemeralDeskIds = new Set<string>();
 const compactingLeafIds = new Set<string>();
 let allLeavesLoaded = false;
 let allLeavesPromise: Promise<void> | null = null;
+let bootstrapGen = 0;
+let pendingFullReset = false;
 
 function getSpatialIndex(deskId: string): SpatialIndex {
   let idx = spatialByDesk.get(deskId);
@@ -155,6 +158,55 @@ function removeFromIndexSet(map: Map<string, Set<string>>, key: string, value: s
   else map.set(key, next);
 }
 
+type DeskSliceMaps = Pick<
+  VaultState,
+  | 'leaves'
+  | 'folios'
+  | 'folioIdsByDesk'
+  | 'placements'
+  | 'placementIdsByDesk'
+  | 'placementIdsByLeaf'
+  | 'threads'
+  | 'threadIdsByDesk'
+  | 'inkStrokes'
+  | 'inkStrokeIdsByDesk'
+>;
+
+function populateMapsFromDeskSlice(
+  slice: DeskBundleSlice,
+  target: DeskSliceMaps,
+  overwriteLeaves: boolean
+): Array<{ kind: 'folio' | 'placement'; id: string; rect: Rect }> {
+  const spatialBatch: Array<{ kind: 'folio' | 'placement'; id: string; rect: Rect }> = [];
+  for (const l of slice.leaves) {
+    if (l.deletedAtHlc === null && (overwriteLeaves || !target.leaves.has(l.id))) target.leaves.set(l.id, l);
+  }
+  for (const f of slice.folios) {
+    if (f.deletedAtHlc !== null) continue;
+    target.folios.set(f.id, f);
+    addToIndexSet(target.folioIdsByDesk, f.deskId, f.id);
+    spatialBatch.push({ kind: 'folio', id: f.id, rect: { x: f.x, y: f.y, width: f.width, height: effectiveFolioHeight(f) } });
+  }
+  for (const p of slice.placements) {
+    if (p.deletedAtHlc !== null || !target.leaves.has(p.leafId)) continue;
+    target.placements.set(p.id, p);
+    addToIndexSet(target.placementIdsByDesk, p.deskId, p.id);
+    addToIndexSet(target.placementIdsByLeaf, p.leafId, p.id);
+    spatialBatch.push({ kind: 'placement', id: p.id, rect: { x: p.x, y: p.y, width: p.width, height: effectivePlacementHeight(p) } });
+  }
+  for (const t of slice.threads) {
+    if (t.deletedAtHlc !== null) continue;
+    target.threads.set(t.id, t);
+    addToIndexSet(target.threadIdsByDesk, t.deskId, t.id);
+  }
+  for (const k of slice.inkStrokes ?? []) {
+    if (k.deletedAtHlc !== null) continue;
+    target.inkStrokes.set(k.id, k);
+    addToIndexSet(target.inkStrokeIdsByDesk, k.deskId, k.id);
+  }
+  return spatialBatch;
+}
+
 export interface VaultState {
   ready: boolean;
   allLeavesLoaded: boolean;
@@ -179,7 +231,7 @@ export interface VaultState {
   inkStrokeIdsByDesk: Map<string, Set<string>>;
 
   // Actions
-  bootstrap: () => Promise<void>;
+  bootstrap: (opts?: { fullReset?: boolean }) => Promise<void>;
   ensureDeskLoaded: (deskId: string) => Promise<void>;
   ensureAllLeavesLoaded: () => Promise<void>;
   jumpToLeafLocation: (leafId: string) => Promise<boolean>;
@@ -362,14 +414,26 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   annotationIdsBySource: new Map(),
   inkStrokeIdsByDesk: new Map(),
 
-  bootstrap: async () => {
+  bootstrap: async (opts) => {
+    if (opts?.fullReset) {
+      pendingFullReset = true;
+      undoStack.clear();
+      compactingLeafIds.clear();
+      if (viewportTimer !== null) {
+        window.clearTimeout(viewportTimer);
+        viewportTimer = null;
+      }
+      useUiStore.getState().clearSelection();
+    }
+    const gen = ++bootstrapGen;
+    const fullReset = pendingFullReset;
     const uiState = useUiStore.getState();
     const preferredDeskId = uiState.activeDeskId;
-    const wasReady = get().ready;
-    const hadAllLeaves = allLeavesLoaded;
-    const prevLoadedDesks = new Set(loadedDeskIds);
+    const wasReady = fullReset ? false : get().ready;
+    const hadAllLeaves = fullReset ? false : allLeavesLoaded;
+    const prevLoadedDesks = fullReset ? new Set<string>() : new Set(loadedDeskIds);
     const shouldPreloadAllLeaves =
-      wasReady &&
+      (wasReady || fullReset) &&
       (hadAllLeaves ||
         uiState.page === 'daybook' ||
         uiState.page === 'library' ||
@@ -382,6 +446,8 @@ export const useVaultStore = create<VaultState>((set, get) => ({
       desktopApi.countOutbox(),
       shouldPreloadAllLeaves ? desktopApi.loadAllLeaves() : Promise.resolve(null)
     ]);
+    if (gen !== bootstrapGen) return;
+    pendingFullReset = false;
 
     clock = new HlcClock(core.meta.deviceId);
     spatialByDesk.clear();
@@ -420,46 +486,14 @@ export const useVaultStore = create<VaultState>((set, get) => ({
 
     const slice = core.initialDesk;
     if (slice) {
-      if (wasReady) {
-        ydocHub.syncFromSnapshot(slice.yjsStates, slice.leaves);
-      } else {
-        ydocHub.hydrateFromSnapshot(slice.yjsStates, slice.leaves);
-      }
+      if (wasReady) ydocHub.syncFromSnapshot(slice.yjsStates, slice.leaves);
+      else ydocHub.hydrateFromSnapshot(slice.yjsStates, slice.leaves);
       loadedDeskIds.add(slice.deskId);
-      for (const l of slice.leaves) if (l.deletedAtHlc === null) leaves.set(l.id, l);
-      const spatialBatch: Array<{ kind: 'folio' | 'placement'; id: string; rect: Rect }> = [];
-      for (const f of slice.folios) {
-        if (f.deletedAtHlc !== null) continue;
-        folios.set(f.id, f);
-        addToIndexSet(folioIdsByDesk, f.deskId, f.id);
-        spatialBatch.push({
-          kind: 'folio',
-          id: f.id,
-          rect: { x: f.x, y: f.y, width: f.width, height: effectiveFolioHeight(f) }
-        });
-      }
-      for (const p of slice.placements) {
-        if (p.deletedAtHlc !== null || !leaves.has(p.leafId)) continue;
-        placements.set(p.id, p);
-        addToIndexSet(placementIdsByDesk, p.deskId, p.id);
-        addToIndexSet(placementIdsByLeaf, p.leafId, p.id);
-        spatialBatch.push({
-          kind: 'placement',
-          id: p.id,
-          rect: { x: p.x, y: p.y, width: p.width, height: effectivePlacementHeight(p) }
-        });
-      }
-      getSpatialIndex(slice.deskId).loadMany(spatialBatch);
-      for (const t of slice.threads) {
-        if (t.deletedAtHlc !== null) continue;
-        threads.set(t.id, t);
-        addToIndexSet(threadIdsByDesk, t.deskId, t.id);
-      }
-      for (const k of slice.inkStrokes ?? []) {
-        if (k.deletedAtHlc !== null) continue;
-        inkStrokes.set(k.id, k);
-        addToIndexSet(inkStrokeIdsByDesk, k.deskId, k.id);
-      }
+      const sliceMaps: DeskSliceMaps = {
+        leaves, folios, folioIdsByDesk, placements, placementIdsByDesk,
+        placementIdsByLeaf, threads, threadIdsByDesk, inkStrokes, inkStrokeIdsByDesk
+      };
+      getSpatialIndex(slice.deskId).loadMany(populateMapsFromDeskSlice(slice, sliceMaps, true));
     } else if (!wasReady) {
       ydocHub.hydrateFromSnapshot({}, []);
     }
@@ -501,16 +535,23 @@ export const useVaultStore = create<VaultState>((set, get) => ({
       }
     }
 
-    const curActiveDesk = useUiStore.getState().activeDeskId;
-    if (!curActiveDesk || !desks.has(curActiveDesk)) {
-      const firstDesk = [...desks.values()].sort((a, b) => a.createdAt - b.createdAt)[0];
-      if (firstDesk) {
-        useUiStore.getState().openDesk(firstDesk.id);
-        cameraStore.setState(firstDesk.viewport);
-      } else {
-        const created = get().createDesk('我的第一个白板');
-        useUiStore.getState().openDesk(created.id);
-      }
+    let activeMap = desks;
+    if (activeMap.size === 0) {
+      const created = get().createDesk('我的第一个白板');
+      activeMap = get().desks;
+      useUiStore.getState().openDesk(created.id);
+    }
+    const firstDesk = [...activeMap.values()].sort((a, b) => a.createdAt - b.createdAt)[0] ?? null;
+    const resolvedDeskId = useUiStore.getState().reconcileVaultEntities({
+      deskIds: activeMap,
+      leafIds: leaves,
+      sourceIds: sources,
+      fallbackDeskId: firstDesk?.id ?? null,
+      fullReset
+    });
+    if (resolvedDeskId && (fullReset || resolvedDeskId !== preferredDeskId)) {
+      const d = activeMap.get(resolvedDeskId);
+      if (d) cameraStore.setState(d.viewport);
     }
   },
 
@@ -518,73 +559,32 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     if (!deskId || loadedDeskIds.has(deskId) || ephemeralDeskIds.has(deskId)) return;
     const inflight = loadingDeskPromises.get(deskId);
     if (inflight) return inflight;
+    const myGen = bootstrapGen;
     const task = (async () => {
       const slice = await desktopApi.loadDeskEntities(deskId);
+      if (myGen !== bootstrapGen) return;
       ydocHub.mergeLeafStates(slice.yjsStates, slice.leaves);
-      const spatialBatch: Array<{ kind: 'folio' | 'placement'; id: string; rect: Rect }> = [];
+      let spatialBatch: Array<{ kind: 'folio' | 'placement'; id: string; rect: Rect }> = [];
       set((cur) => {
-        const leaves = new Map(cur.leaves);
-        const folios = new Map(cur.folios);
-        const folioIdsByDesk = new Map(cur.folioIdsByDesk);
-        const placements = new Map(cur.placements);
-        const placementIdsByDesk = new Map(cur.placementIdsByDesk);
-        const placementIdsByLeaf = new Map(cur.placementIdsByLeaf);
-        const threads = new Map(cur.threads);
-        const threadIdsByDesk = new Map(cur.threadIdsByDesk);
-        const inkStrokes = new Map(cur.inkStrokes);
-        const inkStrokeIdsByDesk = new Map(cur.inkStrokeIdsByDesk);
-
-        for (const l of slice.leaves) {
-          if (l.deletedAtHlc === null && !leaves.has(l.id)) leaves.set(l.id, l);
-        }
-        for (const f of slice.folios) {
-          if (f.deletedAtHlc !== null) continue;
-          folios.set(f.id, f);
-          addToIndexSet(folioIdsByDesk, f.deskId, f.id);
-          spatialBatch.push({
-            kind: 'folio',
-            id: f.id,
-            rect: { x: f.x, y: f.y, width: f.width, height: effectiveFolioHeight(f) }
-          });
-        }
-        for (const p of slice.placements) {
-          if (p.deletedAtHlc !== null || !leaves.has(p.leafId)) continue;
-          placements.set(p.id, p);
-          addToIndexSet(placementIdsByDesk, p.deskId, p.id);
-          addToIndexSet(placementIdsByLeaf, p.leafId, p.id);
-          spatialBatch.push({
-            kind: 'placement',
-            id: p.id,
-            rect: { x: p.x, y: p.y, width: p.width, height: effectivePlacementHeight(p) }
-          });
-        }
-        for (const t of slice.threads) {
-          if (t.deletedAtHlc !== null) continue;
-          threads.set(t.id, t);
-          addToIndexSet(threadIdsByDesk, t.deskId, t.id);
-        }
-        for (const k of slice.inkStrokes ?? []) {
-          if (k.deletedAtHlc !== null) continue;
-          inkStrokes.set(k.id, k);
-          addToIndexSet(inkStrokeIdsByDesk, k.deskId, k.id);
-        }
-        return {
-          leaves,
-          folios,
-          folioIdsByDesk,
-          placements,
-          placementIdsByDesk,
-          placementIdsByLeaf,
-          threads,
-          threadIdsByDesk,
-          inkStrokes,
-          inkStrokeIdsByDesk
+        const nextMaps = {
+          leaves: new Map(cur.leaves),
+          folios: new Map(cur.folios),
+          folioIdsByDesk: new Map(cur.folioIdsByDesk),
+          placements: new Map(cur.placements),
+          placementIdsByDesk: new Map(cur.placementIdsByDesk),
+          placementIdsByLeaf: new Map(cur.placementIdsByLeaf),
+          threads: new Map(cur.threads),
+          threadIdsByDesk: new Map(cur.threadIdsByDesk),
+          inkStrokes: new Map(cur.inkStrokes),
+          inkStrokeIdsByDesk: new Map(cur.inkStrokeIdsByDesk)
         };
+        spatialBatch = populateMapsFromDeskSlice(slice, nextMaps, false);
+        return nextMaps;
       });
       getSpatialIndex(deskId).loadMany(spatialBatch);
       loadedDeskIds.add(deskId);
     })().finally(() => {
-      loadingDeskPromises.delete(deskId);
+      if (loadingDeskPromises.get(deskId) === task) loadingDeskPromises.delete(deskId);
     });
     loadingDeskPromises.set(deskId, task);
     return task;
@@ -593,8 +593,10 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   ensureAllLeavesLoaded: async () => {
     if (allLeavesLoaded) return;
     if (allLeavesPromise) return allLeavesPromise;
-    allLeavesPromise = (async () => {
+    const myGen = bootstrapGen;
+    const task = (async () => {
       const res = await desktopApi.loadAllLeaves();
+      if (myGen !== bootstrapGen) return;
       ydocHub.mergeLeafStates(res.yjsStates, res.leaves);
       set((cur) => {
         const leaves = new Map(cur.leaves);
@@ -605,9 +607,10 @@ export const useVaultStore = create<VaultState>((set, get) => ({
       });
       allLeavesLoaded = true;
     })().finally(() => {
-      allLeavesPromise = null;
+      if (allLeavesPromise === task) allLeavesPromise = null;
     });
-    return allLeavesPromise;
+    allLeavesPromise = task;
+    return task;
   },
 
   jumpToLeafLocation: async (leafId) => {
@@ -644,167 +647,15 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     const t0 = performance.now();
     const n = Math.max(100, Math.min(50000, Math.floor(count)));
     const tag = crypto.randomUUID().slice(0, 8);
-    const deskId = `bench-desk-${tag}`;
-    const now = Date.now();
-    const cols = Math.ceil(Math.sqrt(n));
-    const rows = Math.ceil(n / cols);
-    const cardW = 300;
-    const cardH = 160;
-    const stepX = 350;
-    const stepY = 210;
-    const groupSpan = 10;
-    const tints: LeafTint[] = ['default', 'ginkgo', 'camellia', 'bamboo', 'celadon', 'wisteria', 'walnut'];
-
-    const gCols = Math.ceil(cols / groupSpan);
-    const gRows = Math.ceil(rows / groupSpan);
-    const newFolios: Folio[] = [];
-    const folioIdAt = (gx: number, gy: number): string => `bench-folio-${tag}-${gy * gCols + gx}`;
-    for (let gy = 0; gy < gRows; gy++) {
-      for (let gx = 0; gx < gCols; gx++) {
-        const gi = gy * gCols + gx;
-        const cCount = Math.min(groupSpan, cols - gx * groupSpan);
-        const rCount = Math.min(groupSpan, rows - gy * groupSpan);
-        newFolios.push({
-          id: folioIdAt(gx, gy),
-          deskId,
-          parentFolioId: null,
-          title: `分组 ${gi + 1}`,
-          tint: tints[(gi % (tints.length - 1)) + 1]!,
-          x: gx * groupSpan * stepX - 28,
-          y: gy * groupSpan * stepY - 56,
-          width: cCount * stepX + 6,
-          height: rCount * stepY + 34,
-          isCollapsed: false,
-          orderKey: `bf${String(gi).padStart(5, '0')}`,
-          zIndex: 1,
-          deletedAtHlc: null
-        });
-      }
-    }
-
-    const newLeaves: Leaf[] = new Array(n);
-    const newPlacements: Placement[] = new Array(n);
-    const newThreads: Thread[] = [];
-    const spatialBatch: Array<{ kind: 'folio' | 'placement'; id: string; rect: Rect }> = new Array(
-      newFolios.length + n
-    );
-    let si = 0;
-    for (const f of newFolios) {
-      spatialBatch[si++] = {
-        kind: 'folio',
-        id: f.id,
-        rect: { x: f.x, y: f.y, width: f.width, height: f.height }
-      };
-    }
-
-    const topics = ['模型', '引证', '反例', '观察', '注记', '方法', '脉络', '摘要'];
-    for (let i = 0; i < n; i++) {
-      const col = i % cols;
-      const row = Math.floor(i / cols);
-      const isHub = i % 101 === 0;
-      const title = isHub ? `核心枢纽 · ${topics[i % topics.length]} #${i + 1}` : `${topics[i % topics.length]} #${i + 1}`;
-      const leafId = `bench-leaf-${tag}-${i}`;
-      const placeId = `bench-place-${tag}-${i}`;
-      const x = col * stepX;
-      const y = row * stepY;
-      newLeaves[i] = {
-        id: leafId,
-        title,
-        plainText: `${title} 临时内存压测卡片，不会写入本地数据库。`,
-        contentMd: `## ${title}\n\n临时内存压测卡片，关闭标签后自动释放，不会写入本地 SQLite。`,
-        tags: [],
-        status: 'note',
-        sourceId: null,
-        sourcePage: null,
-        sourceAnnotationId: null,
-        daybookDate: null,
-        createdBy: 'user',
-        kind: 'note',
-        widgetCode: '',
-        widgetData: {},
-        createdAt: now,
-        updatedAt: now,
-        deletedAtHlc: null
-      };
-      newPlacements[i] = {
-        id: placeId,
-        deskId,
-        leafId,
-        folioId: folioIdAt(Math.floor(col / groupSpan), Math.floor(row / groupSpan)),
-        x,
-        y,
-        width: cardW,
-        height: cardH,
-        isAutoHeight: false,
-        isFolded: false,
-        tint: isHub ? 'camellia' : tints[i % tints.length]!,
-        flowRole: 'body',
-        orderKey: `bp${String(i).padStart(6, '0')}`,
-        bridgeNote: '',
-        headingShift: 0,
-        zIndex: isHub ? 20 : 10,
-        deletedAtHlc: null
-      };
-      spatialBatch[si++] = { kind: 'placement', id: placeId, rect: { x, y, width: cardW, height: cardH } };
-      if (col > 0 && col % 2 === 1) {
-        newThreads.push({
-          id: `bench-thread-${tag}-s-${i}`,
-          deskId,
-          kind: 'spine',
-          fromType: 'placement',
-          fromId: `bench-place-${tag}-${i - 1}`,
-          fromSide: 'right',
-          toType: 'placement',
-          toId: placeId,
-          toSide: 'left',
-          routeStyle: 'straight',
-          label: '',
-          tint: 'default',
-          controlPoints: [],
-          deletedAtHlc: null
-        });
-      }
-      if (i > 0 && !isHub && i % 13 === 0) {
-        const hubIdx = Math.floor(i / 101) * 101;
-        newThreads.push({
-          id: `bench-thread-${tag}-r-${i}`,
-          deskId,
-          kind: 'reference',
-          fromType: 'placement',
-          fromId: placeId,
-          fromSide: 'auto',
-          toType: 'placement',
-          toId: `bench-place-${tag}-${hubIdx}`,
-          toSide: 'auto',
-          routeStyle: 'straight',
-          label: '',
-          tint: 'default',
-          controlPoints: [],
-          deletedAtHlc: null
-        });
-      }
-    }
-
-    const totalW = cols * stepX;
-    const totalH = rows * stepY;
-    const fitZoom = Math.max(
-      CURE_CONSTANTS.MIN_ZOOM,
-      Math.min(0.24, Math.min(1100 / totalW, 680 / totalH))
-    );
-    const desk: Desk = {
-      id: deskId,
-      title: `压测 · ${n.toLocaleString()} 卡`,
-      flowMode: 'spatial',
-      parentDeskId: null,
-      viewport: {
-        zoom: fitZoom,
-        x: Math.round(620 - (totalW / 2) * fitZoom),
-        y: Math.round(380 - (totalH / 2) * fitZoom)
-      },
-      createdAt: now,
-      updatedAt: now,
-      deletedAtHlc: null
-    };
+    const {
+      desk,
+      folios: newFolios,
+      placements: newPlacements,
+      threads: newThreads,
+      leaves: newLeaves,
+      spatialBatch
+    } = createLargeDeskBenchmarkFixture(n, { tag });
+    const deskId = desk.id;
 
     ephemeralDeskIds.add(deskId);
     loadedDeskIds.add(deskId);
@@ -1488,6 +1339,16 @@ export const useVaultStore = create<VaultState>((set, get) => ({
       set((cur) => {
         const placements = new Map(cur.placements);
         const folios = new Map(cur.folios);
+        const spatialByDeskBatch = new Map<
+          string,
+          Array<{ kind: 'placement' | 'folio'; id: string; rect: Rect }>
+        >();
+        const pushSpatial = (deskId: string, kind: 'placement' | 'folio', id: string, rect: Rect) => {
+          const list = spatialByDeskBatch.get(deskId);
+          if (list) list.push({ kind, id, rect });
+          else spatialByDeskBatch.set(deskId, [{ kind, id, rect }]);
+        };
+
         for (const m of pList) {
           const old = placements.get(m.id);
           if (!old) continue;
@@ -1498,7 +1359,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
             folioId: m.folioId !== undefined ? m.folioId : old.folioId
           };
           placements.set(m.id, next);
-          getSpatialIndex(next.deskId).upsert('placement', next.id, {
+          pushSpatial(next.deskId, 'placement', next.id, {
             x: next.x,
             y: next.y,
             width: next.width,
@@ -1518,7 +1379,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
           if (!old) continue;
           const next: Folio = { ...old, x: Math.round(m.x), y: Math.round(m.y) };
           folios.set(m.id, next);
-          getSpatialIndex(next.deskId).upsert('folio', next.id, {
+          pushSpatial(next.deskId, 'folio', next.id, {
             x: next.x,
             y: next.y,
             width: next.width,
@@ -1526,6 +1387,9 @@ export const useVaultStore = create<VaultState>((set, get) => ({
           });
           entities.push({ folio: next });
           ops.push(...makeFieldOps('folio', next.id, { x: next.x, y: next.y }));
+        }
+        for (const [deskId, batch] of spatialByDeskBatch) {
+          getSpatialIndex(deskId).upsertMany(batch);
         }
         return { placements, folios };
       });

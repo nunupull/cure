@@ -297,6 +297,7 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
     let lastZoom = cameraStore.getState().zoom;
     let lastCullX = cameraStore.getState().x;
     let lastCullY = cameraStore.getState().y;
+    let lastCullZoom = lastZoom;
     const apply = (cam: Viewport): void => {
       const world = worldRef.current;
       if (world) {
@@ -313,17 +314,20 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
         macroModeRef.current = nextMacro;
         setMacroMode(nextMacro);
       }
-      if (Math.abs(cam.zoom - lastZoom) > 0.002) {
+      if (Math.round(cam.zoom * 100) !== Math.round(lastZoom * 100)) {
         lastZoom = cam.zoom;
         setZoomUi(cam.zoom);
       }
-      // Only trigger viewport-culling re-slice when desk is large and camera moved noticeably
+      // Trigger viewport-culling re-slice when desk is large and camera panned or zoomed noticeably
       if (
         !macroModeRef.current &&
-        (Math.abs(cam.x - lastCullX) > 140 || Math.abs(cam.y - lastCullY) > 140)
+        (Math.abs(cam.x - lastCullX) > 140 ||
+          Math.abs(cam.y - lastCullY) > 140 ||
+          Math.abs(Math.log(Math.max(cam.zoom, 0.01) / Math.max(lastCullZoom, 0.01))) > 0.14)
       ) {
         lastCullX = cam.x;
         lastCullY = cam.y;
+        lastCullZoom = cam.zoom;
         const count = useVaultStore.getState().placementIdsByDesk.get(deskId)?.size ?? 0;
         if (count > 120) setCullTick((t) => t + 1);
       }
@@ -834,6 +838,10 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
       const groupBounds = unionRects(
         movingP.map((p) => ({ x: p.x, y: p.y, width: p.width, height: effectivePlacementHeight(p) }))
       );
+      const candidateFolios = [...(store.folioIdsByDesk.get(deskId) ?? [])]
+        .map((fid) => store.folios.get(fid))
+        .filter((f): f is Folio => Boolean(f && !f.isCollapsed && !movingSet.has(f.id)))
+        .sort((a, b) => a.width * a.height - b.width * b.height);
 
       const startX = e.clientX;
       const startY = e.clientY;
@@ -890,20 +898,15 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
           nextGuides = [];
         }
 
-        // Highlight potential drop-target Folio
+        // Highlight potential drop-target Folio (pre-indexed O(F_desk) lookup)
         const ptrWorld = screenToWorld(ev.clientX, ev.clientY);
-        const targetFolio = [...useVaultStore.getState().folios.values()]
-          .filter(
-            (f) =>
-              f.deskId === deskId &&
-              !f.isCollapsed &&
-              !movingSet.has(f.id) &&
-              ptrWorld.x >= f.x &&
-              ptrWorld.x <= f.x + f.width &&
-              ptrWorld.y >= f.y &&
-              ptrWorld.y <= f.y + f.height
-          )
-          .sort((a, b) => a.width * a.height - b.width * b.height)[0];
+        const targetFolio = candidateFolios.find(
+          (f) =>
+            ptrWorld.x >= f.x &&
+            ptrWorld.x <= f.x + f.width &&
+            ptrWorld.y >= f.y &&
+            ptrWorld.y <= f.y + f.height
+        );
         if (dragMetaStore.getState().hoveredFolioId !== (targetFolio?.id ?? null)) {
           dragMetaStore.setState({ hoveredFolioId: targetFolio?.id ?? null });
         }
@@ -922,25 +925,15 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
         endDragSession();
         if (Math.abs(lastDx) < 0.5 && Math.abs(lastDy) < 0.5) return;
 
-        const allF = [...useVaultStore.getState().folios.values()].filter(
-          (f) => f.deskId === deskId && !f.isCollapsed
-        );
         batchMoveObjects({
           placements: movingP.map((p) => {
             const nx = Math.round(p.x + lastDx);
             const ny = Math.round(p.y + lastDy);
             const cx = nx + p.width / 2;
             const cy = ny + effectivePlacementHeight(p) / 2;
-            const host = allF
-              .filter(
-                (f) =>
-                  !movingSet.has(f.id) &&
-                  cx >= f.x &&
-                  cx <= f.x + f.width &&
-                  cy >= f.y &&
-                  cy <= f.y + f.height
-              )
-              .sort((a, b) => a.width * a.height - b.width * b.height)[0];
+            const host = candidateFolios.find(
+              (f) => cx >= f.x && cx <= f.x + f.width && cy >= f.y && cy <= f.y + f.height
+            );
             return {
               id: p.id,
               x: nx,
@@ -1771,7 +1764,7 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
                   childCount={childCountByFolio.get(f.id) ?? 0}
                   minWidth={autoB?.minWidth}
                   minHeight={autoB?.minHeight}
-                  zoom={zoomUi}
+                  zoom={zoomUi < 0.6 ? Math.round(zoomUi * 20) / 20 : 1}
                   onStartDrag={handleStartDragFolio}
                   onStartResize={handleStartResizeFolio}
                 />
@@ -1782,7 +1775,7 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
               threads={threads}
               placements={allPlacements}
               folios={allFolios}
-              zoom={zoomUi}
+              zoom={Math.round(zoomUi * 10) / 10}
               viewportRect={cullViewportRect}
             />
 

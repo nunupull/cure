@@ -1,7 +1,7 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
 import { DB_MIGRATIONS } from './migrations';
 
 interface WorkerInit {
@@ -11,14 +11,33 @@ interface WorkerInit {
 
 interface WorkerRequest {
   id: number;
-  op: 'open' | 'query' | 'run' | 'execute' | 'close';
+  op: 'open' | 'query' | 'run' | 'execute' | 'backup' | 'close';
   sql?: string;
   params?: unknown[];
   statements?: Array<{ sql: string; params?: unknown[] }>;
+  destPath?: string;
 }
 
+const MAX_PREPARED_CACHE = 128;
 const init = workerData as Partial<WorkerInit> | null;
 let db: DatabaseSync | null = null;
+const stmtCache = new Map<string, StatementSync>();
+
+function prepareCached(instance: DatabaseSync, sql: string): StatementSync {
+  const hit = stmtCache.get(sql);
+  if (hit) {
+    stmtCache.delete(sql);
+    stmtCache.set(sql, hit);
+    return hit;
+  }
+  const compiled = instance.prepare(sql);
+  if (stmtCache.size >= MAX_PREPARED_CACHE) {
+    const oldest = stmtCache.keys().next().value;
+    if (oldest !== undefined) stmtCache.delete(oldest);
+  }
+  stmtCache.set(sql, compiled);
+  return compiled;
+}
 
 function toSqlParams(params?: unknown[]): SQLInputValue[] {
   if (!params || params.length === 0) return [];
@@ -46,6 +65,7 @@ export async function openAndMigrateDatabase(
   const instance = new DatabaseSync(dbPath, {
     readOnly: role === 'reader'
   });
+  instance.exec('PRAGMA busy_timeout = 5000;');
 
   const maxKnownVersion = DB_MIGRATIONS.reduce((mx, m) => Math.max(mx, m.version), 0);
   const preVerRow = instance.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
@@ -69,6 +89,8 @@ export async function openAndMigrateDatabase(
       PRAGMA busy_timeout = 5000;
       PRAGMA temp_store = MEMORY;
       PRAGMA cache_size = -32000;
+      BEGIN IMMEDIATE;
+      COMMIT;
     `);
     const pending = DB_MIGRATIONS.filter((m) => m.version > currentVersion);
     if (pending.length > 0) {
@@ -128,6 +150,7 @@ async function openAndMigrate(): Promise<void> {
 }
 
 function closeDb(): void {
+  stmtCache.clear();
   if (db) {
     try {
       db.close();
@@ -155,12 +178,12 @@ if (parentPort && init && typeof init.dbPath === 'string' && (init.role === 'rea
     }
     const instance = db!;
     if (req.op === 'query') {
-      const rows = instance.prepare(req.sql!).all(...toSqlParams(req.params)).map(normalizeRow);
+      const rows = prepareCached(instance, req.sql!).all(...toSqlParams(req.params)).map(normalizeRow);
       parentPort?.postMessage({ id: req.id, ok: true, result: rows });
       return;
     }
     if (req.op === 'run') {
-      const info = instance.prepare(req.sql!).run(...toSqlParams(req.params));
+      const info = prepareCached(instance, req.sql!).run(...toSqlParams(req.params));
       parentPort?.postMessage({
         id: req.id,
         ok: true,
@@ -172,13 +195,21 @@ if (parentPort && init && typeof init.dbPath === 'string' && (init.role === 'rea
       instance.exec('BEGIN IMMEDIATE');
       try {
         for (const s of req.statements ?? []) {
-          instance.prepare(s.sql).run(...toSqlParams(s.params));
+          prepareCached(instance, s.sql).run(...toSqlParams(s.params));
         }
         instance.exec('COMMIT');
       } catch (err) {
         instance.exec('ROLLBACK');
         throw err;
       }
+      parentPort?.postMessage({ id: req.id, ok: true, result: null });
+      return;
+    }
+    if (req.op === 'backup') {
+      if (!req.destPath) throw new Error('Missing backup destination path');
+      fs.mkdirSync(path.dirname(req.destPath), { recursive: true });
+      if (fs.existsSync(req.destPath)) fs.rmSync(req.destPath, { force: true });
+      instance.prepare('VACUUM INTO ?').run(req.destPath);
       parentPort?.postMessage({ id: req.id, ok: true, result: null });
       return;
     }

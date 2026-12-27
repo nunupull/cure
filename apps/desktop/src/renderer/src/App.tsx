@@ -169,9 +169,7 @@ export function App() {
 
   useEffect(() => {
     void bootstrap().then(() => syncController.hydrate());
-    return desktopApi.onVaultExternalChange(() => {
-      void bootstrap();
-    });
+    return desktopApi.onVaultExternalChange((opts) => (opts?.fullReset && syncController.resetLocalSyncRuntime(), void bootstrap(opts)));
   }, [bootstrap]);
 
   // Lazily load entities for the active desk only when opened

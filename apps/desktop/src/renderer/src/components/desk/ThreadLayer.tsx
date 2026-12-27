@@ -58,6 +58,9 @@ export const ThreadLayer = memo(function ThreadLayer({
         )
       : null;
 
+  // Quantize hit-stroke width to integer pixels so fine zoom ticks do not invalidate ThreadItem memo
+  const hitWidth = Math.round(Math.max(12, 16 / Math.max(zoom, 0.15)));
+
   return (
     <svg
       className="pointer-events-none absolute top-0 left-0 overflow-visible"
@@ -66,10 +69,10 @@ export const ThreadLayer = memo(function ThreadLayer({
       style={{ zIndex: 92 }}
     >
       {threads.map((t) => {
+        const a = resolveRect(t.fromType, t.fromId, placements, folios);
+        const b = resolveRect(t.toType, t.toId, placements, folios);
+        if (!a || !b) return null;
         if (viewportRect) {
-          const a = resolveRect(t.fromType, t.fromId, placements, folios);
-          const b = resolveRect(t.toType, t.toId, placements, folios);
-          if (!a || !b) return null;
           const minX = Math.min(a.x, b.x);
           const minY = Math.min(a.y, b.y);
           const maxX = Math.max(a.x + a.width, b.x + b.width);
@@ -87,9 +90,15 @@ export const ThreadLayer = memo(function ThreadLayer({
           <ThreadItem
             key={t.id}
             thread={t}
-            placements={placements}
-            folios={folios}
-            zoom={zoom}
+            fromX={a.x}
+            fromY={a.y}
+            fromW={a.width}
+            fromH={a.height}
+            toX={b.x}
+            toY={b.y}
+            toW={b.width}
+            toH={b.height}
+            hitWidth={hitWidth}
           />
         );
       })}
@@ -120,14 +129,26 @@ export const ThreadLayer = memo(function ThreadLayer({
 
 const ThreadItem = memo(function ThreadItem({
   thread,
-  placements,
-  folios,
-  zoom
+  fromX,
+  fromY,
+  fromW,
+  fromH,
+  toX,
+  toY,
+  toW,
+  toH,
+  hitWidth
 }: {
   thread: Thread;
-  placements: Map<string, Placement>;
-  folios: Map<string, Folio>;
-  zoom: number;
+  fromX: number;
+  fromY: number;
+  fromW: number;
+  fromH: number;
+  toX: number;
+  toY: number;
+  toW: number;
+  toH: number;
+  hitWidth: number;
 }) {
   const isSelected = useUiStore((s) => s.selectedThreadId === thread.id);
   const selectThread = useUiStore((s) => s.selectThread);
@@ -161,18 +182,14 @@ const ThreadItem = memo(function ThreadItem({
   // Only subscribe to per-frame delta when EXACTLY ONE endpoint is moving
   const singleDelta = useStore(oneMoving ? activeDragStore : inertDragStore);
 
-  const rawFrom = resolveRect(thread.fromType, thread.fromId, placements, folios);
-  const rawTo = resolveRect(thread.toType, thread.toId, placements, folios);
-  if (!rawFrom || !rawTo) return null;
-
-  const fromRect =
+  const fromRect: Rect =
     fromMoving && oneMoving
-      ? { ...rawFrom, x: rawFrom.x + singleDelta.dx, y: rawFrom.y + singleDelta.dy }
-      : rawFrom;
-  const toRect =
+      ? { x: fromX + singleDelta.dx, y: fromY + singleDelta.dy, width: fromW, height: fromH }
+      : { x: fromX, y: fromY, width: fromW, height: fromH };
+  const toRect: Rect =
     toMoving && oneMoving
-      ? { ...rawTo, x: rawTo.x + singleDelta.dx, y: rawTo.y + singleDelta.dy }
-      : rawTo;
+      ? { x: toX + singleDelta.dx, y: toY + singleDelta.dy, width: toW, height: toH }
+      : { x: toX, y: toY, width: toW, height: toH };
 
   const routed = routeThread(
     fromRect,
@@ -189,7 +206,6 @@ const ThreadItem = memo(function ThreadItem({
     : isSpine
       ? 'var(--accent-seal)'
       : 'var(--accent-indigo)';
-  const hitWidth = Math.max(12, 16 / Math.max(zoom, 0.15));
 
   return (
     <g ref={gRef}>

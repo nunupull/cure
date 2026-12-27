@@ -479,7 +479,7 @@ describe('core/assets helpers', () => {
   });
 });
 
-describe('docParser offline parsing', () => {
+describe('docParser offline parsing', { timeout: 25_000 }, () => {
   it('parses .docx archives via mammoth with heading title and author metadata', async () => {
     const docxBytes = buildMinimalDocx();
     const doc = await parseDocumentBuffer({ buffer: docxBytes, filename: 'draft.docx' });

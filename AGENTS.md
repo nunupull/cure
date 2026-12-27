@@ -18,11 +18,12 @@ Cure 是一个**结合二维白板卡片排布与连续长文成稿的本地优�
 - `packages/core/`：跨端共享的数据契约（Zod）、混合逻辑时钟（`hlc.ts`）、二维空间到一维长文的确定性投影（`flow.ts`）、R-Tree 空间索引（`spatial.ts`）、中英文 FTS5 分词（`cjk-fts.ts`）与撤销栈（`undo.ts`）。
 - `packages/design-tokens/`：浅色与暗色 OKLCH 配色变量及 `verify-tokens.mjs` 自动对比度校验脚本。
 - `packages/sync-protocol/`：同步协议契约（`contracts.ts`）、远端目标标识规范化（`buildSyncTargetKey`）以及支持随时中止（`cancel()`）与告警态（`reportWarning()` / `'warning'`）的 AIMD 自适应批量同步状态机（`engine.ts`）。
-- `apps/desktop/src/main/index.ts` 与 `apps/desktop/src/main/yjsReconcile.ts`：桌面主进程核心存储与 IPC 控制器，负责 SQLite 读写、`safeParseJsonRow` 容错、目标切换重置（`cure:sync:bind-target`）、`staged_remote_fields` 跨页暂存、Yjs 增量合并投影与本地附件流式读写。
-- `apps/desktop/src/main/db/`：`node:sqlite` WAL 读写分离工作线程池（`pool.ts` / `worker.ts`，含降级保护与迁移前 `.bak` 自动备份）与按版本演进的表结构迁移（`migrations.ts`，v1～v5）。
+- `apps/desktop/src/main/`：桌面主进程与本地存储适配层——`index.ts`（Electron 窗口与 IPC 路由）、`vaultRepository.ts`（SQLite 快照读写、`safeParseJsonRow` 容错与实体变更语句构造）、`syncRepository.ts`（`cure:sync:bind-target` 目标隔离与 `staged_remote_fields` 跨页暂存收敛）、`yjsReconcile.ts`（Yjs 增量合并投影）、`vaultBackup.ts`（`.curebak` 单文件流式 SHA-256 清单归档与四阶段原子恢复）以及 `mobileBridge.ts` / `mobileBridgeStore.ts` / `mobileBridgeQueries.ts`（局域网扫码直连桥接）。
+- `apps/desktop/src/main/db/`：`node:sqlite` WAL 读写分离工作线程池（`pool.ts` / `worker.ts`，含 `StatementSync` LRU 预编译缓存、`VACUUM INTO` 快照、降级保护与迁移前 `.bak` 自动备份）与按版本演进的表结构迁移（`migrations.ts`，v1～v5）。
 - `apps/desktop/src/renderer/src/store/`：前端归一化状态库（`vaultStore.ts`）与同步控制器（`syncClient.ts`，单调会话代次中止、S3 重定向剥离认证头、附件 SHA-256 校验与告警态上报）；界面根部由 `ErrorBoundary.tsx` 兜底。
-- `apps/sync-server/`：基于 Fastify、WebSocket 与 `node:sqlite` 的单容器自托管同步服务端（`server.ts` / `db.ts`，含大体积附件路由级 `bodyLimit`、流式 SHA-256 校验、非 root `Dockerfile` 与 `HEALTHCHECK`）。
-- `scripts/check-release.mjs` 与 `.github/workflows/ci.yml`：发版前自动核对根包、锁文件、6 个子包、`CHANGELOG.md` 版本号一致性、构建产物完整性及敏感路径脱敏。
+- `apps/mobile/`：独立离线优先手机端 PWA（`mobileStore.ts` / `mobileTransport.ts` / `mobileCardActions.ts`、IndexedDB 整库缓存与离线队列、所见即所得富文本与手势白板）。
+- `apps/sync-server/`：基于 Fastify、WebSocket 与 `node:sqlite` 的单容器自托管同步服务端（`server.ts` / `db.ts`，含大体积附件路由级 `bodyLimit`、流式 SHA-256 校验、同源托管手机端 PWA、非 root `Dockerfile` 与 `HEALTHCHECK`）。
+- `scripts/check-release.mjs`、`scripts/complexity-ratchet.json` 与 `.github/workflows/ci.yml`：发版前自动核对根包、锁文件、7 个子包、`CHANGELOG.md` 版本号一致性、构建产物完整性、单文件复杂度棘轮水位及敏感路径脱敏。
 
 ## 3. 长期迭代原则（防过度修改）
 

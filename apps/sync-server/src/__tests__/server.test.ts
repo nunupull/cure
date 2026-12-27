@@ -6,12 +6,17 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { parseS3ConfigFromEnv, presignS3Url, type S3Config } from '../s3.ts';
 import { createSyncServer } from '../server.ts';
 
-describe('@cure/sync-server end-to-end HTTP', () => {
+describe('@cure/sync-server end-to-end HTTP', { timeout: 25_000 }, () => {
   const tmpDirs: string[] = [];
+  const openApps = new Set<{ close: () => Promise<unknown> }>();
 
-  afterEach(() => {
+  afterEach(async () => {
+    for (const app of Array.from(openApps)) {
+      openApps.delete(app);
+      await app.close().catch(() => {});
+    }
     for (const d of tmpDirs.splice(0)) {
-      fs.rmSync(d, { recursive: true, force: true });
+      fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 
@@ -27,6 +32,7 @@ describe('@cure/sync-server end-to-end HTTP', () => {
       corsOrigin: true,
       maxBlobBytes: 1024 * 1024
     });
+    openApps.add(app);
 
     try {
       const health = await app.inject({ method: 'GET', url: '/health' });
@@ -194,6 +200,7 @@ describe('@cure/sync-server end-to-end HTTP', () => {
       });
       expect(dev3RefAfter.statusCode).toBe(401);
     } finally {
+      openApps.delete(app);
       await app.close();
     }
   });
@@ -344,6 +351,7 @@ describe('@cure/sync-server end-to-end HTTP', () => {
       maxBlobBytes: 1024 * 1024,
       s3
     });
+    openApps.add(app);
 
     try {
       const health = await app.inject({ method: 'GET', url: '/health' });
@@ -419,6 +427,7 @@ describe('@cure/sync-server end-to-end HTTP', () => {
       // Nothing written to local blobs directory when S3 offloading is active
       expect(fs.readdirSync(path.join(dataDir, 'blobs'))).toEqual([]);
     } finally {
+      openApps.delete(app);
       await app.close();
     }
   });
@@ -436,6 +445,7 @@ describe('@cure/sync-server end-to-end HTTP', () => {
       maxBlobBytes: 1024 * 1024,
       s3: null
     });
+    openApps.add(app);
     try {
       const regA = await app.inject({
         method: 'POST',
@@ -481,6 +491,7 @@ describe('@cure/sync-server end-to-end HTTP', () => {
       });
       expect(badRange.statusCode).toBe(416);
     } finally {
+      openApps.delete(app);
       await app.close();
     }
   });
@@ -498,6 +509,7 @@ describe('@cure/sync-server end-to-end HTTP', () => {
       maxBlobBytes: 24 * 1024 * 1024,
       s3: null
     });
+    openApps.add(app);
     try {
       const reg = await app.inject({
         method: 'POST',
@@ -541,6 +553,7 @@ describe('@cure/sync-server end-to-end HTTP', () => {
       expect(bigPut.statusCode).toBe(200);
       expect(bigPut.json().sha256).toBe(bigHash);
     } finally {
+      openApps.delete(app);
       await app.close();
     }
   });

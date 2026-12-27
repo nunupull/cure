@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { EditorContent, useEditor, type Editor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Collaboration from '@tiptap/extension-collaboration';
@@ -79,10 +79,11 @@ export function CureEditor({
 }: CureEditorProps) {
   const leaf = useVaultStore((s) => s.leaves.get(leafId));
   const updateLeafContentCache = useVaultStore((s) => s.updateLeafContentCache);
+  const hubEpoch = useSyncExternalStore(ydocHub.subscribeEpoch, ydocHub.getEpoch);
   const managed = useMemo(() => {
     ydocHub.attachYjs(Y);
     return ydocHub.getOrCreate(leafId, Y);
-  }, [leafId]);
+  }, [leafId, hubEpoch]);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const idleHandleRef = useRef<number | null>(null);
@@ -289,14 +290,14 @@ export function CureEditor({
 
   // Seed initial Y.Doc fragment from persisted Markdown exactly once when no binary history exists
   useEffect(() => {
-    if (!editor || !leaf) return;
+    if (!editor || !leaf || managed.disposed) return;
     if (ydocHub.needsMarkdownSeed(leafId)) {
       ydocHub.markSeeded(leafId);
       if (leaf.contentMd.trim()) {
         editor.commands.setContent(markdownToHtml(leaf.contentMd), { emitUpdate: false });
       }
     }
-  }, [editor, leafId, leaf?.id]);
+  }, [editor, leafId, leaf?.id, managed]);
 
   // Auto-focus when requested
   useEffect(() => {
@@ -308,7 +309,7 @@ export function CureEditor({
   // Observe Y.Doc updates and persist merged binary deltas with 320ms debounce
   useEffect(() => {
     const flush = (): void => {
-      if (pendingUpdatesRef.current.length === 0 || !editor) return;
+      if (managed.disposed || pendingUpdatesRef.current.length === 0 || !editor) return;
       // On the very first binary save after seeding from Markdown, persist the complete Y.Doc state
       // (seed + user edit) so reloading or syncing never receives an orphaned delta missing its base.
       const isFirstBinarySave = !managed.hasBinaryHistory;
@@ -363,15 +364,27 @@ export function CureEditor({
       managed.doc.off('update', onDocUpdate);
       const hadPending = saveTimerRef.current !== null || idleHandleRef.current !== null;
       cancelScheduled();
+      if (managed.disposed) {
+        pendingUpdatesRef.current = [];
+        return;
+      }
       if (hadPending || pendingUpdatesRef.current.length > 0) {
         flush();
       }
     };
-  }, [managed.doc, editor, leafId, updateLeafContentCache]);
+  }, [managed, managed.doc, editor, leafId, updateLeafContentCache]);
 
   const flushSourceEditRef = useRef<() => void>(() => {});
   flushSourceEditRef.current = () => {
     const nextMd = pendingSourceMdRef.current;
+    if (managed.disposed) {
+      pendingSourceMdRef.current = null;
+      if (sourceTimerRef.current !== null) {
+        window.clearTimeout(sourceTimerRef.current);
+        sourceTimerRef.current = null;
+      }
+      return;
+    }
     if (nextMd === null || !editor) return;
     pendingSourceMdRef.current = null;
     if (sourceTimerRef.current !== null) {

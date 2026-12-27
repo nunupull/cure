@@ -40,11 +40,21 @@ interface ManagedDoc {
   hasBinaryHistory: boolean;
   seededFromMarkdown: boolean;
   pendingUpdates: Uint8Array[];
+  disposed?: boolean;
 }
 
 class YDocHub {
   private readonly docs = new Map<string, ManagedDoc>();
   private readonly rawStates = new Map<string, { jsonList: string; hasNonEmptyMd: boolean }>();
+  private epoch = 0;
+  private readonly epochListeners = new Set<() => void>();
+
+  getEpoch = (): number => this.epoch;
+
+  subscribeEpoch = (listener: () => void): (() => void) => {
+    this.epochListeners.add(listener);
+    return () => this.epochListeners.delete(listener);
+  };
 
   attachYjs(mod: YModule): void {
     yMod = mod;
@@ -74,11 +84,14 @@ class YDocHub {
     leaves?: ReadonlyArray<{ id: string; contentMd: string }>
   ): void {
     for (const entry of this.docs.values()) {
+      entry.disposed = true;
       entry.doc.destroy();
     }
     this.docs.clear();
     this.rawStates.clear();
     this.mergeLeafStates(yjsStates, leaves);
+    this.epoch += 1;
+    for (const listener of this.epochListeners) listener();
   }
 
   /**
@@ -235,6 +248,7 @@ class YDocHub {
     this.rawStates.delete(leafId);
     const entry = this.docs.get(leafId);
     if (entry) {
+      entry.disposed = true;
       entry.doc.destroy();
       this.docs.delete(leafId);
     }

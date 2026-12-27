@@ -4,10 +4,6 @@ import {
   ChevronRight,
   Cloud,
   Copy,
-  Database,
-  Download,
-  FolderOpen,
-  HardDrive,
   Laptop,
   Lock,
   LogOut,
@@ -15,27 +11,17 @@ import {
   Search,
   ShieldOff,
   Trash2,
-  Upload,
   Wifi,
   X
 } from 'lucide-react';
 import { toast } from 'sonner';
-import {
-  assembleManuscriptMarkdown,
-  exportDeskToJsonCanvas,
-  importJsonCanvasToDesk,
-  importMarkdownToDesk,
-  projectDeskToManuscript,
-  type Folio,
-  type Placement,
-  type Thread
-} from '@cure/core';
 import { generateSaltBase64 } from '@cure/sync-protocol';
 import { desktopApi, isElectronEnv } from '../store/api';
-import type { EmbeddingIndexStatusPayload, VaultMirrorStatusPayload } from '../../../shared/ipc';
+import type { EmbeddingIndexStatusPayload } from '../../../shared/ipc';
 import { syncController, type SyncDeviceInfo } from '../store/syncClient';
 import { useUiStore } from '../store/uiStore';
 import { useVaultStore } from '../store/vaultStore';
+import { LocalVaultStorageSection } from './settings/LocalVaultStorageSection';
 
 export function SyncSettingsModal() {
   const open = useUiStore((s) => s.settingsOpen);
@@ -92,14 +78,9 @@ export function SyncSettingsModal() {
   const [embedStatus, setEmbedStatus] = useState<EmbeddingIndexStatusPayload | null>(null);
   const [embedBusy, setEmbedBusy] = useState(false);
 
-  // Optional bidirectional live folder mirror
-  const [mirrorStatus, setMirrorStatus] = useState<VaultMirrorStatusPayload | null>(null);
-  const [mirrorBusy, setMirrorBusy] = useState(false);
-
   useEffect(() => {
     if (!open) return;
     void desktopApi.getEmbeddingStatus().then(setEmbedStatus).catch(() => {});
-    void desktopApi.getMirrorStatus().then(setMirrorStatus).catch(() => {});
     void desktopApi
       .loadAiConfig()
       .then((cfg) => {
@@ -128,95 +109,6 @@ export function SyncSettingsModal() {
   if (!open) return null;
 
   const isE2eeActive = Boolean(session?.e2ee?.enabled);
-
-  const getActiveBundle = () => {
-    const s = useVaultStore.getState();
-    const desk = activeDeskId ? s.desks.get(activeDeskId) : undefined;
-    if (!desk) return null;
-    const placements = [...(s.placementIdsByDesk.get(desk.id) ?? [])]
-      .map((id) => s.placements.get(id))
-      .filter((x): x is Placement => Boolean(x));
-    const folios = [...(s.folioIdsByDesk.get(desk.id) ?? [])]
-      .map((id) => s.folios.get(id))
-      .filter((x): x is Folio => Boolean(x));
-    const threads = [...(s.threadIdsByDesk.get(desk.id) ?? [])]
-      .map((id) => s.threads.get(id))
-      .filter((x): x is Thread => Boolean(x));
-    return { desk, placements, folios, threads, leavesById: s.leaves };
-  };
-
-  const handleImportFile = async (): Promise<void> => {
-    try {
-      const picked = await desktopApi.pickAndImportTextFile({
-        title: '导入 JSON Canvas 或 Markdown',
-        filters: [
-          { name: 'JSON Canvas / Markdown', extensions: ['canvas', 'json', 'md', 'markdown'] }
-        ]
-      });
-      if (!picked) return;
-      const lower = picked.filename.toLowerCase();
-      const stem = picked.filename.replace(/\.(canvas|json|md|markdown)$/i, '').trim() || '导入的白板';
-      const bundle =
-        lower.endsWith('.canvas') || lower.endsWith('.json')
-          ? importJsonCanvasToDesk(picked.content, stem)
-          : importMarkdownToDesk(picked.filename, picked.content);
-      const desk = useVaultStore.getState().importDeskBundle(bundle);
-      setOpen(false);
-      toast.success(`已导入白板「${desk.title}」（${bundle.leaves.length} 张卡片）`);
-    } catch (err) {
-      toast.error(`导入失败：${err instanceof Error ? err.message : String(err)}`);
-    }
-  };
-
-  const handleExportMd = async (): Promise<void> => {
-    const b = getActiveBundle();
-    if (!b) return;
-    const proj = projectDeskToManuscript(b);
-    const md = assembleManuscriptMarkdown(proj, { asideStyle: 'footnotes' });
-    const res = await desktopApi.exportFile({
-      suggestedName: b.desk.title,
-      filters: [{ name: 'Markdown', extensions: ['md'] }],
-      content: md
-    });
-    if (res.saved) toast.success('已导出笔记 Markdown');
-  };
-
-  const handleExportCanvas = async (): Promise<void> => {
-    const b = getActiveBundle();
-    if (!b) return;
-    const canvas = exportDeskToJsonCanvas(b);
-    const res = await desktopApi.exportFile({
-      suggestedName: b.desk.title,
-      filters: [{ name: 'JSON Canvas', extensions: ['canvas', 'json'] }],
-      content: JSON.stringify(canvas, null, 2)
-    });
-    if (res.saved) toast.success('已导出 JSON Canvas');
-  };
-
-  const handleExportVaultJson = async (): Promise<void> => {
-    try {
-      const snap = await desktopApi.loadVault();
-      const stamp = new Date().toISOString().slice(0, 10);
-      const res = await desktopApi.exportFile({
-        suggestedName: `cure-backup-${stamp}`,
-        filters: [{ name: 'JSON Backup', extensions: ['json'] }],
-        content: JSON.stringify(snap, null, 2)
-      });
-      if (res.saved) toast.success('已导出整库 JSON 备份');
-    } catch (err) {
-      toast.error(`备份失败：${err instanceof Error ? err.message : String(err)}`);
-    }
-  };
-
-  const handleExportPdf = async (): Promise<void> => {
-    const b = getActiveBundle();
-    if (!b) return;
-    setOpen(false);
-    setTimeout(async () => {
-      const res = await desktopApi.exportPdf(b.desk.title);
-      if (res.saved) toast.success('已导出 PDF');
-    }, 120);
-  };
 
   const handleTestConnection = async (): Promise<void> => {
     setTestingConn(true);
@@ -321,51 +213,6 @@ export function SyncSettingsModal() {
       toast.error(`保存失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setEmbedBusy(false);
-    }
-  };
-
-  const handlePickMirror = async (): Promise<void> => {
-    setMirrorBusy(true);
-    try {
-      const status = await desktopApi.pickAndEnableMirror();
-      if (status) {
-        setMirrorStatus(status);
-        if (status.enabled) {
-          toast.success(`已启用本地文件夹同步（${status.leafCount} 张卡片 / ${status.deskCount} 个白板）`);
-        } else if (status.lastError) {
-          toast.error(`启用文件夹同步失败：${status.lastError}`);
-        }
-      }
-    } catch (err) {
-      toast.error(`启用文件夹同步失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setMirrorBusy(false);
-    }
-  };
-
-  const handleSyncMirrorNow = async (): Promise<void> => {
-    setMirrorBusy(true);
-    try {
-      const status = await desktopApi.syncMirrorNow();
-      setMirrorStatus(status);
-      toast.success(`已完成本地文件夹同步（${status.leafCount} 张卡片 / ${status.deskCount} 个白板）`);
-    } catch (err) {
-      toast.error(`文件夹同步失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setMirrorBusy(false);
-    }
-  };
-
-  const handleDisableMirror = async (): Promise<void> => {
-    setMirrorBusy(true);
-    try {
-      const status = await desktopApi.disableMirror();
-      setMirrorStatus(status);
-      toast('已停止本地文件夹同步（不会删除目录内已有文件）');
-    } catch (err) {
-      toast.error(`停止文件夹同步失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setMirrorBusy(false);
     }
   };
 
@@ -923,131 +770,12 @@ export function SyncSettingsModal() {
             </div>
           </section>
 
-          {/* Local vault & bidirectional open export/import */}
-          <section>
-            <h3 className="mb-2 flex items-center gap-1.5 text-[12px] font-semibold tracking-wider text-ink-muted uppercase">
-              <HardDrive size={13.5} />
-              本地存储与导入导出
-            </h3>
-            <div className="mb-2.5 truncate rounded-[var(--radius-xs)] bg-sunken/70 px-3 py-2 font-mono text-[12px] text-ink-secondary">
-              {vaultPath}
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => void handleImportFile()}
-                className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-xs)] border border-[var(--accent-seal)]/40 bg-paper px-3 py-1.5 text-[12.5px] font-medium text-ink"
-              >
-                <Upload size={13.5} className="text-[var(--accent-seal)]" />
-                导入 .canvas / .md
-              </button>
-              <button
-                type="button"
-                onClick={handleExportMd}
-                className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-3 py-1.5 text-[12.5px] text-ink"
-              >
-                <Download size={13.5} />
-                导出笔记 Markdown
-              </button>
-              <button
-                type="button"
-                onClick={handleExportCanvas}
-                className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-3 py-1.5 text-[12.5px] text-ink"
-              >
-                <Download size={13.5} />
-                导出 JSON Canvas (.canvas)
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleExportVaultJson()}
-                className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-3 py-1.5 text-[12.5px] text-ink"
-              >
-                <Database size={13.5} />
-                导出整库 JSON 备份
-              </button>
-              <button
-                type="button"
-                onClick={handleExportPdf}
-                className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-3 py-1.5 text-[12.5px] text-ink"
-              >
-                <Download size={13.5} />
-                打印 / 导出 PDF
-              </button>
-            </div>
-
-            {/* Optional live bidirectional folder mirror */}
-            <div className="mt-3 rounded-[var(--radius-md)] bg-sunken/70 p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 text-[12px] font-medium text-ink">
-                    <FolderOpen size={13} className="text-ink-muted" />
-                    本地文件夹同步（可选）
-                  </div>
-                  {!isElectronEnv ? (
-                    <p className="mt-0.5 text-[12px] text-ink-muted">
-                      仅桌面端支持与本地文件夹的 Markdown / .canvas 双向同步。
-                    </p>
-                  ) : mirrorStatus?.enabled ? (
-                    <div className="mt-0.5 space-y-0.5">
-                      <div className="truncate font-mono text-[12px] text-ink-secondary" title={mirrorStatus.dir ?? ''}>
-                        {mirrorStatus.dir}
-                      </div>
-                      <div className="cure-tabular text-[12px] text-ink-muted">
-                        已同步 {mirrorStatus.leafCount} 张卡片 / {mirrorStatus.deskCount} 个白板
-                        {mirrorStatus.lastSyncedAt
-                          ? ` · ${new Date(mirrorStatus.lastSyncedAt).toLocaleTimeString()}`
-                          : ''}
-                      </div>
-                    </div>
-                  ) : (
-                    <p className="mt-0.5 text-[12px] text-ink-muted">
-                      将卡片与白板实时同步为标准 .md 与 .canvas 文件；外部编辑会自动回写，且不改动目录中原有的其他文件。
-                    </p>
-                  )}
-                </div>
-                {isElectronEnv && (
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {mirrorStatus?.enabled ? (
-                      <>
-                        <button
-                          type="button"
-                          disabled={mirrorBusy}
-                          onClick={() => void handleSyncMirrorNow()}
-                          className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1 text-[12px] text-ink disabled:opacity-50"
-                        >
-                          <RefreshCw size={11.5} className={mirrorBusy ? 'animate-spin' : ''} />
-                          立即同步
-                        </button>
-                        <button
-                          type="button"
-                          disabled={mirrorBusy}
-                          onClick={() => void handleDisableMirror()}
-                          className="cure-wash rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1 text-[12px] text-ink-secondary hover:text-[var(--sem-danger)] disabled:opacity-50"
-                        >
-                          停止
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={mirrorBusy}
-                        onClick={() => void handlePickMirror()}
-                        className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1 text-[12px] text-ink disabled:opacity-50"
-                      >
-                        <FolderOpen size={11.5} />
-                        选择同步文件夹
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-              {mirrorStatus?.lastError && (
-                <div className="mt-1.5 rounded-[var(--radius-xs)] bg-[var(--sem-danger-soft)] px-2.5 py-1 text-[12px] text-[var(--sem-danger)]">
-                  {mirrorStatus.lastError}
-                </div>
-              )}
-            </div>
-          </section>
+          <LocalVaultStorageSection
+            open={open}
+            activeDeskId={activeDeskId}
+            vaultPath={vaultPath}
+            onCloseModal={() => setOpen(false)}
+          />
         </div>
       </div>
     </div>
