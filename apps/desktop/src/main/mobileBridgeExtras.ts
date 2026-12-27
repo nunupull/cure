@@ -157,11 +157,14 @@ export async function buildMobileDocumentPreview(params: {
       blobId = src.blob_id ? String(src.blob_id) : blobId;
       url = src.url ? String(src.url) : url;
 
-      const pageRows = await db.query<{ page: number; content: string }>(
-        'SELECT page, content FROM source_pages WHERE source_id = ? ORDER BY page ASC LIMIT 120',
+      const pageRows = await db.query<{ page: number; text: string }>(
+        'SELECT page, text FROM source_page_ocr WHERE source_id = ? ORDER BY page ASC LIMIT 120',
         [sourceId]
       );
-      if (pageRows.length > 0) {
+      const nonEmptyOcrPages = pageRows
+        .filter((p) => String(p.text ?? '').trim().length > 0)
+        .map((p) => ({ page: Number(p.page), text: String(p.text) }));
+      if (nonEmptyOcrPages.length > 0) {
         return {
           ok: true,
           title,
@@ -169,9 +172,22 @@ export async function buildMobileDocumentPreview(params: {
           sourceId,
           blobId,
           url,
-          pages: pageRows
-            .filter((p) => String(p.content ?? '').trim().length > 0)
-            .map((p) => ({ page: Number(p.page), text: String(p.content) }))
+          pages: nonEmptyOcrPages
+        };
+      }
+      const contentHtml = String(src.content_html ?? '').trim();
+      const contentMd = String(src.content_md ?? '').trim();
+      if (contentHtml || contentMd) {
+        const bodyText = markdownToPlainText(contentMd || String(src.excerpt ?? '')).trim();
+        return {
+          ok: true,
+          title,
+          formatLabel,
+          sourceId,
+          blobId,
+          url,
+          ...(contentHtml ? { html: contentHtml } : {}),
+          pages: bodyText ? [{ page: 1, text: bodyText }] : []
         };
       }
       const excerpt = String(src.excerpt ?? '').trim();
@@ -192,7 +208,7 @@ export async function buildMobileDocumentPreview(params: {
   // 2. If pointing to a local blob (DOCX, PPTX, XLSX, EPUB, MD, HTML, RTF, TXT, code)
   if (blobId && /^[a-f0-9]{64}$/i.test(blobId)) {
     const blobRows = await db.query<{ filename: string; mime: string }>(
-      'SELECT filename, mime FROM blobs WHERE id = ? LIMIT 1',
+      'SELECT filename, mime FROM blobs WHERE blob_id = ? LIMIT 1',
       [blobId]
     );
     if (blobRows[0]) {
@@ -201,9 +217,17 @@ export async function buildMobileDocumentPreview(params: {
     }
     const filePath = path.join(blobsDir, blobId);
     if (fs.existsSync(filePath)) {
+      const stat = fs.statSync(filePath);
       const info = classifyFile(filename || 'file.txt', mime);
       formatLabel = info.formatLabel || formatLabel;
-      if (info.ext !== 'pdf' && info.assetType !== 'image' && info.assetType !== 'video' && info.assetType !== 'audio') {
+      if (
+        stat.isFile() &&
+        stat.size <= 64 * 1024 * 1024 &&
+        info.ext !== 'pdf' &&
+        info.assetType !== 'image' &&
+        info.assetType !== 'video' &&
+        info.assetType !== 'audio'
+      ) {
         try {
           const buf = fs.readFileSync(filePath);
           const parsed = await parseDocumentBuffer({

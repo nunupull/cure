@@ -138,6 +138,86 @@ try {
   // git ls-files optional outside git checkout
 }
 
+// Single-file complexity ratchet (defaultMaxLines=800; legacy ceilings only move downward)
+const RATCHET_PATH = path.join(ROOT, 'scripts', 'complexity-ratchet.json');
+const RATCHET_SKIP_DIRS = new Set([
+  'node_modules',
+  '.git',
+  '.output',
+  'out',
+  'dist',
+  'dist-native',
+  'dist-core',
+  '.wxt',
+  '.vite',
+  'build',
+  'release',
+  'third_party',
+  'coverage',
+  'tests',
+  'test',
+  '__tests__',
+  'fixtures',
+  'e2e'
+]);
+const RATCHET_PROD_RE = /\.(ts|tsx|js|jsx|mjs|cjs)$/i;
+const RATCHET_TEST_RE = /\.d\.ts$|\.(test|spec)\.[^.]+$/i;
+
+function scanProdLines(dir, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (RATCHET_SKIP_DIRS.has(ent.name)) continue;
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) scanProdLines(full, out);
+    else if (ent.isFile() && RATCHET_PROD_RE.test(ent.name) && !RATCHET_TEST_RE.test(ent.name)) {
+      const rel = path.relative(ROOT, full).replace(/\\/g, '/');
+      const text = fs.readFileSync(full, 'utf8');
+      const lines = text ? text.replace(/\r\n/g, '\n').split('\n').length : 0;
+      out.push({ rel, lines });
+    }
+  }
+  return out;
+}
+
+check(
+  fs.existsSync(RATCHET_PATH),
+  'Missing scripts/complexity-ratchet.json — run workspace check-ratchet.mjs --install-repo.'
+);
+if (fs.existsSync(RATCHET_PATH)) {
+  const ratchet = JSON.parse(fs.readFileSync(RATCHET_PATH, 'utf8'));
+  const defaultMax = Number(ratchet.defaultMaxLines ?? 800);
+  const ceilings = ratchet.legacyCeilings ?? {};
+  const prodFiles = scanProdLines(ROOT);
+
+  if (process.argv.includes('--tighten-ratchet')) {
+    const lineMap = new Map(prodFiles.map((f) => [f.rel, f.lines]));
+    const nextCeilings = {};
+    for (const rel of Object.keys(ceilings).sort()) {
+      const cur = lineMap.get(rel);
+      if (cur !== undefined && cur > defaultMax) {
+        nextCeilings[rel] = Math.min(Number(ceilings[rel]), cur);
+      }
+    }
+    fs.writeFileSync(
+      RATCHET_PATH,
+      `${JSON.stringify({ schemaVersion: 1, defaultMaxLines: defaultMax, legacyCeilings: nextCeilings }, null, 2)}\n`,
+      'utf8'
+    );
+    console.log('[verify:release] Tightened scripts/complexity-ratchet.json downward.');
+  }
+
+  const activeCeilings = JSON.parse(fs.readFileSync(RATCHET_PATH, 'utf8')).legacyCeilings ?? {};
+  for (const { rel, lines } of prodFiles) {
+    const hasLegacy = Object.prototype.hasOwnProperty.call(activeCeilings, rel);
+    const ceiling = hasLegacy ? Number(activeCeilings[rel]) : defaultMax;
+    if (lines > ceiling) {
+      errors.push(
+        `[ratchet] ${rel} has ${lines} lines (ceiling ${ceiling}). Extract a cohesive submodule with unit tests instead of growing an oversized file.`
+      );
+    }
+  }
+}
+
 if (errors.length > 0) {
   console.error('[verify:release] FAILED:');
   for (const err of errors) console.error(`  - ${err}`);
