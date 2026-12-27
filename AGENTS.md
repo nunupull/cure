@@ -15,14 +15,14 @@ Cure 是一个**结合二维白板卡片排布与连续长文成稿的本地优�
 
 ## 2. 核心目录与模块职责
 
-- `packages/core/`：跨端共享的数据契约（Zod）、混合逻辑时钟（`hlc.ts`）、二维空间到一维长文的确定性投影（`flow.ts`）、R-Tree 空间索引（`spatial.ts`）、中英文 FTS5 分词（`cjk-fts.ts`）与撤销栈（`undo.ts`）。
+- `packages/core/`：跨端共享的数据契约（Zod）、混合逻辑时钟（`hlc.ts`）、二维空间到一维长文的确定性投影（`flow.ts`）、子白板入口卡与 BFS 有向无环图环路防护及面包屑解析（`subdesk.ts` / `assets.ts`）、多级 `#父标签/子标签` 树与潜在未链接提及识别（`graph.ts`）、R-Tree 空间索引（`spatial.ts`）、中英文 FTS5 分词（`cjk-fts.ts`）与撤销栈（`undo.ts`）。
 - `packages/design-tokens/`：浅色与暗色 OKLCH 配色变量及 `verify-tokens.mjs` 自动对比度校验脚本。
-- `packages/sync-protocol/`：同步协议契约（`contracts.ts`）、远端目标标识规范化（`buildSyncTargetKey`）以及支持随时中止（`cancel()`）与告警态（`reportWarning()` / `'warning'`）的 AIMD 自适应批量同步状态机（`engine.ts`）。
-- `apps/desktop/src/main/`：桌面主进程与本地存储适配层——`index.ts`（Electron 窗口与 IPC 路由）、`vaultRepository.ts`（SQLite 快照读写、`safeParseJsonRow` 容错与实体变更语句构造）、`syncRepository.ts`（`cure:sync:bind-target` 目标隔离与 `staged_remote_fields` 跨页暂存收敛）、`yjsReconcile.ts`（Yjs 增量合并投影）、`vaultBackup.ts`（`.curebak` 单文件流式 SHA-256 清单归档与四阶段原子恢复）以及 `mobileBridge.ts` / `mobileBridgeStore.ts` / `mobileBridgeQueries.ts`（局域网扫码直连桥接）。
+- `packages/sync-protocol/`：同步协议契约与目标隔离标识（`contracts.ts`，含 `buildSyncTargetKey` 与 `buildWebDavSyncTargetKey`）、支持随时中止（`cancel()`）与告警态（`'warning'`）的 AIMD 自适应同步状态机（`engine.ts`）、不可变追加式 WebDAV 增量与 CAS 附件同步引擎（`webdav.ts` / `webdavClient.ts` / `webdavXml.ts` / `webdavTypes.ts`）、零知识 WebCrypto E2EE（`e2ee.ts`）以及连通性诊断、`cure-sync://v1/` 配对包编解码与自托管 Docker Compose 生成器（`diagnostics.ts` / `pairing.ts`）。
+- `apps/desktop/src/main/`：桌面主进程与本地存储适配层——`index.ts`（Electron 窗口与 IPC 路由）、`blobProtocol.ts`（`cure-blob://` `64 KiB` 可中断分段流、`206 Partial Content` 与未下载附件结构化 `404`）、`webdavProxy.ts`（放行局域网 NAS 并阻断非 HTTP 协议/云元数据/DNS 重绑定的 Node WebDAV 代理）、`manuscriptExport.ts`（纯本地离线导出带标准脚注与内嵌图片的 Word `.docx`、印刷级 `.html` 与 `.zip` 包）、`leafHistory.ts`（`<vaultDir>/history/<leafId>.jsonl` 单卡 50 版本时间机器与 Myers 行级对比）、`manuscriptHistoryIpc.ts`、`vaultRepository.ts`、`syncRepository.ts`、`yjsReconcile.ts`、`vaultBackup.ts`（`.curebak` 单文件流式 SHA-256 清单归档与四阶段原子恢复）以及 `mobileBridge.ts` / `mobileBridgeStore.ts` / `mobileBridgeQueries.ts`（局域网扫码直连桥接）。
 - `apps/desktop/src/main/db/`：`node:sqlite` WAL 读写分离工作线程池（`pool.ts` / `worker.ts`，含 `StatementSync` LRU 预编译缓存、`VACUUM INTO` 快照、降级保护与迁移前 `.bak` 自动备份）与按版本演进的表结构迁移（`migrations.ts`，v1～v5）。
-- `apps/desktop/src/renderer/src/store/`：前端归一化状态库（`vaultStore.ts`）与同步控制器（`syncClient.ts`，单调会话代次中止、S3 重定向剥离认证头、附件 SHA-256 校验与告警态上报）；界面根部由 `ErrorBoundary.tsx` 兜底。
-- `apps/mobile/`：独立离线优先手机端 PWA（`mobileStore.ts` / `mobileTransport.ts` / `mobileCardActions.ts`、IndexedDB 整库缓存与离线队列、所见即所得富文本与手势白板）。
-- `apps/sync-server/`：基于 Fastify、WebSocket 与 `node:sqlite` 的单容器自托管同步服务端（`server.ts` / `db.ts`，含大体积附件路由级 `bodyLimit`、流式 SHA-256 校验、同源托管手机端 PWA、非 root `Dockerfile` 与 `HEALTHCHECK`）。
+- `apps/desktop/src/renderer/src/`：前端归一化状态库（`store/vaultStore.ts`）、多模式同步控制器（`store/syncClient.ts`，单调会话代次锁、自建同步服与 WebDAV 引擎切换、S3 重定向剥离认证头、附件 SHA-256 校验与告警态上报）、模块化同步设置中心（`components/settings/*.tsx`）、双栏学术 PDF 智能划词与页边摘录回跳阅读器（`components/reading/PdfReader.tsx`、`pdfColumnSelection.ts`、`pdfBlobTransport.ts`）、支持子白板与分组折叠的画布（`components/desk/`）、层级标签表格与分组看板（`components/ledger/`）以及带专注写作与出版导出的连续长文视图（`components/manuscript/`）；界面根部由 `ErrorBoundary.tsx` 兜底。
+- `apps/mobile/`：独立离线优先手机端 PWA 与 Capacitor 7 原生 Android 应用（`apps/mobile/android/`，含 `CureNativeHttpPlugin.java` OkHttp3 零跨域桥接、系统 `ACTION_SEND` 分享接收、桌面长按快捷方式、11 层实体返回键栈、`MobilePdfViewer.tsx` 离线 3 页画布 LRU PDF 阅读器、IndexedDB SHA-256 附件仓库及三通道自配置同步面板）。
+- `apps/sync-server/`：基于 Fastify、WebSocket（`/v1/vaults/:vaultId/stream` 与 `/v1/ws`）与 `node:sqlite` 的单容器自托管同步服务端（`server.ts` / `db.ts`，含富化 `/health` 自检元数据、大体积附件路由级 `bodyLimit`、流式 SHA-256 校验、可选 S3 预签名直传、同源托管手机端 PWA、非 root `Dockerfile` 与 `HEALTHCHECK`）。
 - `scripts/check-release.mjs`、`scripts/complexity-ratchet.json` 与 `.github/workflows/ci.yml`：发版前自动核对根包、锁文件、7 个子包、`CHANGELOG.md` 版本号一致性、构建产物完整性、单文件复杂度棘轮水位及敏感路径脱敏。
 
 ## 3. 长期迭代原则（防过度修改）

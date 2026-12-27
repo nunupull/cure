@@ -25,8 +25,8 @@
         "name": "Cure",
         "alternateName": "Cure 本地优先二维白板与连续长文实时同步写作软件",
         "applicationCategory": "ProductivityApplication",
-        "operatingSystem": "Windows 10/11 (Electron), Mobile & Web PWA, Docker Self-Hosted Sync",
-        "softwareVersion": "0.2.0",
+        "operatingSystem": "Windows 10/11 (Electron), Android Native APK, Mobile & Web PWA, WebDAV & Docker Self-Hosted Sync",
+        "softwareVersion": "0.3.0",
         "url": "https://nunupull.github.io/cure/",
         "downloadUrl": "https://github.com/nunupull/cure/releases/latest",
         "installUrl": "https://github.com/nunupull/cure/releases/latest",
@@ -39,14 +39,14 @@
           "priceCurrency": "USD"
         },
         "screenshot": "https://nunupull.github.io/cure/social-preview.png",
-        "description": "Open-source local-first spatial whiteboard and continuous long-form manuscript writer built on Node 24 built-in node:sqlite WAL and Yjs CRDT, paired with an offline-first mobile PWA and single-container Docker self-hosted sync server.",
+        "description": "Open-source local-first spatial whiteboard and continuous long-form manuscript writer built on Node 24 built-in node:sqlite WAL and Yjs CRDT, paired with a signed native Android APK, offline-first mobile PWA, conflict-free append-only WebDAV sync, and single-container Docker self-hosted sync server.",
         "featureList": [
-          "Four live synchronized projections (Whiteboard, Split View, Continuous Manuscript, Mind Map) backed by one Yjs Y.Doc",
+          "Four live synchronized projections (Whiteboard, Split View, Continuous Manuscript, Mind Map) with nested Sub-Board Portals and multi-board atomic card reuse",
           "Hybrid multi-LOD canvas using rbush R-Tree (10,000 cards indexed in 47 ms, 8.00 ms/frame at 9,200 visible cards)",
-          "Built-in HTTP 206 Range 7-page LRU PDF reader and Windows WinRT offline OCR indexed into SQLite FTS5",
-          "Offline-first mobile PWA (@cure/mobile) with WYSIWYG editing, edge margin notes, and pinch-to-spatial overview",
-          "Zero-config LAN QR sync plus ~30 kB single-container Docker self-hosted sync with optional WebCrypto E2EE",
-          "Bidirectional open Markdown (.md) and JSON Canvas 1.0 (.canvas) import/export"
+          "Two-column academic PDF smart text selection, HTTP 206 Range LRU PDF reader, and Windows WinRT offline OCR indexed into SQLite FTS5",
+          "Signed native Android APK and offline-first mobile PWA (@cure/mobile) with 3-page LRU offline PDF reader, system Share-to-Cure, and WYSIWYG editing",
+          "Three user-configurable sync modes: LAN QR bridge, conflict-free append-only WebDAV (Nextcloud, Synology NAS, Nutstore, Alist), and single-container Docker server with optional AES-256-GCM E2EE",
+          "Offline Word .docx export (with native Word footnotes and embedded images), print-ready .html, .zip Markdown bundles, .curebak archives, and 50-revision per-card history"
         ],
         "author": {
           "@type": "Person",
@@ -86,7 +86,7 @@
             "name": "不搭建服务器可以离线使用和同步 Cure 吗？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "可以。桌面端所有数据默认存在本机 SQLite WAL 中，局域网 Wi-Fi 下可直接扫码连接手机端同步；如需外网全天候多端同步，可用单容器 Docker 一键自托管 apps/sync-server。"
+              "text": "可以。桌面端与 Android 原生端默认离线保存在本机，局域网 Wi-Fi 下可直接扫码连接同步，也可直接填写坚果云、Nextcloud 或群晖 NAS 的 WebDAV 地址进行追加式增量同步，或用单容器 Docker 一键自托管 apps/sync-server。"
             }
           }
         ]
@@ -660,10 +660,10 @@
       <div>
         <h1>在二维白板上铺开卡片，<br />长文初稿同步成型</h1>
         <p class="lead">
-          同一份本地 SQLite 与 Yjs 数据同时驱动无限白板、分屏对照、连续长文与思维导图四种视图，配套离线手机端与单容器自托管同步服务，导出为开放 Markdown 与 JSON Canvas。
+          同一份本地 SQLite 与 Yjs 数据同时驱动无限白板、分屏对照、连续长文与思维导图四种视图，配套签名 Android 原生客户端、WebDAV 网盘 / NAS 增量同步与单容器自托管服务，离线直出带脚注的 Word .docx、HTML 与开放 Markdown。
         </p>
         <div class="hero-actions">
-          <a class="btn-primary" href="https://github.com/nunupull/cure/releases/latest">下载 Windows 桌面版</a>
+          <a class="btn-primary" href="https://github.com/nunupull/cure/releases/latest">下载 Windows 与 Android 版 (v0.3.0)</a>
           <a class="btn-secondary" href="./mobile/">在线打开手机离线端</a>
         </div>
       </div>

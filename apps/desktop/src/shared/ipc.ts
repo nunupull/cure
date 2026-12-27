@@ -178,6 +178,52 @@ export interface MobileBridgeInfo {
   mobileDistReady: boolean;
 }
 
+export interface WebDavIpcRequest {
+  method: 'GET' | 'PUT' | 'HEAD' | 'MKCOL' | 'PROPFIND';
+  url: string;
+  headers?: Record<string, string>;
+  bodyBase64?: string | null;
+  timeoutMs?: number;
+}
+
+export interface WebDavIpcResponse {
+  status: number;
+  headers: Record<string, string>;
+  bodyBase64: string;
+}
+
+export type ManuscriptExportFormat = 'docx' | 'html' | 'zip' | 'md';
+export type LeafRevisionSource = 'edit' | 'sync-conflict' | 'restore-backup';
+
+export interface LeafRevisionPayload {
+  revId: string;
+  leafId: string;
+  contentHash: string;
+  createdAt: number;
+  source: LeafRevisionSource;
+  title: string;
+  contentMd: string;
+  deviceId: string;
+}
+
+export interface RevisionDiffLinePayload {
+  type: 'equal' | 'add' | 'remove';
+  text: string;
+  oldLineNumber: number | null;
+  newLineNumber: number | null;
+}
+
+export interface RestoreLeafRevisionResult {
+  leafId: string;
+  title: string;
+  plainText: string;
+  contentMd: string;
+  updatedAt: number;
+  yjsUpdateBase64: string;
+  restoredRevision: LeafRevisionPayload;
+  backupRevision: LeafRevisionPayload;
+}
+
 export interface ClippedArticlePayload {
   url: string;
   title: string;
@@ -301,6 +347,26 @@ export interface CureDesktopApi {
   bindSyncTarget: (targetKey: string) => Promise<{ switched: boolean }>;
   saveSyncSession: (sessionJson: string | null) => Promise<void>;
   loadSyncSession: () => Promise<string | null>;
+  executeWebDavRequest: (req: WebDavIpcRequest) => Promise<WebDavIpcResponse>;
+  getWebDavCursor: (targetKey: string) => Promise<string | null>;
+  setWebDavCursor: (targetKey: string, cursor: string | null) => Promise<void>;
+  exportManuscript: (params: {
+    deskId: string;
+    format: ManuscriptExportFormat;
+    suggestedName: string;
+  }) => Promise<{ saved: boolean; filePath?: string }>;
+  listLeafHistory: (leafId: string) => Promise<LeafRevisionPayload[]>;
+  recordLeafHistory: (params: {
+    leafId: string;
+    title: string;
+    contentMd: string;
+    source?: LeafRevisionSource;
+  }) => Promise<LeafRevisionPayload | null>;
+  diffLeafHistory: (params: { oldMd: string; newMd: string }) => Promise<RevisionDiffLinePayload[]>;
+  restoreLeafHistory: (params: {
+    leafId: string;
+    targetRevId: string;
+  }) => Promise<RestoreLeafRevisionResult>;
   saveAiConfig: (cfg: AiConfigPayload) => Promise<void>;
   loadAiConfig: () => Promise<AiConfigPayload>;
   runAiPrompt: (params: {

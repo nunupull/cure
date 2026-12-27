@@ -1,6 +1,13 @@
 import { memo, useLayoutEffect, useRef } from 'react';
 import { useStore } from 'zustand';
-import { routeThread, type Folio, type Placement, type Rect, type Thread } from '@cure/core';
+import {
+  collapsedFolioWidth,
+  routeThread,
+  type Folio,
+  type Placement,
+  type Rect,
+  type Thread
+} from '@cure/core';
 import { activeDragStore, dragMetaStore, inertDragStore } from '../../store/dragStore';
 import { effectiveFolioHeight, effectivePlacementHeight } from '../../store/vaultStore';
 import { useUiStore } from '../../store/uiStore';
@@ -13,12 +20,17 @@ interface ThreadLayerProps {
   viewportRect?: Rect | null;
 }
 
-function resolveRect(
+interface ResolvedThreadAnchor {
+  anchorKey: string;
+  rect: Rect;
+}
+
+function resolveEndpoint(
   type: 'placement' | 'folio',
   id: string,
   placements: Map<string, Placement>,
   folios: Map<string, Folio>
-): Rect | null {
+): ResolvedThreadAnchor | null {
   if (type === 'placement') {
     const p = placements.get(id);
     if (!p) return null;
@@ -26,14 +38,33 @@ function resolveRect(
     if (p.folioId) {
       const f = folios.get(p.folioId);
       if (f?.isCollapsed) {
-        return { x: f.x, y: f.y, width: f.width, height: effectiveFolioHeight(f) };
+        return {
+          anchorKey: `folio:${f.id}`,
+          rect: {
+            x: f.x,
+            y: f.y,
+            width: collapsedFolioWidth(f),
+            height: effectiveFolioHeight(f)
+          }
+        };
       }
     }
-    return { x: p.x, y: p.y, width: p.width, height: effectivePlacementHeight(p) };
+    return {
+      anchorKey: `placement:${p.id}`,
+      rect: { x: p.x, y: p.y, width: p.width, height: effectivePlacementHeight(p) }
+    };
   }
   const f = folios.get(id);
   if (!f) return null;
-  return { x: f.x, y: f.y, width: f.width, height: effectiveFolioHeight(f) };
+  return {
+    anchorKey: `folio:${f.id}`,
+    rect: {
+      x: f.x,
+      y: f.y,
+      width: collapsedFolioWidth(f),
+      height: effectiveFolioHeight(f)
+    }
+  };
 }
 
 export const ThreadLayer = memo(function ThreadLayer({
@@ -44,13 +75,13 @@ export const ThreadLayer = memo(function ThreadLayer({
   viewportRect
 }: ThreadLayerProps) {
   const draft = dragMetaStore((s) => s.draftThread);
-  const draftFromRect = draft
-    ? resolveRect(draft.fromType, draft.fromId, placements, folios)
+  const draftFrom = draft
+    ? resolveEndpoint(draft.fromType, draft.fromId, placements, folios)
     : null;
   const draftRouted =
-    draft && draftFromRect
+    draft && draftFrom
       ? routeThread(
-          draftFromRect,
+          draftFrom.rect,
           { x: draft.toX - 1, y: draft.toY - 1, width: 2, height: 2 },
           'auto',
           'auto',
@@ -69,9 +100,13 @@ export const ThreadLayer = memo(function ThreadLayer({
       style={{ zIndex: 92 }}
     >
       {threads.map((t) => {
-        const a = resolveRect(t.fromType, t.fromId, placements, folios);
-        const b = resolveRect(t.toType, t.toId, placements, folios);
-        if (!a || !b) return null;
+        const fromAnchor = resolveEndpoint(t.fromType, t.fromId, placements, folios);
+        const toAnchor = resolveEndpoint(t.toType, t.toId, placements, folios);
+        if (!fromAnchor || !toAnchor || fromAnchor.anchorKey === toAnchor.anchorKey) {
+          return null;
+        }
+        const a = fromAnchor.rect;
+        const b = toAnchor.rect;
         if (viewportRect) {
           const minX = Math.min(a.x, b.x);
           const minY = Math.min(a.y, b.y);

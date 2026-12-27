@@ -38,7 +38,7 @@ const WELCOME_PLAYGROUND_WIDGET_CODE = `function App() {
     alignItems: 'center',
     gap: '5px',
     padding: '0 7px',
-    fontSize: '10.5px',
+    fontSize: '12px',
     fontWeight: '600',
     boxSizing: 'border-box',
     whiteSpace: 'nowrap',
@@ -97,7 +97,7 @@ const WELCOME_PLAYGROUND_WIDGET_CODE = `function App() {
                 border: 'none',
                 borderRadius: '6px',
                 padding: '4px 0',
-                fontSize: '11.5px',
+                fontSize: '12px',
                 fontWeight: active ? '600' : '500',
                 cursor: 'pointer',
                 background: active ? 'var(--surface-elevated)' : 'transparent',
@@ -177,14 +177,14 @@ const WELCOME_PLAYGROUND_WIDGET_CODE = `function App() {
         </div>
       </div>
 
-      <div style={{ fontSize: '11px', color: 'var(--ink-muted)', lineHeight: '1.4' }}>
+      <div style={{ fontSize: '12px', color: 'var(--ink-muted)', lineHeight: '1.4' }}>
         {activeTip}
       </div>
 
       <div style={{ borderTop: '1px solid var(--hairline)', paddingTop: '8px', display: 'flex', flexDirection: 'column', gap: '5px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '12px' }}>
           <span style={{ fontWeight: '600', color: 'var(--ink-secondary)' }}>30 秒上手清单</span>
-          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '10.5px', color: doneCount === 3 ? 'var(--sem-success)' : 'var(--ink-muted)' }}>
+          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', color: doneCount === 3 ? 'var(--sem-success)' : 'var(--ink-muted)' }}>
             {doneCount}/3
           </span>
         </div>
@@ -213,21 +213,21 @@ const WELCOME_PLAYGROUND_WIDGET_CODE = `function App() {
               border: 'none',
               padding: '2px 0',
               cursor: 'pointer',
-              fontSize: '11.5px',
+              fontSize: '12px',
               color: it.checked ? 'var(--ink-faint)' : 'var(--ink-primary)',
               textDecoration: it.checked ? 'line-through' : 'none'
             }}
           >
             <span
               style={{
-                width: '13px',
-                height: '13px',
+                width: '14px',
+                height: '14px',
                 borderRadius: '4px',
                 flexShrink: '0',
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                fontSize: '9.5px',
+                fontSize: '12px',
                 fontWeight: '700',
                 background: it.checked ? 'var(--accent-seal)' : 'transparent',
                 border: it.checked ? '1px solid var(--accent-seal)' : '1px solid var(--hairline-strong)',

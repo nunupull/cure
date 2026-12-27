@@ -16,3 +16,4 @@ export * from './operations';
 export * from './demo-seed';
 export * from './benchmark-fixture';
 export * from './assets';
+export * from './subdesk';

@@ -1,5 +1,14 @@
 import { memo, useEffect, useMemo, useRef } from 'react';
-import type { Folio, Leaf, LeafTint, Placement, Rect, Thread, Viewport } from '@cure/core';
+import {
+  collapsedFolioWidth,
+  type Folio,
+  type Leaf,
+  type LeafTint,
+  type Placement,
+  type Rect,
+  type Thread,
+  type Viewport
+} from '@cure/core';
 import { cameraStore } from '../../store/dragStore';
 import { effectiveFolioHeight, effectivePlacementHeight, getDeskSpatialIndex, useVaultStore } from '../../store/vaultStore';
 
@@ -207,7 +216,7 @@ export const MacroCanvasLayer = memo(function MacroCanvasLayer({
         const f = visFolios[i]!;
         const sx = f.x * z + cx;
         const sy = f.y * z + cy;
-        const sw = f.width * z;
+        const sw = collapsedFolioWidth(f) * z;
         const sh = effectiveFolioHeight(f) * z;
         if (sw < 1.5 && sh < 1.5) continue;
         ctx.fillStyle = pal.tintFolio[f.tint] ?? pal.tintFolio.default;
@@ -338,7 +347,7 @@ export const MacroCanvasLayer = memo(function MacroCanvasLayer({
           const f = visFolios[i]!;
           const sx = f.x * z + cx;
           const sy = f.y * z + cy;
-          const sw = f.width * z;
+          const sw = collapsedFolioWidth(f) * z;
           const sh = effectiveFolioHeight(f) * z;
           if (sw < 48 || sh < 22) continue;
           const label = truncateText(f.title, Math.floor(sw / 10));

@@ -31,6 +31,7 @@ import {
 import { desktopApi, isElectronEnv } from '../../store/api';
 import { useUiStore } from '../../store/uiStore';
 import { useVaultStore } from '../../store/vaultStore';
+import { SubDeskPortalCard } from './SubDeskPortalCard';
 
 function buildAssetMarkdown(title: string, asset: LeafAssetData, caption: string): string {
   const parts: string[] = [`## ${title}`];
@@ -123,6 +124,10 @@ export function AssetCard({ leaf, compact }: { leaf: Leaf; compact: boolean }) {
         {leaf.title || '附件卡片'}
       </div>
     );
+  }
+
+  if (asset.assetType === 'subdesk') {
+    return <SubDeskPortalCard leaf={leaf} compact={compact} />;
   }
 
   const title = leaf.title || asset.filename || asset.url || '未命名文件';

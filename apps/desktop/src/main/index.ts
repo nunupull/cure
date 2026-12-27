@@ -1,36 +1,22 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { Transform } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import {
-  BrowserWindow,
-  Menu,
-  app,
-  dialog,
-  ipcMain,
-  nativeTheme,
-  protocol,
-  safeStorage,
-  shell
+  BrowserWindow, Menu, app, dialog, ipcMain, nativeTheme, protocol, safeStorage, shell
 } from 'electron';
 import {
-  HlcClock,
-  buildFtsMatchQuery,
-  classifyFile,
-  fuseRrf,
-  restoreFtsText,
-  sanitizeFilename,
-  tokenizeForFts,
-  type BlobMeta,
-  type SearchHit,
-  type ThemePreference,
-  type VaultMeta
+  HlcClock, buildFtsMatchQuery, classifyFile, fuseRrf, restoreFtsText,
+  sanitizeFilename, tokenizeForFts, type BlobMeta, type SearchHit, type ThemePreference, type VaultMeta
 } from '@cure/core';
 import { readAppConfig, writeAppConfig, type AppConfig } from './config';
 import { SqlitePool } from './db/pool';
-import { registerCureBlobProtocol } from './protocols';
+import {
+  CURE_BLOB_PRIVILEGED_SCHEMES,
+  ingestLocalFileToCasDir,
+  isValidVaultBlobId,
+  registerCureBlobProtocol,
+  stageBlobForExternalOpen
+} from './blobProtocol';
 import { clipWebPageSafely, extractArticleFromHtml } from './clipper';
 import { createMainOperationAdapter, startLocalBridge, type LocalBridgeHandle } from './localBridge';
 import { startMobileBridge, type MobileBridgeHandle } from './mobileBridge';
@@ -39,56 +25,31 @@ import { parseDocumentBuffer } from './docParser';
 import { LocalEmbeddingIndexer } from './embeddings';
 import { NativeOcrService } from './ocr';
 import {
-  applyRemoteOpsInDb,
-  bindSyncTargetInDb,
-  countSyncOutbox,
-  peekSyncOutbox,
-  removeSyncOutbox,
-  type IncomingRemoteOp
+  applyRemoteOpsInDb, bindSyncTargetInDb, countSyncOutbox,
+  peekSyncOutbox, removeSyncOutbox, type IncomingRemoteOp
 } from './syncRepository';
-import {
-  exportVaultBackupFile,
-  extractAndVerifyVaultBackup,
-  restoreVaultBackupFile
-} from './vaultBackup';
+import { exportVaultBackupFile, extractAndVerifyVaultBackup, restoreVaultBackupFile } from './vaultBackup';
 import { VaultMirrorManager } from './vaultMirror';
 import {
-  buildEntityUpserts,
-  buildFieldOpStmts,
-  groupYjsRows,
-  loadDeskSlice,
-  loadVaultCore,
-  loadVaultSnapshot,
-  mapLeafRow,
-  normalizeSourceKind,
-  safeParseJsonRow
+  buildEntityUpserts, buildFieldOpStmts, groupYjsRows, loadDeskSlice,
+  loadVaultCore, loadVaultSnapshot, mapLeafRow, normalizeSourceKind, safeParseJsonRow
 } from './vaultRepository';
 import { ensureVaultSeeded } from './welcomeSeedRefresh';
+import { executeNodeWebDavRequest } from './webdavProxy';
+import {
+  applyRemoteWithHistoryGuard,
+  captureCommitLeafHistory,
+  recordEditSnapshotQuietly,
+  registerManuscriptHistoryIpc,
+  seedBaselineLeafHistoryIfEmpty
+} from './manuscriptHistoryIpc';
 import type {
-  AiConfigPayload,
-  ExportVaultBackupResult,
-  FieldMutation,
-  ImportedDocumentPayload,
-  OcrPageResultPayload,
-  OcrWordBoxPayload,
-  ParsedDocumentPayload,
-  RestoreVaultBackupResult,
-  SourceSearchHit,
-  UpsertEntityPayload
+  AiConfigPayload, ExportVaultBackupResult, FieldMutation, ImportedDocumentPayload,
+  OcrPageResultPayload, OcrWordBoxPayload, ParsedDocumentPayload, RestoreVaultBackupResult,
+  SourceSearchHit, UpsertEntityPayload, WebDavIpcRequest, WebDavIpcResponse
 } from '../shared/ipc';
 
-protocol.registerSchemesAsPrivileged([
-  {
-    scheme: 'cure-blob',
-    privileges: {
-      standard: true,
-      secure: true,
-      supportFetchAPI: true,
-      corsEnabled: true,
-      stream: true
-    }
-  }
-]);
+protocol.registerSchemesAsPrivileged(CURE_BLOB_PRIVILEGED_SCHEMES);
 
 // Isolate dev userData cleanly from packaged installs; honor explicit --user-data-dir / CURE_USER_DATA_DIR
 const explicitUserData =
@@ -110,6 +71,7 @@ let pool: SqlitePool | null = null;
 let mainWindow: BrowserWindow | null = null;
 let localBridge: LocalBridgeHandle | null = null;
 let mobileBridge: MobileBridgeHandle | null = null;
+let mobileBridgePort: number | null = null;
 let mainHlcClock: HlcClock | null = null;
 
 async function ensureMainHlcClock(db: SqlitePool): Promise<HlcClock> {
@@ -132,38 +94,9 @@ async function tickMainHlc(minHlc?: string): Promise<string> {
   return clock.tick();
 }
 
-const BLOCKED_OPEN_EXTERNAL_EXTS = new Set([
-  'exe', 'bat', 'cmd', 'com', 'msi', 'msp', 'msu',
-  'ps1', 'psm1', 'psd1', 'vbs', 'vbe', 'js', 'jse', 'wsf', 'wsh', 'hta',
-  'scr', 'pif', 'lnk', 'url', 'reg', 'cpl', 'jar', 'jnlp',
-  'app', 'command', 'sh', 'bash', 'zsh', 'dll', 'sys', 'drv', 'inf', 'scf', 'chm',
-  'apk', 'dmg', 'pkg', 'deb', 'rpm'
-]);
-
 function isSameOrInsidePath(parent: string, child: string): boolean {
   const rel = path.relative(parent, child);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-}
-
-async function streamHashCopyToBlob(srcPath: string, tmpDest: string): Promise<string> {
-  const hash = crypto.createHash('sha256');
-  const hasher = new Transform({
-    transform(chunk, _enc, cb) {
-      hash.update(chunk);
-      cb(null, chunk);
-    }
-  });
-  try {
-    await pipeline(fs.createReadStream(srcPath), hasher, fs.createWriteStream(tmpDest));
-    return hash.digest('hex');
-  } catch (err) {
-    try {
-      fs.rmSync(tmpDest, { force: true });
-    } catch {
-      // ignore cleanup errors on Windows
-    }
-    throw err;
-  }
 }
 
 function notifyExternalVaultChange(opts?: { fullReset?: boolean }): void {
@@ -400,12 +333,15 @@ function registerIpc(): void {
     'cure:vault:commit',
     async (event, params: { entities?: UpsertEntityPayload[]; fieldOps?: FieldMutation[] }) => {
       if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+      const db = getPool();
+      await captureCommitLeafHistory(db, vaultDir, params, 'before');
       const stmts = [
         ...buildEntityUpserts(params.entities ?? []),
         ...buildFieldOpStmts(params.fieldOps ?? [])
       ];
-      await getPool().execute(stmts);
+      await db.execute(stmts);
       if (stmts.length > 0) {
+        void captureCommitLeafHistory(db, vaultDir, params, 'after');
         vaultMirror.scheduleExport();
         embeddingIndexer.scheduleBackgroundIndex();
         mobileBridge?.broadcastChange();
@@ -418,46 +354,35 @@ function registerIpc(): void {
     async (
       event,
       params: {
-        leafId: string;
-        clientOpId: string;
-        hlc: string;
-        updateBase64: string;
-        title: string;
-        plainText: string;
-        contentMd: string;
-        updatedAt: number;
+        leafId: string; clientOpId: string; hlc: string; updateBase64: string;
+        title: string; plainText: string; contentMd: string; updatedAt: number;
       }
     ) => {
       if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+      await seedBaselineLeafHistoryIfEmpty(getPool(), vaultDir, params.leafId);
       const buf = Buffer.from(params.updateBase64, 'base64');
       const clock = await ensureMainHlcClock(getPool());
       if (params.hlc) clock.receive(params.hlc);
       const syncedFields: ReadonlyArray<[string, unknown]> = [
-        ['title', params.title],
-        ['plainText', params.plainText],
-        ['contentMd', params.contentMd],
-        ['updatedAt', params.updatedAt]
+        ['title', params.title], ['plainText', params.plainText],
+        ['contentMd', params.contentMd], ['updatedAt', params.updatedAt]
       ];
       const fieldStmts: Array<{ sql: string; params: unknown[] }> = [];
       for (const [field, value] of syncedFields) {
         const fHlc = clock.tick();
-        fieldStmts.push({
-          sql: `INSERT INTO field_clocks(entity_type, entity_id, field, hlc) VALUES ('leaf', ?, ?, ?)
-                ON CONFLICT(entity_type, entity_id, field) DO UPDATE SET hlc = CASE
-                  WHEN excluded.hlc > field_clocks.hlc THEN excluded.hlc ELSE field_clocks.hlc END`,
-          params: [params.leafId, field, fHlc]
-        });
-        fieldStmts.push({
-          sql: `INSERT OR IGNORE INTO sync_outbox(client_op_id, hlc, entity_type, entity_id, kind, encryption_mode, payload, created_at)
-                VALUES (?, ?, 'leaf', ?, 'field', 'none', ?, ?)`,
-          params: [
-            `${params.clientOpId}:${field}`,
-            fHlc,
-            params.leafId,
-            Buffer.from(JSON.stringify({ field, value }), 'utf8'),
-            params.updatedAt
-          ]
-        });
+        fieldStmts.push(
+          {
+            sql: `INSERT INTO field_clocks(entity_type, entity_id, field, hlc) VALUES ('leaf', ?, ?, ?)
+                  ON CONFLICT(entity_type, entity_id, field) DO UPDATE SET hlc = CASE
+                    WHEN excluded.hlc > field_clocks.hlc THEN excluded.hlc ELSE field_clocks.hlc END`,
+            params: [params.leafId, field, fHlc]
+          },
+          {
+            sql: `INSERT OR IGNORE INTO sync_outbox(client_op_id, hlc, entity_type, entity_id, kind, encryption_mode, payload, created_at)
+                  VALUES (?, ?, 'leaf', ?, 'field', 'none', ?, ?)`,
+            params: [`${params.clientOpId}:${field}`, fHlc, params.leafId, Buffer.from(JSON.stringify({ field, value }), 'utf8'), params.updatedAt]
+          }
+        );
       }
       await getPool().execute([
         {
@@ -488,19 +413,14 @@ function registerIpc(): void {
       vaultMirror.scheduleExport();
       embeddingIndexer.scheduleBackgroundIndex();
       mobileBridge?.broadcastChange();
-      return {
-        rowCount: Number(stats[0]?.cnt ?? 1),
-        maxRowId: Number(stats[0]?.max_id ?? 0)
-      };
+      void recordEditSnapshotQuietly(getPool(), vaultDir, params.leafId, params.title, params.contentMd);
+      return { rowCount: Number(stats[0]?.cnt ?? 1), maxRowId: Number(stats[0]?.max_id ?? 0) };
     }
   );
 
   ipcMain.handle(
     'cure:leaf:compact-yjs',
-    async (
-      event,
-      params: { leafId: string; mergedBase64: string; maxRowId: number }
-    ) => {
+    async (event, params: { leafId: string; mergedBase64: string; maxRowId: number }) => {
       if (!isTrustedSender(event)) throw new Error('Untrusted sender');
       const maxId = Math.floor(Number(params.maxRowId) || 0);
       if (maxId <= 0 || !params.mergedBase64) return;
@@ -512,13 +432,9 @@ function registerIpc(): void {
       if ((stats[0]?.cnt ?? 0) <= 1) return;
       const buf = Buffer.from(params.mergedBase64, 'base64');
       await db.execute([
+        { sql: 'DELETE FROM yjs_updates WHERE leaf_id = ? AND id <= ?', params: [params.leafId, maxId] },
         {
-          sql: 'DELETE FROM yjs_updates WHERE leaf_id = ? AND id <= ?',
-          params: [params.leafId, maxId]
-        },
-        {
-          sql: `INSERT INTO yjs_updates(leaf_id, update_blob, client_op_id, created_at)
-                VALUES (?, ?, ?, ?)`,
+          sql: 'INSERT INTO yjs_updates(leaf_id, update_blob, client_op_id, created_at) VALUES (?, ?, ?, ?)',
           params: [params.leafId, buf, `compact-${crypto.randomUUID()}`, Date.now()]
         }
       ]);
@@ -527,39 +443,24 @@ function registerIpc(): void {
 
   ipcMain.handle(
     'cure:vault:meta-update',
-    async (
-      event,
-      patch: Partial<Pick<VaultMeta, 'serverUrl' | 'syncEnabled' | 'lastPulledSeq' | 'encryptionMode'>>
-    ) => {
+    async (event, patch: Partial<Pick<VaultMeta, 'serverUrl' | 'syncEnabled' | 'lastPulledSeq' | 'encryptionMode'>>) => {
       if (!isTrustedSender(event)) throw new Error('Untrusted sender');
       const stmts: Array<{ sql: string; params: unknown[] }> = [];
       if (patch.serverUrl !== undefined) {
-        if (patch.serverUrl === null) {
-          stmts.push({ sql: 'DELETE FROM vault_meta WHERE key = ?', params: ['server_url'] });
-        } else {
-          stmts.push({
-            sql: 'INSERT OR REPLACE INTO vault_meta(key, value) VALUES (?, ?)',
-            params: ['server_url', patch.serverUrl]
-          });
-        }
+        stmts.push(
+          patch.serverUrl === null
+            ? { sql: 'DELETE FROM vault_meta WHERE key = ?', params: ['server_url'] }
+            : { sql: 'INSERT OR REPLACE INTO vault_meta(key, value) VALUES (?, ?)', params: ['server_url', patch.serverUrl] }
+        );
       }
       if (patch.syncEnabled !== undefined) {
-        stmts.push({
-          sql: 'INSERT OR REPLACE INTO vault_meta(key, value) VALUES (?, ?)',
-          params: ['sync_enabled', patch.syncEnabled ? '1' : '0']
-        });
+        stmts.push({ sql: 'INSERT OR REPLACE INTO vault_meta(key, value) VALUES (?, ?)', params: ['sync_enabled', patch.syncEnabled ? '1' : '0'] });
       }
       if (patch.lastPulledSeq !== undefined) {
-        stmts.push({
-          sql: 'INSERT OR REPLACE INTO vault_meta(key, value) VALUES (?, ?)',
-          params: ['lastPulledSeq' === 'lastPulledSeq' ? 'last_pulled_seq' : 'last_pulled_seq', String(patch.lastPulledSeq)]
-        });
+        stmts.push({ sql: 'INSERT OR REPLACE INTO vault_meta(key, value) VALUES (?, ?)', params: ['last_pulled_seq', String(patch.lastPulledSeq)] });
       }
       if (patch.encryptionMode === 'none' || patch.encryptionMode === 'e2ee') {
-        stmts.push({
-          sql: 'INSERT OR REPLACE INTO vault_meta(key, value) VALUES (?, ?)',
-          params: ['encryption_mode', patch.encryptionMode]
-        });
+        stmts.push({ sql: 'INSERT OR REPLACE INTO vault_meta(key, value) VALUES (?, ?)', params: ['encryption_mode', patch.encryptionMode] });
       }
       await getPool().execute(stmts);
     }
@@ -912,25 +813,13 @@ function registerIpc(): void {
     return { saved: true, filePath: res.filePath };
   });
 
-  const storeBlobBuffer = async (
-    filename: string,
-    mime: string,
-    buf: Buffer,
-    isUploaded = false
-  ): Promise<BlobMeta> => {
+  const storeBlobBuffer = async (filename: string, mime: string, buf: Buffer, isUploaded = false): Promise<BlobMeta> => {
     const blobId = crypto.createHash('sha256').update(buf).digest('hex');
     const dest = path.join(blobsDir, blobId);
-    if (!fs.existsSync(dest)) {
-      fs.writeFileSync(dest, buf);
-    }
+    if (!fs.existsSync(dest)) fs.writeFileSync(dest, buf);
     const meta: BlobMeta = {
-      blobId,
-      mime: mime || 'application/octet-stream',
-      size: buf.byteLength,
-      filename: path.basename(filename) || 'attachment',
-      isUploaded,
-      localPresent: true,
-      createdAt: Date.now()
+      blobId, mime: mime || 'application/octet-stream', size: buf.byteLength,
+      filename: path.basename(filename) || 'attachment', isUploaded, localPresent: true, createdAt: Date.now()
     };
     await getPool().run(
       `INSERT INTO blobs(blob_id, mime, size, filename, is_uploaded, local_present, created_at)
@@ -957,14 +846,7 @@ function registerIpc(): void {
     if (stat.size > 512 * 1024 * 1024) {
       throw new Error('单个 PDF 体积超过 512 MiB 上限');
     }
-    const tmpDest = path.join(blobsDir, `tmp-${crypto.randomUUID()}`);
-    const blobId = await streamHashCopyToBlob(srcPath, tmpDest);
-    const finalDest = path.join(blobsDir, blobId);
-    if (fs.existsSync(finalDest)) {
-      fs.rmSync(tmpDest, { force: true });
-    } else {
-      fs.renameSync(tmpDest, finalDest);
-    }
+    const blobId = await ingestLocalFileToCasDir(srcPath, blobsDir);
     const meta: BlobMeta = {
       blobId,
       mime: 'application/pdf',
@@ -1013,14 +895,8 @@ function registerIpc(): void {
         throw new Error(`文件体积超过 ${info.sourceKind === 'pdf' ? '512' : '64'} MiB 上限`);
       }
 
-      const tmpDest = path.join(blobsDir, `tmp-${crypto.randomUUID()}`);
-      const blobId = await streamHashCopyToBlob(srcPath, tmpDest);
+      const blobId = await ingestLocalFileToCasDir(srcPath, blobsDir);
       const finalDest = path.join(blobsDir, blobId);
-      if (fs.existsSync(finalDest)) {
-        fs.rmSync(tmpDest, { force: true });
-      } else {
-        fs.renameSync(tmpDest, finalDest);
-      }
 
       const blob: BlobMeta = {
         blobId,
@@ -1047,7 +923,7 @@ function registerIpc(): void {
     }
   );
 
-  const isValidBlobId = (id: string): boolean => /^[a-fA-F0-9]{32,128}$/.test(id);
+  const isValidBlobId = isValidVaultBlobId;
 
   ipcMain.handle(
     'cure:doc:parse-blob',
@@ -1084,32 +960,20 @@ function registerIpc(): void {
       if (!isTrustedSender(event) || !isValidBlobId(String(params?.blobId ?? ''))) {
         return { ok: false, error: '无效的附件标识' };
       }
-      const srcPath = path.join(blobsDir, params.blobId);
-      if (!fs.existsSync(srcPath)) {
-        return { ok: false, error: '本地未找到该附件文件' };
-      }
-      const openDir = path.join(os.tmpdir(), 'cure-open');
-      fs.mkdirSync(openDir, { recursive: true });
-      const rawName = path.basename(String(params.filename || 'attachment'));
-      const dotIdx = rawName.lastIndexOf('.');
-      const ext = dotIdx > 0 ? rawName.slice(dotIdx + 1).replace(/[^A-Za-z0-9]/g, '') : '';
-      const lowerExt = ext.toLowerCase();
-      const base = dotIdx > 0 ? rawName.slice(0, dotIdx) : rawName;
-      const safeName = ext
-        ? sanitizeFilename(`${params.blobId.slice(0, 8)}-${base}`, ext)
-        : `${params.blobId.slice(0, 8)}-${sanitizeFilename(base, 'bin').replace(/\.bin$/i, '')}`;
-      const destPath = path.join(openDir, safeName);
-      if (!fs.existsSync(destPath)) {
-        fs.copyFileSync(srcPath, destPath);
-      }
-      if (!lowerExt || BLOCKED_OPEN_EXTERNAL_EXTS.has(lowerExt)) {
-        shell.showItemInFolder(destPath);
+      const staged = stageBlobForExternalOpen({
+        blobsDir,
+        blobId: params.blobId,
+        filename: String(params.filename || 'attachment')
+      });
+      if (!staged.ok) return staged;
+      if (staged.blockedExt) {
+        shell.showItemInFolder(staged.destPath);
         return {
           ok: false,
-          error: `出于安全策略，禁止直接运行 .${lowerExt || 'bin'} 可执行或脚本文件；已在文件夹中为你定位`
+          error: `出于安全策略，禁止直接运行 .${staged.blockedExt} 可执行或脚本文件；已在文件夹中为你定位`
         };
       }
-      const errMsg = await shell.openPath(destPath);
+      const errMsg = await shell.openPath(staged.destPath);
       return errMsg ? { ok: false, error: errMsg } : { ok: true };
     }
   );
@@ -1236,7 +1100,7 @@ function registerIpc(): void {
     if (!isTrustedSender(event)) throw new Error('Untrusted sender');
     const db = getPool();
     const mainClock = await ensureMainHlcClock(db);
-    const res = await applyRemoteOpsInDb(db, mainClock, ops);
+    const res = await applyRemoteWithHistoryGuard(db, vaultDir, ops, () => applyRemoteOpsInDb(db, mainClock, ops));
     if (res.applied > 0) {
       vaultMirror.scheduleExport();
       embeddingIndexer.scheduleBackgroundIndex();
@@ -1267,6 +1131,44 @@ function registerIpc(): void {
       return null;
     }
   });
+
+  ipcMain.handle('cure:sync:webdav-request', async (event, req: WebDavIpcRequest): Promise<WebDavIpcResponse> => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+    const blockedLoopbackPorts = [localBridge?.port, mobileBridgePort].filter(
+      (p): p is number => typeof p === 'number' && p > 0
+    );
+    const body = req.bodyBase64 ? new Uint8Array(Buffer.from(req.bodyBase64, 'base64')) : null;
+    const res = await executeNodeWebDavRequest(
+      { method: req.method, url: req.url, headers: req.headers, body, timeoutMs: req.timeoutMs },
+      { blockedLoopbackPorts }
+    );
+    return { status: res.status, headers: res.headers, bodyBase64: Buffer.from(res.body).toString('base64') };
+  });
+
+  ipcMain.handle('cure:sync:webdav-cursor-get', async (event, targetKey: string): Promise<string | null> => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+    const rows = await getPool().query<{ value: string }>("SELECT value FROM vault_meta WHERE key = 'webdav_cursor'");
+    if (!rows[0]?.value) return null;
+    try {
+      const parsed = JSON.parse(rows[0].value) as { targetKey?: string; cursor?: string | null };
+      return parsed.targetKey === String(targetKey || '').trim() ? (parsed.cursor ?? null) : null;
+    } catch {
+      return null;
+    }
+  });
+
+  ipcMain.handle(
+    'cure:sync:webdav-cursor-set',
+    async (event, params: { targetKey: string; cursor: string | null }): Promise<void> => {
+      if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+      if (!params.cursor) {
+        await getPool().run("DELETE FROM vault_meta WHERE key = 'webdav_cursor'");
+        return;
+      }
+      const payload = JSON.stringify({ targetKey: String(params.targetKey || '').trim(), cursor: params.cursor });
+      await getPool().run('INSERT OR REPLACE INTO vault_meta(key, value) VALUES (?, ?)', ['webdav_cursor', payload]);
+    }
+  );
 
   ipcMain.handle('cure:ai:config-save', (event, cfg: AiConfigPayload) => {
     if (!isTrustedSender(event)) throw new Error('Untrusted sender');
@@ -1340,6 +1242,17 @@ function registerIpc(): void {
   ipcMain.handle('cure:bridge:screenshot', async (event) => {
     if (!isTrustedSender(event)) throw new Error('Untrusted sender');
     return mainOperationAdapter.captureScreenshot();
+  });
+
+  registerManuscriptHistoryIpc({
+    app, dialog, ipcMain, isTrustedSender,
+    getMainWindow: () => mainWindow, getPool: () => getPool(),
+    vaultDir, blobsDir, tickHlc: () => tickMainHlc(),
+    onVaultMutated: () => {
+      vaultMirror.scheduleExport();
+      embeddingIndexer.scheduleBackgroundIndex();
+      mobileBridge?.broadcastChange();
+    }
   });
 }
 
@@ -1514,7 +1427,31 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     fs.mkdirSync(blobsDir, { recursive: true });
-    registerCureBlobProtocol(blobsDir);
+    registerCureBlobProtocol(protocol, {
+      blobsDir,
+      lookupBlob: async (blobId) => {
+        if (!pool) return null;
+        const [bRows, sRows] = await Promise.all([
+          pool.query<{ local_present: number; mime: string; filename: string }>(
+            'SELECT local_present, mime, filename FROM blobs WHERE blob_id = ? LIMIT 1',
+            [blobId]
+          ),
+          pool.query<{ id: string }>(
+            'SELECT id FROM sources WHERE blob_id = ? AND deleted_at_hlc IS NULL LIMIT 1',
+            [blobId]
+          )
+        ]);
+        if (bRows[0]) {
+          return {
+            registered: true,
+            localPresent: Number(bRows[0].local_present) === 1,
+            mime: bRows[0].mime,
+            filename: bRows[0].filename
+          };
+        }
+        return { registered: Boolean(sRows[0]), localPresent: false };
+      }
+    });
     pool = new SqlitePool(dbPath);
     await pool.open();
     await ensureVaultSeeded(pool);
@@ -1541,6 +1478,7 @@ if (!gotLock) {
         }
       });
       const mInfo = await mobileBridge.getInfo();
+      mobileBridgePort = mInfo.port ?? null;
       fs.writeFileSync(
         path.join(userDataPath, 'cure-mobile-bridge.json'),
         JSON.stringify({ url: mInfo.url, urls: mInfo.urls, port: mInfo.port, updatedAt: Date.now() }, null, 2),

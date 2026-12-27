@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { unionRects, type Folio, type Placement, type Rect } from '@cure/core';
+import { collapsedFolioWidth, unionRects, type Folio, type Placement, type Rect } from '@cure/core';
 import { cameraStore, setCameraImmediate } from '../../store/dragStore';
 import { effectiveFolioHeight, effectivePlacementHeight } from '../../store/vaultStore';
 
@@ -55,7 +55,7 @@ export function Minimap({
   const fRects = folios.map((f) => ({
     x: f.x,
     y: f.y,
-    width: f.width,
+    width: collapsedFolioWidth(f),
     height: effectiveFolioHeight(f)
   }));
 

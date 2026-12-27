@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ArrowRight,
   FolderPlus,
   Globe,
   Hand,
+  Layers,
+  LayoutDashboard,
   Link2,
   MousePointer2,
   Paperclip,
@@ -15,35 +17,55 @@ import {
   Upload
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { normalizeExternalUrl } from '@cure/core';
+import { canEmbedSubDesk, normalizeExternalUrl } from '@cure/core';
 import { useUiStore, type DeskTool } from '../../store/uiStore';
-import { undoStack } from '../../store/vaultStore';
+import { undoStack, useVaultStore } from '../../store/vaultStore';
+import {
+  createSubDeskAndPlacePortal,
+  embedExistingSubDeskPortal,
+  ensureAllNonBenchDesksLoaded
+} from './subDeskActions';
 
 export interface DeskToolbarProps {
+  deskId: string;
   onImportFiles?: (files: File[]) => void | Promise<void>;
   onInsertUrl?: (url: string) => void | Promise<void>;
+  getInsertCenterWorld?: () => { x: number; y: number };
 }
 
-export function DeskToolbar({ onImportFiles, onInsertUrl }: DeskToolbarProps) {
+export function DeskToolbar({
+  deskId,
+  onImportFiles,
+  onInsertUrl,
+  getInsertCenterWorld
+}: DeskToolbarProps) {
   const tool = useUiStore((s) => s.tool);
   const setTool = useUiStore((s) => s.setTool);
   const modules = useUiStore((s) => s.modules);
   const history = useSyncExternalStore(undoStack.subscribe, undoStack.getSnapshot);
 
-  const [insertOpen, setInsertOpen] = useState(false);
+  const desks = useVaultStore((s) => s.desks);
+  const placements = useVaultStore((s) => s.placements);
+  const leaves = useVaultStore((s) => s.leaves);
+
+  const [openPopover, setOpenPopover] = useState<'media' | 'subdesk' | null>(null);
   const [urlInput, setUrlInput] = useState('');
+  const [subDeskTitle, setSubDeskTitle] = useState('');
   const rootRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (!insertOpen) return;
+    if (!openPopover) return;
+    if (openPopover === 'subdesk') {
+      void ensureAllNonBenchDesksLoaded();
+    }
     const onPointerDown = (e: PointerEvent): void => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
-        setInsertOpen(false);
+        setOpenPopover(null);
       }
     };
     const onKeyDown = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setInsertOpen(false);
+      if (e.key === 'Escape') setOpenPopover(null);
     };
     window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
@@ -51,7 +73,24 @@ export function DeskToolbar({ onImportFiles, onInsertUrl }: DeskToolbarProps) {
       window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [insertOpen]);
+  }, [openPopover]);
+
+  const embeddableDesks = useMemo(() => {
+    if (openPopover !== 'subdesk') return [];
+    return [...desks.values()]
+      .filter((d) => d.id !== deskId && d.deletedAtHlc === null && !d.id.startsWith('bench-desk-'))
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map((d) => ({
+        desk: d,
+        check: canEmbedSubDesk({
+          hostDeskId: deskId,
+          targetDeskId: d.id,
+          desks: desks.values(),
+          placements: placements.values(),
+          leavesById: leaves
+        })
+      }));
+  }, [openPopover, deskId, desks, placements, leaves]);
 
   const tools: Array<{ id: DeskTool; label: string; keyHint: string; icon: typeof MousePointer2 }> = [
     { id: 'select', label: '选择（拖空白平移 / Shift 框选 / 按住滚轮拖动缩放）', keyHint: 'V', icon: MousePointer2 },
@@ -77,15 +116,27 @@ export function DeskToolbar({ onImportFiles, onInsertUrl }: DeskToolbarProps) {
       return;
     }
     setUrlInput('');
-    setInsertOpen(false);
+    setOpenPopover(null);
     void onInsertUrl?.(normalized);
+  };
+
+  const submitNewSubDesk = (): void => {
+    const center = getInsertCenterWorld?.();
+    createSubDeskAndPlacePortal({
+      hostDeskId: deskId,
+      title: subDeskTitle.trim() || '新子白板',
+      x: center ? center.x - 156 : undefined,
+      y: center ? center.y - 80 : undefined
+    });
+    setSubDeskTitle('');
+    setOpenPopover(null);
   };
 
   return (
     <div
       ref={rootRef}
       className={`cure-elevated cure-focus-fade cure-no-print absolute top-1/2 left-3.5 flex -translate-y-1/2 flex-col items-center gap-0.5 rounded-[var(--radius-md)] p-1 transition-opacity ${
-        insertOpen ? 'opacity-100' : 'opacity-80 hover:opacity-100'
+        openPopover ? 'opacity-100' : 'opacity-80 hover:opacity-100'
       }`}
       style={{ zIndex: 'var(--z-rail)' }}
       onPointerDown={(e) => e.stopPropagation()}
@@ -99,7 +150,7 @@ export function DeskToolbar({ onImportFiles, onInsertUrl }: DeskToolbarProps) {
             active={active}
             title={`${t.label} (${t.keyHint})`}
             onClick={() => {
-              setInsertOpen(false);
+              setOpenPopover(null);
               setTool(t.id);
             }}
           >
@@ -108,13 +159,22 @@ export function DeskToolbar({ onImportFiles, onInsertUrl }: DeskToolbarProps) {
         );
       })}
 
+      <div className="my-1 h-px w-5 bg-[var(--hairline-strong)]" />
+
+      <RailButton
+        active={openPopover === 'subdesk'}
+        title="新建或嵌入子白板"
+        onClick={() => setOpenPopover((v) => (v === 'subdesk' ? null : 'subdesk'))}
+      >
+        <Layers size={15.5} strokeWidth={1.65} />
+      </RailButton>
+
       {(onImportFiles || onInsertUrl) && (
         <>
-          <div className="my-1 h-px w-5 bg-[var(--hairline-strong)]" />
           <RailButton
-            active={insertOpen}
+            active={openPopover === 'media'}
             title="放入文件 / 视频或网页链接"
-            onClick={() => setInsertOpen((v) => !v)}
+            onClick={() => setOpenPopover((v) => (v === 'media' ? null : 'media'))}
           >
             <Paperclip size={15.5} strokeWidth={1.65} />
           </RailButton>
@@ -127,7 +187,7 @@ export function DeskToolbar({ onImportFiles, onInsertUrl }: DeskToolbarProps) {
               const files = e.target.files ? Array.from(e.target.files) : [];
               e.target.value = '';
               if (files.length === 0) return;
-              setInsertOpen(false);
+              setOpenPopover(null);
               void onImportFiles?.(files);
             }}
           />
@@ -156,7 +216,84 @@ export function DeskToolbar({ onImportFiles, onInsertUrl }: DeskToolbarProps) {
         </>
       )}
 
-      {insertOpen && (
+      {openPopover === 'subdesk' && (
+        <div
+          role="dialog"
+          aria-label="放入子白板"
+          className="cure-elevated cure-pop-in absolute top-1/2 left-full ml-2.5 w-72 -translate-y-1/2 rounded-[var(--radius-md)] p-3 text-[12.5px] shadow-xl"
+          style={{ zIndex: 'var(--z-popover)' }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <form
+            className="flex flex-col gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              submitNewSubDesk();
+            }}
+          >
+            <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-ink">
+              <Layers size={13.5} className="text-[var(--accent-indigo)]" />
+              <span>新建子白板</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <input
+                autoFocus
+                type="text"
+                value={subDeskTitle}
+                onChange={(e) => setSubDeskTitle(e.target.value)}
+                placeholder="输入子课题或分章名称…"
+                className="min-w-0 flex-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1.5 text-[12px] text-ink placeholder:text-ink-faint focus:border-[var(--accent-indigo)] focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="shrink-0 rounded-[var(--radius-xs)] bg-[var(--accent-indigo)] px-2.5 py-1.5 text-[12px] font-medium text-white hover:opacity-90"
+              >
+                新建
+              </button>
+            </div>
+          </form>
+
+          {embeddableDesks.length > 0 && (
+            <div className="mt-3 border-t border-[var(--hairline)] pt-2.5">
+              <div className="mb-1.5 text-[12px] font-medium text-ink-secondary">
+                嵌入已有白板
+              </div>
+              <div className="flex max-h-40 flex-col gap-0.5 overflow-y-auto">
+                {embeddableDesks.map(({ desk, check }) => (
+                  <button
+                    key={desk.id}
+                    type="button"
+                    disabled={!check.ok}
+                    onClick={() => {
+                      const center = getInsertCenterWorld?.();
+                      void embedExistingSubDeskPortal({
+                        hostDeskId: deskId,
+                        targetDeskId: desk.id,
+                        x: center ? center.x - 156 : undefined,
+                        y: center ? center.y - 80 : undefined
+                      });
+                      setOpenPopover(null);
+                    }}
+                    className="cure-wash flex items-center justify-between gap-2 rounded-[var(--radius-xs)] px-2 py-1.5 text-left text-[12px] text-ink-secondary disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <LayoutDashboard size={12.5} className="shrink-0 text-ink-muted" />
+                      <span className="truncate font-medium text-ink">{desk.title}</span>
+                    </span>
+                    {!check.ok && check.reason === 'cycle' && (
+                      <span className="shrink-0 rounded bg-sunken px-1.5 py-0.5 text-[12px] text-ink-faint">
+                        上级白板
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {openPopover === 'media' && (
         <div
           role="dialog"
           aria-label="放入文件或链接"
@@ -204,9 +341,6 @@ export function DeskToolbar({ onImportFiles, onInsertUrl }: DeskToolbarProps) {
                   放入
                 </button>
               </div>
-              <p className="text-[12px] leading-relaxed text-ink-faint">
-                支持图片、音视频、PDF/Office/EPUB 等任意文件，以及视频内嵌播放与网页链接。
-              </p>
             </form>
           )}
         </div>

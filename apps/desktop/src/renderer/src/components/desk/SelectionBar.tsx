@@ -4,6 +4,8 @@ import {
   AlignStartVertical,
   ArrowDownToLine,
   ArrowUpToLine,
+  ChevronsDownUp,
+  ChevronsUpDown,
   FolderPlus,
   LayoutGrid,
   Spline,
@@ -37,6 +39,7 @@ export function SelectionBar({ deskId }: { deskId: string }) {
   const clearSelection = useUiStore((s) => s.clearSelection);
 
   const placements = useVaultStore((s) => s.placements);
+  const folios = useVaultStore((s) => s.folios);
   const threads = useVaultStore((s) => s.threads);
   const updatePlacement = useVaultStore((s) => s.updatePlacement);
   const updateFolio = useVaultStore((s) => s.updateFolio);
@@ -53,6 +56,10 @@ export function SelectionBar({ deskId }: { deskId: string }) {
     .map((id) => placements.get(id))
     .filter((x): x is Placement => Boolean(x));
   const fIds = [...selectedF];
+  const fList = fIds
+    .map((id) => folios.get(id))
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
+  const allFoliosCollapsed = fList.length > 0 && fList.every((f) => f.isCollapsed);
   const activeThread = selectedThreadId ? threads.get(selectedThreadId) : undefined;
 
   if (activeThread) {
@@ -182,6 +189,34 @@ export function SelectionBar({ deskId }: { deskId: string }) {
             }}
           >
             <FolderPlus size={14} />
+          </BarBtn>
+        </>
+      )}
+
+      {fList.length > 0 && (
+        <>
+          <div className="mx-0.5 h-4 w-px bg-[var(--hairline-strong)]" />
+          <BarBtn
+            title={allFoliosCollapsed ? '展开选中分组' : '折叠选中分组'}
+            onClick={() => {
+              const nextCollapsed = !allFoliosCollapsed;
+              for (const f of fList) {
+                updateFolio(
+                  f.id,
+                  { isCollapsed: nextCollapsed },
+                  { recordUndo: true, label: nextCollapsed ? '折叠分组' : '展开分组' }
+                );
+              }
+              if (nextCollapsed) {
+                const collapsedSet = new Set(fList.map((f) => f.id));
+                const keptP = pList
+                  .filter((p) => !p.folioId || !collapsedSet.has(p.folioId))
+                  .map((p) => p.id);
+                useUiStore.getState().setSelection(keptP, fIds);
+              }
+            }}
+          >
+            {allFoliosCollapsed ? <ChevronsUpDown size={14} /> : <ChevronsDownUp size={14} />}
           </BarBtn>
         </>
       )}

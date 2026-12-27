@@ -11,11 +11,18 @@ import {
   Sparkles,
   X
 } from 'lucide-react';
-import { CURE_CONSTANTS, type FlowRole, type Placement } from '@cure/core';
+import {
+  CURE_CONSTANTS,
+  extractSubDeskTargetId,
+  type FlowRole,
+  type Placement
+} from '@cure/core';
 import { activeDragStore, dragMetaStore, inertDragStore } from '../../store/dragStore';
 import { useUiStore } from '../../store/uiStore';
 import { effectivePlacementHeight, useVaultStore } from '../../store/vaultStore';
 import { StaticLeafView } from '../../editor/StaticLeafView';
+import { SubDeskPortalCard } from './SubDeskPortalCard';
+import { openSubDeskFromPortal } from './subDeskActions';
 
 const CureEditor = lazy(() =>
   import('../../editor/CureEditor').then((m) => ({ default: m.CureEditor }))
@@ -120,6 +127,8 @@ export const PlacementCard = memo(function PlacementCard({
 
   if (!leaf) return null;
 
+  const subDeskTargetId = extractSubDeskTargetId(leaf);
+  const isSubDesk = subDeskTargetId !== null;
   const height = effectivePlacementHeight(placement);
   const roleMeta = FLOW_ROLE_META[placement.flowRole];
   const RoleIcon = roleMeta.icon;
@@ -165,7 +174,11 @@ export const PlacementCard = memo(function PlacementCard({
         zIndex: computedZ,
         backgroundColor: 'var(--leaf-bg)',
         opacity:
-          placement.flowRole === 'excluded' && leaf.kind !== 'widget' && !isSelected && !isFocusing
+          placement.flowRole === 'excluded' &&
+          leaf.kind !== 'widget' &&
+          !isSubDesk &&
+          !isSelected &&
+          !isFocusing
             ? 0.72
             : 1,
         transition: isMoving ? 'none' : 'box-shadow 160ms var(--ease-out-silk), opacity 140ms var(--ease-out-silk)'
@@ -187,6 +200,10 @@ export const PlacementCard = memo(function PlacementCard({
       onDoubleClick={(e) => {
         e.stopPropagation();
         if (tool !== 'select') return;
+        if (subDeskTargetId) {
+          openSubDeskFromPortal(placement.deskId, subDeskTargetId);
+          return;
+        }
         if (placement.isFolded) {
           updatePlacement(placement.id, { isFolded: false });
         }
@@ -324,6 +341,12 @@ export const PlacementCard = memo(function PlacementCard({
             >
               <InteractiveLeafSandbox leaf={leaf} interactive={!isLargeZoom} />
             </Suspense>
+          ) : isSubDesk ? (
+            <SubDeskPortalCard
+              leaf={leaf}
+              hostDeskId={placement.deskId}
+              compact={isLargeZoom}
+            />
           ) : leaf.kind === 'asset' ? (
             <Suspense
               fallback={<div className="py-4 text-center text-[12px] text-ink-faint">载入内容…</div>}

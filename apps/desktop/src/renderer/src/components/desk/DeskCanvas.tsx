@@ -1,17 +1,10 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Eraser, Maximize, Minus, PenTool, Plus, Trash2, Upload } from 'lucide-react';
-import { toast } from 'sonner';
+import { Layers, Maximize, Minus, Plus, Upload } from 'lucide-react';
 import {
   CURE_CONSTANTS,
-  classifyFile,
+  collapsedFolioWidth,
   computeDotGrid,
   computeSnap,
-  decodeTextBuffer,
-  formatFileSize,
-  importJsonCanvasToDesk,
-  isProbableJsonCanvas,
-  normalizeExternalUrl,
-  parseVideoEmbedUrl,
   rectContains,
   rectsIntersect,
   signedViewportDistance,
@@ -34,8 +27,6 @@ import {
   updateDragDelta
 } from '../../store/dragStore';
 import { useUiStore } from '../../store/uiStore';
-import { desktopApi, isElectronEnv } from '../../store/api';
-import { uint8ToBase64 } from '../../store/ydocHub';
 import {
   effectiveFolioHeight,
   effectivePlacementHeight,
@@ -48,8 +39,11 @@ import { ThreadLayer } from './ThreadLayer';
 import { DeskToolbar } from './DeskToolbar';
 import { SelectionBar } from './SelectionBar';
 import { Minimap } from './Minimap';
-import { INK_COLORS, INK_SIZES } from './inkPalette';
 import { MacroCanvasLayer } from './MacroCanvasLayer';
+import { DeskBreadcrumbBar } from './DeskBreadcrumbBar';
+import { DeskContextMenu, type DeskContextMenuTarget } from './DeskContextMenu';
+import { InkFloatingBar } from './InkFloatingBar';
+import { useDeskMediaDrop } from './useDeskMediaDrop';
 
 const InkLayer = lazy(() => import('./InkLayer').then((m) => ({ default: m.InkLayer })));
 
@@ -66,7 +60,7 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
   const [marquee, setMarquee] = useState<Rect | null>(null);
   const [draftInk, setDraftInk] = useState<InkPoint[] | null>(null);
   const draftInkRef = useRef<InkPoint[] | null>(null);
-  const [isDragOverFiles, setIsDragOverFiles] = useState(false);
+  const [contextMenu, setContextMenu] = useState<DeskContextMenuTarget | null>(null);
   const [isPanning, setIsPanning] = useState(false);
   const [hydratedIds, setHydratedIds] = useState<ReadonlySet<string>>(() => new Set());
   const wheelCommitTimerRef = useRef<number | null>(null);
@@ -93,7 +87,6 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
   const createInteractiveLeaf = useVaultStore((s) => s.createInteractiveLeaf);
   const addInkStroke = useVaultStore((s) => s.addInkStroke);
   const removeInkStroke = useVaultStore((s) => s.removeInkStroke);
-  const clearDeskInk = useVaultStore((s) => s.clearDeskInk);
   const createFolio = useVaultStore((s) => s.createFolio);
   const createThread = useVaultStore((s) => s.createThread);
   const batchMoveObjects = useVaultStore((s) => s.batchMoveObjects);
@@ -103,9 +96,7 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
   const tool = useUiStore((s) => s.tool);
   const setTool = useUiStore((s) => s.setTool);
   const inkColor = useUiStore((s) => s.inkColor);
-  const setInkColor = useUiStore((s) => s.setInkColor);
   const inkSize = useUiStore((s) => s.inkSize);
-  const setInkSize = useUiStore((s) => s.setInkSize);
   const showDotGrid = useUiStore((s) => s.showDotGrid);
   const showMinimap = useUiStore((s) => s.showMinimap);
   const smartGuides = useUiStore((s) => s.smartGuides);
@@ -209,6 +200,7 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
     }
     lruRef.current = [];
     setHydratedIds(new Set());
+    setContextMenu(null);
     setCullTick((t) => t + 1);
   }, [deskId]);
 
@@ -375,7 +367,12 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
         width: p.width,
         height: effectivePlacementHeight(p)
       })),
-      ...folios.map((f) => ({ x: f.x, y: f.y, width: f.width, height: effectiveFolioHeight(f) }))
+      ...folios.map((f) => ({
+        x: f.x,
+        y: f.y,
+        width: collapsedFolioWidth(f),
+        height: effectiveFolioHeight(f)
+      }))
     ];
     const bounds = unionRects(rects);
     if (!bounds) {
@@ -400,11 +397,18 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
     });
   }, [fitViewNonce]);
 
-  // Smooth pan to requested placement (e.g., from Command Palette or Manuscript outline)
+  // Smooth pan to requested placement (e.g., from Card Library, Inspector, Command Palette, or Manuscript)
   useEffect(() => {
     if (!scrollReq) return;
-    const p = useVaultStore.getState().placements.get(scrollReq.placementId);
+    const vs = useVaultStore.getState();
+    const p = vs.placements.get(scrollReq.placementId);
     if (!p || p.deskId !== deskId) return;
+    if (p.folioId) {
+      const parentFolio = vs.folios.get(p.folioId);
+      if (parentFolio?.isCollapsed) {
+        updateFolio(parentFolio.id, { isCollapsed: false });
+      }
+    }
     const cur = cameraStore.getState();
     const targetZoom = Math.max(cur.zoom, 0.85);
     animateCameraTo({
@@ -412,16 +416,43 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
       x: containerSize.width / 2 - (p.x + p.width / 2) * targetZoom,
       y: containerSize.height / 2 - (p.y + effectivePlacementHeight(p) / 2) * targetZoom
     });
-  }, [scrollReq, deskId, containerSize, animateCameraTo]);
+  }, [scrollReq, deskId, containerSize, animateCameraTo, updateFolio]);
 
-  const screenToWorld = (clientX: number, clientY: number): { x: number; y: number } => {
+  const screenToWorld = useCallback((clientX: number, clientY: number): { x: number; y: number } => {
     const r = containerRef.current!.getBoundingClientRect();
     const cam = cameraStore.getState();
     return {
       x: (clientX - r.left - cam.x) / cam.zoom,
       y: (clientY - r.top - cam.y) / cam.zoom
     };
-  };
+  }, []);
+
+  const createFolioAdoptingLooseCards = useCallback(
+    (rect: Rect): Folio => {
+      const created = createFolio(deskId, rect);
+      const vs = useVaultStore.getState();
+      const enclosed: Array<{ id: string; x: number; y: number; folioId: string }> = [];
+      for (const pid of vs.placementIdsByDesk.get(deskId) ?? []) {
+        const p = vs.placements.get(pid);
+        if (!p || p.folioId !== null) continue;
+        const cx = p.x + p.width / 2;
+        const cy = p.y + effectivePlacementHeight(p) / 2;
+        if (
+          cx >= created.x &&
+          cx <= created.x + created.width &&
+          cy >= created.y &&
+          cy <= created.y + created.height
+        ) {
+          enclosed.push({ id: p.id, x: p.x, y: p.y, folioId: created.id });
+        }
+      }
+      if (enclosed.length > 0) {
+        batchMoveObjects({ placements: enclosed, folios: [], label: '将卡片归入分组' });
+      }
+      return created;
+    },
+    [batchMoveObjects, createFolio, deskId]
+  );
 
   // Native non-passive wheel listener for smooth pinch-zoom-to-cursor & trackpad pan
   useEffect(() => {
@@ -498,7 +529,10 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
     };
   }, [commitCamera, containerSize.height]);
 
-  const startPan = (e: React.PointerEvent, opts?: { clearOnClick?: boolean }): void => {
+  const startPan = (
+    e: React.PointerEvent,
+    opts?: { clearOnClick?: boolean; contextMenuOnStationary?: boolean }
+  ): void => {
     const startX = e.clientX;
     const startY = e.clientY;
     const startCam = { ...cameraStore.getState() };
@@ -542,6 +576,14 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
       cleanup();
       if (moved) {
         commitCamera();
+      } else if (opts?.contextMenuOnStationary) {
+        const w = screenToWorld(startX, startY);
+        setContextMenu({
+          clientX: startX,
+          clientY: startY,
+          worldX: w.x,
+          worldY: w.y
+        });
       } else if (opts?.clearOnClick) {
         clearSelection();
       }
@@ -612,12 +654,21 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
   };
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (contextMenu) setContextMenu(null);
     if (e.button === 1) {
       e.preventDefault();
       startMiddleDragZoom(e);
       return;
     }
-    if ((e.button === 0 && tool === 'grab') || e.button === 2) {
+    if (e.button === 2) {
+      e.preventDefault();
+      const tgt = e.target as HTMLElement | null;
+      const onBlankOrFolio =
+        tgt === containerRef.current || Boolean(tgt?.hasAttribute('data-folio-id'));
+      startPan(e, { contextMenuOnStationary: onBlankOrFolio });
+      return;
+    }
+    if (e.button === 0 && tool === 'grab') {
       e.preventDefault();
       startPan(e);
       return;
@@ -683,7 +734,7 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
     }
 
     if (tool === 'folio') {
-      createFolio(deskId, {
+      createFolioAdoptingLooseCards({
         x: world.x - 240,
         y: world.y - 140,
         width: 520,
@@ -735,7 +786,12 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
             const f = useVaultStore.getState().folios.get(h.id);
             if (
               f &&
-              rectContains(box, { x: f.x, y: f.y, width: f.width, height: effectiveFolioHeight(f) })
+              rectContains(box, {
+                x: f.x,
+                y: f.y,
+                width: collapsedFolioWidth(f),
+                height: effectiveFolioHeight(f)
+              })
             ) {
               fIds.push(h.id);
             }
@@ -1113,6 +1169,24 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
         window.removeEventListener('blur', onUp);
         if (changed) {
           updateFolio(folioId, { width: curW, height: curH }, { recordUndo: true, label: '调整分组尺寸' });
+          const vs = useVaultStore.getState();
+          const rebind: Array<{ id: string; x: number; y: number; folioId: string | null }> = [];
+          for (const pid of vs.placementIdsByDesk.get(deskId) ?? []) {
+            const p = vs.placements.get(pid);
+            if (!p) continue;
+            const cx = p.x + p.width / 2;
+            const cy = p.y + effectivePlacementHeight(p) / 2;
+            const inside =
+              cx >= orig.x && cx <= orig.x + curW && cy >= orig.y && cy <= orig.y + curH;
+            if (p.folioId === null && inside) {
+              rebind.push({ id: p.id, x: p.x, y: p.y, folioId });
+            } else if (p.folioId === folioId && !inside) {
+              rebind.push({ id: p.id, x: p.x, y: p.y, folioId: null });
+            }
+          }
+          if (rebind.length > 0) {
+            batchMoveObjects({ placements: rebind, folios: [], label: '更新分组卡片归属' });
+          }
         }
       };
       window.addEventListener('pointermove', onMove);
@@ -1120,7 +1194,7 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
       window.addEventListener('pointercancel', onUp);
       window.addEventListener('blur', onUp);
     },
-    [updateFolio]
+    [batchMoveObjects, deskId, updateFolio]
   );
 
   const dotGrid = useMemo(() => computeDotGrid(zoomUi), [zoomUi]);
@@ -1254,404 +1328,15 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
     );
   };
 
-  const handleDragOverFiles = (e: React.DragEvent<HTMLDivElement>): void => {
-    if (!e.dataTransfer.types.includes('Files') && !e.dataTransfer.types.includes('text/uri-list')) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'copy';
-    if (!isDragOverFiles) setIsDragOverFiles(true);
-  };
-
-  const handleDragLeaveFiles = (e: React.DragEvent<HTMLDivElement>): void => {
-    if (!containerRef.current?.contains(e.relatedTarget as Node | null)) {
-      setIsDragOverFiles(false);
-    }
-  };
-
-  const importFilesToDesk = useCallback(
-    async (files: File[], dropWorld: { x: number; y: number }): Promise<void> => {
-      const vs = useVaultStore.getState();
-      let cardOffset = 0;
-
-      for (const file of files) {
-        const lower = file.name.toLowerCase();
-        const info = classifyFile(file.name, file.type);
-        const x = Math.round(dropWorld.x - 160 + cardOffset);
-        const y = Math.round(dropWorld.y - 40 + cardOffset);
-        cardOffset += 28;
-
-        try {
-          // 1. JSON Canvas (.canvas, or .json that actually matches JSON Canvas shape) -> import as whiteboard
-          if (lower.endsWith('.canvas') || lower.endsWith('.json')) {
-            if (file.size <= 5 * 1024 * 1024) {
-              const rawBytes = new Uint8Array(await file.arrayBuffer());
-              const text = decodeTextBuffer(rawBytes);
-              if (lower.endsWith('.canvas') || isProbableJsonCanvas(text)) {
-                const stem = file.name.replace(/\.(canvas|json)$/i, '').trim() || '导入的白板';
-                const bundle = importJsonCanvasToDesk(text, stem);
-                const imported = vs.importDeskBundle(bundle);
-                toast.success(`已导入白板「${imported.title}」（${bundle.leaves.length} 张卡片）`);
-                continue;
-              }
-            }
-          }
-
-          // 2. Markdown (.md / .markdown) -> editable note card right on the whiteboard
-          if (lower.endsWith('.md') || lower.endsWith('.markdown')) {
-            if (file.size > 5 * 1024 * 1024) {
-              toast.error(`${file.name} 超过 5 MiB 文本卡片限制`);
-              continue;
-            }
-            const text = decodeTextBuffer(new Uint8Array(await file.arrayBuffer()));
-            const stem = file.name.replace(/\.(md|markdown)$/i, '').trim();
-            const initialMd = text.trim() || (stem ? `## ${stem}` : '');
-            createLeafOnDesk(deskId, { x, y, initialMd });
-            toast.success(`已放入白板卡片「${stem || file.name}」`);
-            continue;
-          }
-
-          // 3. Universal file -> save to CAS blobs & turn into a first-class whiteboard card (NEVER reject!)
-          if (file.size > 128 * 1024 * 1024) {
-            toast.error(`${file.name} 超过 128 MiB 拖放上限（大 PDF 可在书摘点击「导入文档」流式导入）`);
-            continue;
-          }
-          const rawBuf = await file.arrayBuffer();
-          const rawBytes = new Uint8Array(rawBuf);
-          const meta = await desktopApi.saveBlobBytes({
-            filename: file.name,
-            mime: info.mime,
-            base64: uint8ToBase64(rawBytes)
-          });
-
-          const stem = file.name.replace(/\.[^.]+$/, '').trim() || file.name;
-
-          if (info.assetType === 'image') {
-            const created = createLeafOnDesk(deskId, {
-              x,
-              y,
-              width: 340,
-              title: stem,
-              initialMd: `## ${stem}\n\n> 图片：${file.name}（${formatFileSize(meta.size)}）`,
-              plainText: `${stem}\n${file.name}`,
-              kind: 'asset',
-              tags: ['图片'],
-              widgetData: {
-                assetType: 'image',
-                blobId: meta.blobId,
-                filename: file.name,
-                mime: info.mime,
-                size: meta.size,
-                ext: info.ext,
-                formatLabel: info.formatLabel,
-                caption: ''
-              }
-            });
-            toast.success(`已放入图片卡片「${stem}」`);
-            // Silent background WinRT OCR on Windows so screenshots/photos are searchable in Ctrl+K
-            if (isElectronEnv && info.ext !== 'svg' && info.ext !== 'ico') {
-              void desktopApi
-                .ocrImageBlob(meta.blobId)
-                .then((ocrRes) => {
-                  if (ocrRes.ok && ocrRes.text.trim()) {
-                    const latest = useVaultStore.getState().leaves.get(created.leaf.id);
-                    if (!latest) return;
-                    const cap = typeof latest.widgetData.caption === 'string' ? latest.widgetData.caption : '';
-                    useVaultStore.getState().updateAssetLeaf(created.leaf.id, {
-                      widgetData: { ocrText: ocrRes.text.trim() },
-                      plainText: [latest.title, file.name, cap, ocrRes.text.trim()].filter(Boolean).join('\n')
-                    });
-                  }
-                })
-                .catch(() => {});
-            }
-          } else if (info.assetType === 'video' || info.assetType === 'audio') {
-            createLeafOnDesk(deskId, {
-              x,
-              y,
-              width: info.assetType === 'video' ? 380 : 320,
-              title: stem,
-              initialMd: `## ${stem}\n\n> ${info.assetType === 'video' ? '视频' : '音频'}：${file.name}（${formatFileSize(meta.size)}）`,
-              plainText: `${stem}\n${file.name}`,
-              kind: 'asset',
-              tags: [info.assetType === 'video' ? '视频' : '音频'],
-              widgetData: {
-                assetType: info.assetType,
-                blobId: meta.blobId,
-                filename: file.name,
-                mime: info.mime,
-                size: meta.size,
-                ext: info.ext,
-                formatLabel: info.formatLabel,
-                caption: ''
-              }
-            });
-            toast.success(`已放入${info.assetType === 'video' ? '视频' : '音频'}卡片「${stem}」`);
-          } else if (info.assetType === 'pdf') {
-            const src = vs.createSource({
-              kind: 'pdf',
-              title: stem,
-              blobId: meta.blobId,
-              excerpt: formatFileSize(meta.size),
-              siteName: file.name
-            });
-            createLeafOnDesk(deskId, {
-              x,
-              y,
-              width: 320,
-              title: src.title,
-              initialMd: `## ${src.title}\n\n> PDF 文献：${file.name}（${formatFileSize(meta.size)}）`,
-              plainText: `${src.title}\n${file.name}`,
-              sourceId: src.id,
-              kind: 'asset',
-              tags: ['PDF'],
-              widgetData: {
-                assetType: 'pdf',
-                blobId: meta.blobId,
-                filename: file.name,
-                mime: 'application/pdf',
-                size: meta.size,
-                ext: '.pdf',
-                formatLabel: 'PDF',
-                sourceId: src.id,
-                caption: ''
-              }
-            });
-            toast.success(`已放入 PDF 卡片「${src.title}」，并同步加入书摘`, {
-              action: {
-                label: '打开阅读',
-                onClick: () => useUiStore.getState().openSource(src.id)
-              }
-            });
-          } else if (info.assetType === 'document' && info.canOpenInReadingHub) {
-            const parsed = await desktopApi.parseDocumentBlob({
-              blobId: meta.blobId,
-              filename: file.name,
-              mime: info.mime
-            });
-            const src = vs.createSource({
-              kind: parsed.sourceKind,
-              title: parsed.title,
-              blobId: meta.blobId,
-              contentHtml: parsed.contentHtml,
-              contentMd: parsed.contentMd,
-              excerpt: parsed.excerpt,
-              pageCount: parsed.pageCount,
-              author: parsed.author,
-              siteName: file.name
-            });
-            createLeafOnDesk(deskId, {
-              x,
-              y,
-              width: 340,
-              title: src.title,
-              initialMd: `## ${src.title}\n\n> ${parsed.formatLabel} 文档：${file.name}（${formatFileSize(meta.size)}）\n\n${parsed.excerpt}`,
-              plainText: `${src.title}\n${file.name}\n${parsed.plainText.slice(0, 4000)}`,
-              sourceId: src.id,
-              kind: 'asset',
-              tags: [parsed.formatLabel],
-              widgetData: {
-                assetType: 'document',
-                blobId: meta.blobId,
-                filename: file.name,
-                mime: info.mime,
-                size: meta.size,
-                ext: info.ext,
-                formatLabel: parsed.formatLabel,
-                pageCount: parsed.pageCount,
-                sourceId: src.id,
-                previewText: parsed.excerpt,
-                caption: ''
-              }
-            });
-            toast.success(`已放入 ${parsed.formatLabel} 卡片「${src.title}」，并同步加入书摘`, {
-              action: {
-                label: '打开阅读',
-                onClick: () => useUiStore.getState().openSource(src.id)
-              }
-            });
-          } else if (info.assetType === 'code') {
-            const fullText = decodeTextBuffer(rawBytes);
-            const preview = fullText.slice(0, 12000);
-            createLeafOnDesk(deskId, {
-              x,
-              y,
-              width: 380,
-              title: file.name,
-              initialMd: `## ${file.name}\n\n\`\`\`${info.language || ''}\n${preview.slice(0, 2000)}\n\`\`\``,
-              plainText: `${file.name}\n${preview.slice(0, 4000)}`,
-              kind: 'asset',
-              tags: ['代码', (info.language || info.formatLabel).toUpperCase()],
-              widgetData: {
-                assetType: 'code',
-                blobId: meta.blobId,
-                filename: file.name,
-                mime: info.mime,
-                size: meta.size,
-                ext: info.ext,
-                formatLabel: info.formatLabel,
-                language: info.language || info.formatLabel.toLowerCase(),
-                previewText: preview,
-                caption: ''
-              }
-            });
-            toast.success(`已放入代码卡片「${file.name}」`);
-          } else {
-            createLeafOnDesk(deskId, {
-              x,
-              y,
-              width: 300,
-              title: file.name,
-              initialMd: `## ${file.name}\n\n> 附件：${file.name}（${formatFileSize(meta.size)}）`,
-              plainText: `${file.name}\n${info.formatLabel}`,
-              kind: 'asset',
-              tags: ['附件'],
-              widgetData: {
-                assetType: 'file',
-                blobId: meta.blobId,
-                filename: file.name,
-                mime: info.mime,
-                size: meta.size,
-                ext: info.ext,
-                formatLabel: info.formatLabel,
-                caption: ''
-              }
-            });
-            toast.success(`已放入文件卡片「${file.name}」`);
-          }
-        } catch (err) {
-          toast.error(`导入 ${file.name} 失败：${err instanceof Error ? err.message : String(err)}`);
-        }
-      }
-    },
-    [createLeafOnDesk, deskId]
-  );
-
-  const getViewportCenterWorld = useCallback((): { x: number; y: number } => {
-    const cam = cameraStore.getState();
-    const rect = containerRef.current?.getBoundingClientRect();
-    return {
-      x: ((rect?.width ?? window.innerWidth) / 2 - cam.x) / cam.zoom,
-      y: ((rect?.height ?? window.innerHeight) / 2 - cam.y) / cam.zoom
-    };
-  }, []);
-
-  const insertUrlToDesk = useCallback(
-    (rawUrl: string, worldPos: { x: number; y: number }): void => {
-      const normalized = normalizeExternalUrl(rawUrl);
-      if (!normalized) {
-        toast.error('链接格式无效');
-        return;
-      }
-      const videoEmbed = parseVideoEmbedUrl(normalized);
-      const width = videoEmbed ? 420 : 320;
-      const created = createLeafOnDesk(deskId, {
-        x: Math.round(worldPos.x - width / 2),
-        y: Math.round(worldPos.y - (videoEmbed ? 120 : 45)),
-        width,
-        title: normalized,
-        initialMd: `## ${normalized}\n\n[${normalized}](${normalized})`,
-        plainText: normalized,
-        kind: 'asset',
-        tags: [videoEmbed ? '视频' : '链接'],
-        widgetData: {
-          assetType: 'bookmark',
-          url: normalized,
-          formatLabel: videoEmbed ? videoEmbed.label : 'LINK',
-          previewText: '',
-          caption: ''
-        }
-      });
-      toast.success(videoEmbed ? `已放入 ${videoEmbed.label} 视频卡片` : '已放入网页链接卡片');
-      if (isElectronEnv && videoEmbed?.provider !== 'direct') {
-        void desktopApi
-          .clipWebUrl(normalized)
-          .then((clipped) => {
-            if (!clipped.title) return;
-            useVaultStore.getState().updateAssetLeaf(created.leaf.id, {
-              title: clipped.title,
-              plainText: `${clipped.title}\n${normalized}\n${clipped.excerpt}`,
-              contentMd: `## ${clipped.title}\n\n[${clipped.title}](${normalized})\n\n${clipped.excerpt}`,
-              widgetData: { previewText: clipped.excerpt }
-            });
-          })
-          .catch(() => {});
-      }
-    },
-    [createLeafOnDesk, deskId]
-  );
-
-  const handleDropFiles = async (e: React.DragEvent<HTMLDivElement>): Promise<void> => {
-    const dt = e.dataTransfer;
-    if (dt.files && dt.files.length > 0) {
-      e.preventDefault();
-      setIsDragOverFiles(false);
-      await importFilesToDesk(Array.from(dt.files), screenToWorld(e.clientX, e.clientY));
-      return;
-    }
-    const droppedUrl = (dt.getData('text/uri-list') || dt.getData('text/plain') || '').trim();
-    if (/^https?:\/\/\S+$/i.test(droppedUrl)) {
-      e.preventDefault();
-      setIsDragOverFiles(false);
-      insertUrlToDesk(droppedUrl, screenToWorld(e.clientX, e.clientY));
-    }
-  };
-
-  // Universal Ctrl+V paste onto whiteboard (screenshots, copied files, or http/https URLs)
-  useEffect(() => {
-    const onPaste = (e: ClipboardEvent): void => {
-      const ui = useUiStore.getState();
-      if (ui.page !== 'desk' || ui.settingsOpen || ui.commandPaletteOpen || ui.focusingPlacementId) {
-        return;
-      }
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.isContentEditable ||
-          target.closest('[contenteditable="true"]'))
-      ) {
-        return;
-      }
-      const cd = e.clipboardData;
-      if (!cd) return;
-
-      const pastedFiles: File[] = [];
-      if (cd.files && cd.files.length > 0) {
-        pastedFiles.push(...Array.from(cd.files));
-      } else if (cd.items) {
-        for (const item of Array.from(cd.items)) {
-          if (item.kind === 'file') {
-            const f = item.getAsFile();
-            if (f) pastedFiles.push(f);
-          }
-        }
-      }
-
-      const centerWorld = getViewportCenterWorld();
-
-      if (pastedFiles.length > 0) {
-        e.preventDefault();
-        const namedFiles = pastedFiles.map((f, idx) => {
-          if (f.name && f.name !== 'image.png') return f;
-          const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-          const ext = f.type === 'image/jpeg' ? 'jpg' : f.type === 'image/webp' ? 'webp' : 'png';
-          return new File([f], `剪贴板图片-${stamp}${idx > 0 ? `-${idx + 1}` : ''}.${ext}`, {
-            type: f.type || 'image/png'
-          });
-        });
-        void importFilesToDesk(namedFiles, centerWorld);
-        return;
-      }
-
-      const pastedText = (cd.getData('text/plain') || '').trim();
-      if (/^https?:\/\/\S+$/i.test(pastedText)) {
-        e.preventDefault();
-        insertUrlToDesk(pastedText, centerWorld);
-      }
-    };
-    window.addEventListener('paste', onPaste);
-    return () => window.removeEventListener('paste', onPaste);
-  }, [getViewportCenterWorld, importFilesToDesk, insertUrlToDesk]);
+  const {
+    dragOverlayKind,
+    getViewportCenterWorld,
+    importFilesToDesk,
+    insertUrlToDesk,
+    handleDragOverFiles,
+    handleDragLeaveFiles,
+    handleDropFiles
+  } = useDeskMediaDrop(deskId, containerRef, screenToWorld);
 
   return (
     <div
@@ -1674,15 +1359,24 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
         createLeafOnDesk(deskId, { x: w.x - 150, y: w.y - 36, focus: true });
       }}
     >
-      {/* External file drop overlay */}
-      {isDragOverFiles && (
+      {/* External file or vault card drop overlay */}
+      {dragOverlayKind && (
         <div
           className="pointer-events-none absolute inset-3 flex items-center justify-center rounded-[var(--radius-lg)] border-2 border-dashed border-[var(--accent-seal)] bg-[var(--surface-overlay)]"
           style={{ zIndex: 'var(--z-popover)' }}
         >
           <div className="flex items-center gap-2 rounded-full bg-paper px-5 py-2.5 text-[13.5px] font-medium text-ink shadow-md">
-            <Upload size={16} className="text-[var(--accent-seal)]" />
-            松开即可变成白板卡片（支持任意文件与链接）
+            {dragOverlayKind === 'leaf' ? (
+              <>
+                <Layers size={16} className="text-[var(--accent-indigo)]" />
+                松开即可将卡片放入当前白板（同一卡片跨白板实时同步）
+              </>
+            ) : (
+              <>
+                <Upload size={16} className="text-[var(--accent-seal)]" />
+                松开即可变成白板卡片（支持任意文件与链接）
+              </>
+            )}
           </div>
         </div>
       )}
@@ -1867,92 +1561,30 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
         </div>
       )}
 
+      <DeskBreadcrumbBar deskId={deskId} />
+
       <DeskToolbar
+        deskId={deskId}
         onImportFiles={(files) => void importFilesToDesk(files, getViewportCenterWorld())}
         onInsertUrl={(url) => insertUrlToDesk(url, getViewportCenterWorld())}
+        getInsertCenterWorld={getViewportCenterWorld}
       />
-      {(tool === 'ink' || tool === 'eraser') && (
-        <div
-          className="cure-elevated cure-pop-in cure-no-print absolute top-3.5 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full px-3 py-1.5 text-[12px] text-ink-secondary"
-          style={{ zIndex: 'var(--z-rail)' }}
-          onPointerDown={(e) => e.stopPropagation()}
-        >
-          <button
-            type="button"
-            aria-label="画笔"
-            aria-pressed={tool === 'ink'}
-            onClick={() => setTool('ink')}
-            className="cure-wash rounded-full p-1"
-            style={{ color: tool === 'ink' ? 'var(--accent-seal)' : undefined }}
-          >
-            <PenTool size={13.5} />
-          </button>
-          <button
-            type="button"
-            aria-label="橡皮擦"
-            aria-pressed={tool === 'eraser'}
-            onClick={() => setTool('eraser')}
-            className="cure-wash rounded-full p-1"
-            style={{ color: tool === 'eraser' ? 'var(--accent-seal)' : undefined }}
-          >
-            <Eraser size={13.5} />
-          </button>
-          <div className="h-3.5 w-px bg-[var(--hairline-strong)]" />
-          <div className="flex items-center gap-1.5">
-            {INK_COLORS.map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                aria-label={c.label}
-                aria-pressed={inkColor === c.value}
-                onClick={() => {
-                  setInkColor(c.value);
-                  if (tool === 'eraser') setTool('ink');
-                }}
-                className="h-4 w-4 rounded-full"
-                style={{
-                  backgroundColor: c.value,
-                  boxShadow: inkColor === c.value ? '0 0 0 2px var(--surface-paper), 0 0 0 3.5px var(--accent-seal)' : undefined
-                }}
-              />
-            ))}
-          </div>
-          <div className="h-3.5 w-px bg-[var(--hairline-strong)]" />
-          <div className="flex items-center gap-1">
-            {INK_SIZES.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                aria-label={`笔触${s.label}`}
-                aria-pressed={inkSize === s.value}
-                onClick={() => setInkSize(s.value)}
-                className="cure-wash rounded-full px-1.5 py-0.5 text-[12px]"
-                style={{
-                  backgroundColor: inkSize === s.value ? 'var(--wash-hover)' : undefined,
-                  color: inkSize === s.value ? 'var(--ink-primary)' : undefined
-                }}
-              >
-                {s.label}
-              </button>
-            ))}
-          </div>
-          {inkStrokes.length > 0 && (
-            <>
-              <div className="h-3.5 w-px bg-[var(--hairline-strong)]" />
-              <button
-                type="button"
-                title="清空当前白板手绘"
-                aria-label="清空当前白板手绘"
-                onClick={() => clearDeskInk(deskId)}
-                className="cure-wash rounded-full p-1 text-ink-muted hover:text-[var(--sem-danger)]"
-              >
-                <Trash2 size={13} />
-              </button>
-            </>
-          )}
-        </div>
-      )}
+      <InkFloatingBar deskId={deskId} strokeCount={inkStrokes.length} />
       <SelectionBar deskId={deskId} />
+      <DeskContextMenu
+        deskId={deskId}
+        target={contextMenu}
+        onClose={() => setContextMenu(null)}
+        onCreateLeaf={(wx, wy) => createLeafOnDesk(deskId, { x: wx - 150, y: wy - 40, focus: true })}
+        onCreateFolio={(wx, wy) =>
+          createFolioAdoptingLooseCards({
+            x: wx - 240,
+            y: wy - 140,
+            width: 520,
+            height: 320
+          })
+        }
+      />
 
       {showMinimap && (
         <Minimap

@@ -647,6 +647,90 @@ function createWebFallbackApi(): CureDesktopApi {
       else localStorage.setItem('cure:sync-session', raw);
     },
     loadSyncSession: async () => localStorage.getItem('cure:sync-session'),
+    executeWebDavRequest: async (req) => {
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), req.timeoutMs ?? 20_000);
+      try {
+        let body: BodyInit | undefined;
+        if (req.bodyBase64) {
+          const bytes = base64ToUint8(req.bodyBase64);
+          const copy = new Uint8Array(bytes.byteLength);
+          copy.set(bytes);
+          body = copy;
+        }
+        const res = await fetch(req.url, {
+          method: req.method,
+          headers: req.headers,
+          body,
+          signal: ctrl.signal
+        });
+        const headers: Record<string, string> = {};
+        res.headers.forEach((val, key) => {
+          headers[key.toLowerCase()] = val;
+        });
+        const buf = req.method === 'HEAD' ? new Uint8Array(0) : new Uint8Array(await res.arrayBuffer());
+        return { status: res.status, headers, bodyBase64: uint8ToBase64(buf) };
+      } finally {
+        window.clearTimeout(timer);
+      }
+    },
+    getWebDavCursor: async (targetKey) => {
+      try {
+        const raw = localStorage.getItem('cure:webdav-cursor');
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as { targetKey?: string; cursor?: string | null };
+        return parsed.targetKey === targetKey ? (parsed.cursor ?? null) : null;
+      } catch {
+        return null;
+      }
+    },
+    setWebDavCursor: async (targetKey, cursor) => {
+      if (!cursor) localStorage.removeItem('cure:webdav-cursor');
+      else localStorage.setItem('cure:webdav-cursor', JSON.stringify({ targetKey, cursor }));
+    },
+    exportManuscript: undefined as unknown as CureDesktopApi['exportManuscript'],
+    listLeafHistory: async (leafId) => {
+      try {
+        const raw = localStorage.getItem(`cure:leaf-history:${leafId}`);
+        return raw ? JSON.parse(raw) : [];
+      } catch {
+        return [];
+      }
+    },
+    recordLeafHistory: async ({ leafId, title, contentMd, source = 'edit' }) => {
+      const list = await createWebFallbackApi().listLeafHistory(leafId);
+      const rev = {
+        revId: `rev-${Date.now().toString(36)}`,
+        leafId,
+        contentHash: `${title.length}:${contentMd.length}`,
+        createdAt: Date.now(),
+        source,
+        title,
+        contentMd,
+        deviceId: 'web-preview'
+      };
+      localStorage.setItem(`cure:leaf-history:${leafId}`, JSON.stringify([rev, ...list].slice(0, 50)));
+      return rev;
+    },
+    diffLeafHistory: async ({ oldMd, newMd }) => [
+      ...(oldMd ? oldMd.split('\n').map((text, i) => ({ type: 'remove' as const, text, oldLineNumber: i + 1, newLineNumber: null })) : []),
+      ...(newMd ? newMd.split('\n').map((text, i) => ({ type: 'add' as const, text, oldLineNumber: null, newLineNumber: i + 1 })) : [])
+    ],
+    restoreLeafHistory: async ({ leafId, targetRevId }) => {
+      const list = await createWebFallbackApi().listLeafHistory(leafId);
+      const target = list.find((r) => r.revId === targetRevId);
+      if (!target) throw new Error('未找到历史版本');
+      return {
+        leafId,
+        title: target.title || '未命名卡片',
+        plainText: target.contentMd,
+        contentMd: target.contentMd,
+        updatedAt: Date.now(),
+        yjsUpdateBase64: '',
+        restoredRevision: target,
+        backupRevision: target
+      };
+    },
     saveAiConfig: async (cfg) => {
       let prevEmbedding = '';
       if (cfg.embeddingModel === undefined) {

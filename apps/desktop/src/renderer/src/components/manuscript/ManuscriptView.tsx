@@ -6,6 +6,7 @@ import {
   BookOpen,
   Code2,
   Compass,
+  Eye,
   Link2,
   ListTree,
   Lock,
@@ -25,6 +26,9 @@ import { useVaultStore } from '../../store/vaultStore';
 import { useUiStore } from '../../store/uiStore';
 import { CureEditor } from '../../editor/CureEditor';
 import { InteractiveLeafSandbox } from '../widget/InteractiveLeafSandbox';
+import { ManuscriptAsideCard } from './ManuscriptAsideCard';
+import { ManuscriptExportPopover } from './ManuscriptExportPopover';
+import { computeManuscriptMetrics } from './manuscriptClientExport';
 
 const AssetCard = lazy(() =>
   import('../desk/AssetCard').then((m) => ({ default: m.AssetCard }))
@@ -40,6 +44,7 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
   const allFolios = useVaultStore((s) => s.folios);
   const allThreads = useVaultStore((s) => s.threads);
   const sources = useVaultStore((s) => s.sources);
+  const annotations = useVaultStore((s) => s.annotations);
 
   const renameDesk = useVaultStore((s) => s.renameDesk);
   const setDeskFlowMode = useVaultStore((s) => s.setDeskFlowMode);
@@ -62,6 +67,8 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
   const [editingBridgeId, setEditingBridgeId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState(desk?.title ?? '');
   const [marginaliaTops, setMarginaliaTops] = useState<Map<string, number>>(() => new Map());
+  const [focusMode, setFocusMode] = useState(false);
+  const [activePlacementId, setActivePlacementId] = useState<string | null>(null);
 
   const streamRef = useRef<HTMLDivElement | null>(null);
   const titleRef = useRef<HTMLTextAreaElement | null>(null);
@@ -103,6 +110,16 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
     return projectDeskToManuscript({ desk, placements, folios, threads, leavesById: leaves });
   }, [desk, placementIds, folioIds, threadIds, allPlacements, allFolios, allThreads, leaves]);
 
+  useEffect(() => {
+    if (!focusMode || !projection) return;
+    const valid =
+      activePlacementId === '__title__' ||
+      projection.flatBody.some((b) => b.placement.id === activePlacementId);
+    if (!valid) {
+      setActivePlacementId(projection.flatBody[0]?.placement.id ?? '__title__');
+    }
+  }, [focusMode, projection, activePlacementId]);
+
   const allAsides = useMemo(() => {
     if (!projection) return [] as Array<{ aside: ManuscriptAsideItem; anchorId: string }>;
     const list: Array<{ aside: ManuscriptAsideItem; anchorId: string }> = [];
@@ -113,6 +130,11 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
     }
     return list;
   }, [projection]);
+
+  const metrics = useMemo(
+    () => (projection ? computeManuscriptMetrics(projection, titleDraft) : null),
+    [projection, titleDraft]
+  );
 
   // 1D greedy collision-resolved positioning for right-gutter Tufte marginalia
   const recomputeMarginalia = useCallback(() => {
@@ -157,6 +179,7 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
       if (!projection) return;
       const target = projection.flatBody[idx];
       if (!target) return;
+      setActivePlacementId(target.placement.id);
       const el = bodyElMap.current.get(target.placement.id);
       const editable = el?.querySelector<HTMLElement>('.ProseMirror');
       editable?.focus();
@@ -164,21 +187,27 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
     [projection]
   );
 
-  if (!desk || !projection) return null;
+  if (!desk || !projection || !metrics) return null;
 
   const isCurated = desk.flowMode === 'curated';
+  const showOutline = outlineOpen && !focusMode;
 
   return (
     <div className="@container relative flex h-full w-full flex-col bg-paper">
-      {/* Subtle sticky status/order bar */}
-      <div className="cure-no-print cure-focus-fade flex h-10 shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-[var(--hairline)] bg-paper/92 px-3 text-[12px] whitespace-nowrap text-ink-muted backdrop-blur-md">
-        <div className="flex shrink-0 items-center gap-1.5">
+      {/* Sticky status & publishing bar — kept visible when focusMode is active so exit control is never hidden */}
+      <div
+        className={`cure-no-print ${focusMode ? '' : 'cure-focus-fade'} relative z-20 flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline)] bg-paper/94 px-3 text-[12px] whitespace-nowrap text-ink-muted backdrop-blur-md`}
+      >
+        <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto">
           <button
             type="button"
-            onClick={toggleOutline}
-            aria-pressed={outlineOpen}
+            onClick={() => {
+              if (focusMode) setFocusMode(false);
+              toggleOutline();
+            }}
+            aria-pressed={showOutline}
             className="cure-wash inline-flex shrink-0 items-center gap-1.5 rounded-[var(--radius-xs)] px-2 py-1 whitespace-nowrap text-ink-secondary"
-            style={{ backgroundColor: outlineOpen ? 'var(--wash-hover)' : undefined }}
+            style={{ backgroundColor: showOutline ? 'var(--wash-hover)' : undefined }}
           >
             <ListTree size={14} strokeWidth={1.65} />
             <span>大纲</span>
@@ -214,6 +243,21 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
             </button>
           )}
 
+          <button
+            type="button"
+            aria-pressed={focusMode}
+            title={focusMode ? '退出专注写作，恢复全篇完整对比度' : '弱化非当前段落与侧栏干扰，保持居中行宽专注写作'}
+            onClick={() => setFocusMode((v) => !v)}
+            className="cure-wash inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-xs)] px-2 py-1 font-medium whitespace-nowrap"
+            style={{
+              color: focusMode ? 'var(--accent-seal)' : 'var(--ink-secondary)',
+              backgroundColor: focusMode ? 'var(--accent-seal-soft)' : undefined
+            }}
+          >
+            <Eye size={13} strokeWidth={1.7} />
+            <span>{focusMode ? '退出专注' : '专注写作'}</span>
+          </button>
+
           {projection.hasSpineCycle && (
             <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-xs)] bg-[var(--sem-warning-soft)] px-2 py-0.5 text-[12px] whitespace-nowrap text-[var(--sem-warning)]">
               <AlertTriangle size={12} />
@@ -222,22 +266,41 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
           )}
         </div>
 
-        <div className="cure-tabular flex shrink-0 items-center gap-2.5 whitespace-nowrap">
-          <span>
-            {projection.totalCjkChars} 字
-            {projection.totalLatinWords > 0 && (
-              <span className="hidden @[500px]:inline"> · {projection.totalLatinWords} 词</span>
+        <div className="flex shrink-0 items-center gap-2.5">
+          <div
+            className="cure-tabular flex items-center gap-2 text-[12px] whitespace-nowrap"
+            title={`汉字 ${metrics.cjkChars} · 英文词 ${metrics.latinWords} · 总非空字符 ${metrics.nonSpaceChars} · 共 ${metrics.sectionCount} 节${metrics.asideCount > 0 ? ` · ${metrics.asideCount} 条旁注` : ''}`}
+          >
+            <span>
+              {metrics.cjkChars} 字
+              {metrics.latinWords > 0 && (
+                <span className="hidden @[500px]:inline"> · {metrics.latinWords} 词</span>
+              )}
+            </span>
+            <span className="hidden @[420px]:inline">
+              {metrics.estimatedMinutes > 0 ? `约 ${metrics.estimatedMinutes} 分钟` : '0 分钟'}
+            </span>
+            <span className="hidden @[560px]:inline">{metrics.sectionCount} 节</span>
+            {metrics.asideCount > 0 && (
+              <span className="hidden @[640px]:inline">{metrics.asideCount} 条旁注</span>
             )}
-          </span>
-          <span>{projection.flatBody.length} 节</span>
-          {allAsides.length > 0 && <span className="hidden @[440px]:inline">{allAsides.length} 条旁注</span>}
-          {projection.excludedCount > 0 && <span className="hidden @[480px]:inline">{projection.excludedCount} 张不入笔记</span>}
+            {projection.excludedCount > 0 && (
+              <span className="hidden @[720px]:inline">{projection.excludedCount} 张不入笔记</span>
+            )}
+          </div>
+
+          <ManuscriptExportPopover
+            projection={projection}
+            title={titleDraft}
+            sources={sources}
+            annotations={annotations}
+          />
         </div>
       </div>
 
       {/* Main area: optional outline + centered manuscript stream + Tufte marginalia gutter */}
       <div className="relative flex min-h-0 flex-1">
-        {outlineOpen && (
+        {showOutline && (
           <aside className="cure-no-print w-56 shrink-0 overflow-y-auto border-r border-[var(--hairline)] bg-shell/60 px-2.5 py-3">
             <div className="mb-2 px-2 text-[12px] font-medium tracking-wider text-ink-muted uppercase">
               笔记大纲（可调序）
@@ -260,6 +323,7 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
                       type="button"
                       className="min-w-0 flex-1 truncate text-left"
                       onClick={() => {
+                        setActivePlacementId(item.placement.id);
                         bodyElMap.current
                           .get(item.placement.id)
                           ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -304,15 +368,17 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
 
         {/* Scrollable editorial sheet */}
         <div className="cure-manuscript-scroll flex-1">
-          <div className="mx-auto flex w-full max-w-[1040px] justify-center gap-10 px-6 pt-10 pb-32 @[640px]:px-8 @[640px]:pt-12">
+          <div
+            className={`mx-auto flex w-full ${focusMode && allAsides.length === 0 ? 'max-w-[760px]' : 'max-w-[1040px]'} justify-center gap-10 px-6 pt-10 pb-32 @[640px]:px-8 @[640px]:pt-12`}
+          >
             {/* Primary 680px continuous manuscript column */}
             <article ref={streamRef} className="relative w-full max-w-[680px] min-w-0">
-              {/* Editable auto-wrapping document title */}
               <textarea
                 ref={titleRef}
                 rows={1}
                 aria-label="笔记标题"
                 value={titleDraft}
+                onFocus={() => setActivePlacementId('__title__')}
                 onChange={(e) => setTitleDraft(e.target.value)}
                 onBlur={() => renameDesk(desk.id, titleDraft.trim() || '未命名白板')}
                 onKeyDown={(e) => {
@@ -323,7 +389,11 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
                   }
                 }}
                 placeholder="输入笔记标题…"
-                className="mb-7 block w-full resize-none overflow-hidden border-none bg-transparent text-[24px] leading-[1.3] font-semibold tracking-tight text-ink placeholder:text-ink-faint focus-visible:shadow-none focus-visible:outline-none @[560px]:mb-8 @[560px]:text-[30px] @[560px]:leading-[1.25]"
+                className={`mb-7 block w-full resize-none overflow-hidden border-none bg-transparent text-[24px] leading-[1.3] font-semibold tracking-tight text-ink transition-opacity duration-200 placeholder:text-ink-faint focus-visible:shadow-none focus-visible:outline-none @[560px]:mb-8 @[560px]:text-[30px] @[560px]:leading-[1.25] ${
+                  focusMode && activePlacementId && activePlacementId !== '__title__'
+                    ? 'opacity-45 hover:opacity-85 focus:opacity-100'
+                    : 'opacity-100'
+                }`}
                 style={{ fontFamily: 'var(--font-reading)' }}
               />
 
@@ -340,187 +410,216 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
                   </button>
                 </div>
               ) : (
-                projection.chapters.map((chapter) => (
-                  <section key={chapter.id} className="mb-10">
-                    {chapter.title && (
-                      <h2
-                        className="mb-5 border-b border-[var(--hairline)] pb-2 text-[20px] font-semibold tracking-tight text-ink-secondary"
-                        style={{ fontFamily: 'var(--font-reading)' }}
-                      >
-                        {chapter.title}
-                      </h2>
-                    )}
+                projection.chapters.map((chapter) => {
+                  const chapterHasActive = chapter.items.some(
+                    (it) => it.placement.id === activePlacementId
+                  );
+                  return (
+                    <section key={chapter.id} className="mb-10">
+                      {chapter.title && (
+                        <h2
+                          className={`mb-5 border-b border-[var(--hairline)] pb-2 text-[20px] font-semibold tracking-tight text-ink-secondary transition-opacity duration-200 ${
+                            focusMode && !chapterHasActive ? 'opacity-35' : 'opacity-100'
+                          }`}
+                          style={{ fontFamily: 'var(--font-reading)' }}
+                        >
+                          {chapter.title}
+                        </h2>
+                      )}
 
-                    <div className="flex flex-col gap-6">
-                      {chapter.items.map((item) => {
-                        const isResonating = hoveredLeafId === item.leaf.id;
-                        const isSource = sourceLeafIds.has(item.leaf.id);
-                        return (
-                          <div
-                            key={item.placement.id}
-                            ref={(el) => {
-                              if (el) bodyElMap.current.set(item.placement.id, el);
-                              else bodyElMap.current.delete(item.placement.id);
-                            }}
-                            className="group/seg relative rounded-[var(--radius-sm)] px-3 py-1.5 -mx-3 transition-colors duration-150"
-                            style={{
-                              backgroundColor: isResonating ? 'var(--wash-subtle)' : 'transparent',
-                              boxShadow: isResonating
-                                ? 'inset 2.5px 0 0 var(--accent-seal)'
-                                : 'inset 2.5px 0 0 transparent'
-                            }}
-                            onMouseEnter={() => setHoveredLeaf(item.leaf.id)}
-                            onMouseLeave={() => {
-                              if (useUiStore.getState().hoveredLeafId === item.leaf.id) {
-                                setHoveredLeaf(null);
-                              }
-                            }}
-                          >
-                            {/* Subtle segment gutter actions on hover — parked above the card top-right so it never blocks prose */}
-                            <div className="cure-no-print pointer-events-none absolute -top-3.5 right-1.5 z-10 flex items-center gap-0.5 rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper/95 px-1 py-0.5 opacity-0 shadow-xs backdrop-blur-sm transition-opacity group-hover/seg:pointer-events-auto group-hover/seg:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
-                              <button
-                                type="button"
-                                title="添加当前笔记专属过渡句（不改原卡片）"
-                                className="cure-wash rounded px-1.5 py-0.5 text-[12px] text-ink-muted"
-                                onClick={() =>
-                                  setEditingBridgeId(
-                                    editingBridgeId === item.placement.id ? null : item.placement.id
-                                  )
+                      <div className="flex flex-col gap-6">
+                        {chapter.items.map((item) => {
+                          const isResonating = hoveredLeafId === item.leaf.id;
+                          const isSource = sourceLeafIds.has(item.leaf.id);
+                          const isDimmed =
+                            focusMode &&
+                            activePlacementId !== null &&
+                            activePlacementId !== item.placement.id;
+                          return (
+                            <div
+                              key={item.placement.id}
+                              ref={(el) => {
+                                if (el) bodyElMap.current.set(item.placement.id, el);
+                                else bodyElMap.current.delete(item.placement.id);
+                              }}
+                              onPointerDown={() => setActivePlacementId(item.placement.id)}
+                              onFocusCapture={() => setActivePlacementId(item.placement.id)}
+                              className={`group/seg relative -mx-3 rounded-[var(--radius-sm)] px-3 py-1.5 transition-[background-color,opacity] duration-200 ${
+                                isDimmed
+                                  ? 'opacity-30 hover:opacity-75 focus-within:opacity-100'
+                                  : 'opacity-100'
+                              }`}
+                              style={{
+                                backgroundColor: isResonating ? 'var(--wash-subtle)' : 'transparent',
+                                boxShadow: isResonating
+                                  ? 'inset 2.5px 0 0 var(--accent-seal)'
+                                  : 'inset 2.5px 0 0 transparent'
+                              }}
+                              onMouseEnter={() => setHoveredLeaf(item.leaf.id)}
+                              onMouseLeave={() => {
+                                if (useUiStore.getState().hoveredLeafId === item.leaf.id) {
+                                  setHoveredLeaf(null);
                                 }
-                              >
-                                过渡句
-                              </button>
-                              {item.leaf.kind === 'note' && (
+                              }}
+                            >
+                              <div className="cure-no-print pointer-events-none absolute -top-3.5 right-1.5 z-10 flex items-center gap-0.5 rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper/95 px-1 py-0.5 opacity-0 shadow-xs backdrop-blur-sm transition-opacity group-hover/seg:pointer-events-auto group-hover/seg:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
                                 <button
                                   type="button"
-                                  title={isSource ? '切回富文本' : 'Markdown 源码'}
-                                  className="cure-wash rounded p-1 text-ink-muted"
-                                  style={{ color: isSource ? 'var(--accent-seal)' : undefined }}
+                                  title="添加当前笔记专属过渡句（不改原卡片）"
+                                  className="cure-wash rounded px-1.5 py-0.5 text-[12px] text-ink-muted"
                                   onClick={() =>
-                                    setSourceLeafIds((prev) => {
-                                      const next = new Set(prev);
-                                      if (next.has(item.leaf.id)) next.delete(item.leaf.id);
-                                      else next.add(item.leaf.id);
-                                      return next;
-                                    })
+                                    setEditingBridgeId(
+                                      editingBridgeId === item.placement.id ? null : item.placement.id
+                                    )
                                   }
                                 >
-                                  <Code2 size={12.5} />
+                                  过渡句
                                 </button>
-                              )}
-                              <button
-                                type="button"
-                                title="查看反向链接与来源"
-                                className="cure-wash rounded p-1 text-ink-muted"
-                                onClick={() => setInspectorLeafId(item.leaf.id)}
-                              >
-                                <Link2 size={12.5} />
-                              </button>
-                              <button
-                                type="button"
-                                title="在白板上定位此卡片"
-                                className="cure-wash rounded p-1 text-ink-muted"
-                                onClick={() => {
-                                  if (useUiStore.getState().viewMode === 'manuscript') {
-                                    setViewMode('split');
-                                  }
-                                  requestScrollToPlacement(item.placement.id);
-                                }}
-                              >
-                                <Compass size={12.5} />
-                              </button>
-                            </div>
-
-                            {/* Optional per-manuscript bridgeNote */}
-                            {(item.placement.bridgeNote || editingBridgeId === item.placement.id) && (
-                              <input
-                                value={item.placement.bridgeNote}
-                                autoFocus={editingBridgeId === item.placement.id}
-                                placeholder="写一句仅属于当前笔记的过渡句…"
-                                onChange={(e) =>
-                                  updatePlacement(item.placement.id, { bridgeNote: e.target.value })
-                                }
-                                onBlur={() => setEditingBridgeId(null)}
-                                className="mb-2 w-full border-l-2 border-[var(--hairline-strong)] bg-transparent pl-3 text-[13.5px] italic text-ink-muted placeholder:text-ink-faint focus-visible:shadow-none focus-visible:outline-none"
-                              />
-                            )}
-
-                            {/* Live Yjs-bound editor (or sandboxed Interactive Leaf widget) */}
-                            {item.leaf.createdBy === 'ai' && (
-                              <span className="mb-1 inline-flex items-center rounded bg-[var(--accent-indigo-soft)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--accent-indigo)]">
-                                AI 生成
-                              </span>
-                            )}
-                            {item.leaf.kind === 'widget' ? (
-                              <div className="rounded-[var(--radius-md)] border border-[var(--hairline)] bg-paper p-3.5" style={{ boxShadow: 'var(--shadow-leaf)' }}>
-                                <InteractiveLeafSandbox leaf={item.leaf} />
-                              </div>
-                            ) : item.leaf.kind === 'asset' ? (
-                              <div className="rounded-[var(--radius-md)] border border-[var(--hairline)] bg-paper p-3.5" style={{ boxShadow: 'var(--shadow-leaf)' }}>
-                                <Suspense
-                                  fallback={
-                                    <div className="py-2 text-[12px] text-ink-faint">
-                                      正在载入附件…
-                                    </div>
-                                  }
+                                {item.leaf.kind === 'note' && (
+                                  <button
+                                    type="button"
+                                    title={isSource ? '切回富文本' : 'Markdown 源码'}
+                                    className="cure-wash rounded p-1 text-ink-muted"
+                                    style={{ color: isSource ? 'var(--accent-seal)' : undefined }}
+                                    onClick={() =>
+                                      setSourceLeafIds((prev) => {
+                                        const next = new Set(prev);
+                                        if (next.has(item.leaf.id)) next.delete(item.leaf.id);
+                                        else next.add(item.leaf.id);
+                                        return next;
+                                      })
+                                    }
+                                  >
+                                    <Code2 size={12.5} />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  title="查看反向链接与来源"
+                                  className="cure-wash rounded p-1 text-ink-muted"
+                                  onClick={() => setInspectorLeafId(item.leaf.id)}
                                 >
-                                  <AssetCard leaf={item.leaf} compact={false} />
-                                </Suspense>
+                                  <Link2 size={12.5} />
+                                </button>
+                                <button
+                                  type="button"
+                                  title="在白板上定位此卡片"
+                                  className="cure-wash rounded p-1 text-ink-muted"
+                                  onClick={() => {
+                                    if (useUiStore.getState().viewMode === 'manuscript') {
+                                      setViewMode('split');
+                                    }
+                                    requestScrollToPlacement(item.placement.id);
+                                  }}
+                                >
+                                  <Compass size={12.5} />
+                                </button>
                               </div>
-                            ) : (
-                              <CureEditor
-                                leafId={item.leaf.id}
-                                variant="manuscript"
-                                sourceMode={isSource}
-                                placeholder="继续书写这一节（Ctrl+Shift+Enter 可在此拆为两张卡片）…"
-                                onFocus={() => setTypingFocus(true)}
-                                onBlur={() => setTypingFocus(false)}
-                                onNavigatePrev={() => focusLeafByIndex(item.index - 1)}
-                                onNavigateNext={() => focusLeafByIndex(item.index + 1)}
-                                onSplitAtCursor={(before, after) => {
-                                  splitPlacementAfter(item.placement.id, before, after);
-                                }}
-                              />
-                            )}
 
-                            {/* Clickable source provenance jump-back badge */}
-                            {item.leaf.kind !== 'asset' && item.leaf.sourceId && sources.get(item.leaf.sourceId) && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  openSource(item.leaf.sourceId!, {
-                                    page: item.leaf.sourcePage ?? undefined,
-                                    annotationId: item.leaf.sourceAnnotationId ?? undefined
-                                  })
-                                }
-                                className="cure-no-print mt-1.5 inline-flex max-w-full items-center gap-1 rounded bg-[var(--accent-indigo-soft)] px-2 py-0.5 text-[12px] text-[var(--accent-indigo)] hover:underline"
-                              >
-                                <BookOpen size={11} className="shrink-0" />
-                                <span className="truncate">
-                                  来源：{sources.get(item.leaf.sourceId)!.title}
-                                  {item.leaf.sourcePage ? ` · 第 ${item.leaf.sourcePage} 页` : ''}
+                              {(item.placement.bridgeNote || editingBridgeId === item.placement.id) && (
+                                <input
+                                  value={item.placement.bridgeNote}
+                                  autoFocus={editingBridgeId === item.placement.id}
+                                  placeholder="写一句仅属于当前笔记的过渡句…"
+                                  onChange={(e) =>
+                                    updatePlacement(item.placement.id, { bridgeNote: e.target.value })
+                                  }
+                                  onBlur={() => setEditingBridgeId(null)}
+                                  className="mb-2 w-full border-l-2 border-[var(--hairline-strong)] bg-transparent pl-3 text-[13.5px] italic text-ink-muted placeholder:text-ink-faint focus-visible:shadow-none focus-visible:outline-none"
+                                />
+                              )}
+
+                              {item.leaf.createdBy === 'ai' && (
+                                <span className="mb-1 inline-flex items-center rounded bg-[var(--accent-indigo-soft)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--accent-indigo)]">
+                                  AI 生成
                                 </span>
-                              </button>
-                            )}
+                              )}
+                              {item.leaf.kind === 'widget' ? (
+                                <div
+                                  className="rounded-[var(--radius-md)] border border-[var(--hairline)] bg-paper p-3.5"
+                                  style={{ boxShadow: 'var(--shadow-leaf)' }}
+                                >
+                                  <InteractiveLeafSandbox leaf={item.leaf} />
+                                </div>
+                              ) : item.leaf.kind === 'asset' ? (
+                                <div
+                                  className="rounded-[var(--radius-md)] border border-[var(--hairline)] bg-paper p-3.5"
+                                  style={{ boxShadow: 'var(--shadow-leaf)' }}
+                                >
+                                  <Suspense
+                                    fallback={
+                                      <div className="py-2 text-[12px] text-ink-faint">正在载入附件…</div>
+                                    }
+                                  >
+                                    <AssetCard leaf={item.leaf} compact={false} />
+                                  </Suspense>
+                                </div>
+                              ) : (
+                                <CureEditor
+                                  leafId={item.leaf.id}
+                                  variant="manuscript"
+                                  sourceMode={isSource}
+                                  placeholder="继续书写这一节（Ctrl+Shift+Enter 可在此拆为两张卡片）…"
+                                  onFocus={() => {
+                                    setActivePlacementId(item.placement.id);
+                                    setTypingFocus(true);
+                                  }}
+                                  onBlur={() => setTypingFocus(false)}
+                                  onNavigatePrev={() => focusLeafByIndex(item.index - 1)}
+                                  onNavigateNext={() => focusLeafByIndex(item.index + 1)}
+                                  onSplitAtCursor={(before, after) => {
+                                    splitPlacementAfter(item.placement.id, before, after);
+                                  }}
+                                />
+                              )}
 
-                            {/* Compact inline aside cards when manuscript pane is narrower than 960px */}
-                            {item.asides.length > 0 && (
-                              <div className="mt-3 flex flex-col gap-2 @[960px]:hidden">
-                                {item.asides.map((a) => (
-                                  <AsideCard key={a.placement.id} aside={a} />
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </section>
-                ))
+                              {item.leaf.kind !== 'asset' &&
+                                item.leaf.sourceId &&
+                                sources.get(item.leaf.sourceId) && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openSource(item.leaf.sourceId!, {
+                                        page: item.leaf.sourcePage ?? undefined,
+                                        annotationId: item.leaf.sourceAnnotationId ?? undefined
+                                      })
+                                    }
+                                    className="cure-no-print mt-1.5 inline-flex max-w-full items-center gap-1 rounded bg-[var(--accent-indigo-soft)] px-2 py-0.5 text-[12px] text-[var(--accent-indigo)] hover:underline"
+                                  >
+                                    <BookOpen size={11} className="shrink-0" />
+                                    <span className="truncate">
+                                      来源：{sources.get(item.leaf.sourceId)!.title}
+                                      {item.leaf.sourcePage ? ` · 第 ${item.leaf.sourcePage} 页` : ''}
+                                    </span>
+                                  </button>
+                                )}
+
+                              {item.asides.length > 0 && (
+                                <div className="mt-3 flex flex-col gap-2 @[960px]:hidden">
+                                  {item.asides.map((a) => (
+                                    <ManuscriptAsideCard
+                                      key={a.placement.id}
+                                      aside={a}
+                                      onActivate={() => setActivePlacementId(item.placement.id)}
+                                    />
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  );
+                })
               )}
 
               {/* Quick append new Leaf at end of manuscript */}
-              <div className="cure-no-print mt-10 flex justify-center">
+              <div
+                className={`cure-no-print mt-10 flex justify-center transition-opacity duration-200 ${
+                  focusMode ? 'opacity-45 hover:opacity-100' : 'opacity-100'
+                }`}
+              >
                 <button
                   type="button"
                   onClick={() => {
@@ -544,75 +643,44 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
             {/* Right-gutter Tufte-style Marginalia (visible when manuscript pane >= 960px) */}
             {allAsides.length > 0 && (
               <aside className="relative hidden w-[248px] shrink-0 @[960px]:block">
-                <div className="mb-3 text-[12px] font-medium tracking-wider text-ink-muted uppercase">
+                <div
+                  className={`mb-3 text-[12px] font-medium tracking-wider text-ink-muted uppercase transition-opacity ${
+                    focusMode ? 'opacity-40' : 'opacity-100'
+                  }`}
+                >
                   旁注
                 </div>
-                {allAsides.map(({ aside }) => (
-                  <div
-                    key={aside.placement.id}
-                    ref={(el) => {
-                      if (el) asideElMap.current.set(aside.placement.id, el);
-                      else asideElMap.current.delete(aside.placement.id);
-                    }}
-                    className="absolute right-0 left-0 transition-[top] duration-200 ease-out"
-                    style={{ top: marginaliaTops.get(aside.placement.id) ?? 0 }}
-                    onMouseEnter={() => setHoveredLeaf(aside.leaf.id)}
-                    onMouseLeave={() => setHoveredLeaf(null)}
-                  >
-                    <AsideCard aside={aside} />
-                  </div>
-                ))}
+                {allAsides.map(({ aside, anchorId }) => {
+                  const asideDimmed =
+                    focusMode && activePlacementId !== null && activePlacementId !== anchorId;
+                  return (
+                    <div
+                      key={aside.placement.id}
+                      ref={(el) => {
+                        if (el) asideElMap.current.set(aside.placement.id, el);
+                        else asideElMap.current.delete(aside.placement.id);
+                      }}
+                      className={`absolute right-0 left-0 transition-[top,opacity] duration-200 ease-out ${
+                        asideDimmed
+                          ? 'opacity-25 hover:opacity-90 focus-within:opacity-100'
+                          : 'opacity-100'
+                      }`}
+                      style={{ top: marginaliaTops.get(aside.placement.id) ?? 0 }}
+                      onMouseEnter={() => setHoveredLeaf(aside.leaf.id)}
+                      onMouseLeave={() => setHoveredLeaf(null)}
+                    >
+                      <ManuscriptAsideCard
+                        aside={aside}
+                        onActivate={() => setActivePlacementId(anchorId)}
+                      />
+                    </div>
+                  );
+                })}
               </aside>
             )}
           </div>
         </div>
       </div>
-    </div>
-  );
-}
-
-function AsideCard({ aside }: { aside: ManuscriptAsideItem }) {
-  const sourceTitle = useVaultStore((s) =>
-    aside.leaf.sourceId ? s.sources.get(aside.leaf.sourceId)?.title ?? null : null
-  );
-  return (
-    <div
-      data-tint={aside.placement.tint}
-      className="rounded-[var(--radius-sm)] border-l-2 border-[var(--accent-seal)] px-3 py-2 text-[12.5px]"
-      style={{ backgroundColor: 'var(--leaf-bg)', boxShadow: 'var(--shadow-leaf)' }}
-    >
-      {aside.relationLabel && (
-        <div className="mb-1 text-[12px] font-semibold tracking-wide text-[var(--accent-seal)]">
-          {aside.relationLabel}
-        </div>
-      )}
-      {aside.leaf.kind === 'widget' ? (
-        <InteractiveLeafSandbox leaf={aside.leaf} />
-      ) : aside.leaf.kind === 'asset' ? (
-        <Suspense fallback={<div className="py-1 text-[12px] text-ink-faint">载入中…</div>}>
-          <AssetCard leaf={aside.leaf} compact={false} />
-        </Suspense>
-      ) : (
-        <CureEditor leafId={aside.leaf.id} variant="aside" placeholder="输入旁注内容…" />
-      )}
-      {aside.leaf.kind !== 'asset' && aside.leaf.sourceId && sourceTitle && (
-        <button
-          type="button"
-          onClick={() =>
-            useUiStore.getState().openSource(aside.leaf.sourceId!, {
-              page: aside.leaf.sourcePage ?? undefined,
-              annotationId: aside.leaf.sourceAnnotationId ?? undefined
-            })
-          }
-          className="cure-no-print mt-1.5 inline-flex max-w-full items-center gap-1 text-[12px] text-[var(--accent-indigo)] hover:underline"
-        >
-          <BookOpen size={10} className="shrink-0" />
-          <span className="truncate">
-            {sourceTitle}
-            {aside.leaf.sourcePage ? ` · P.${aside.leaf.sourcePage}` : ''}
-          </span>
-        </button>
-      )}
     </div>
   );
 }

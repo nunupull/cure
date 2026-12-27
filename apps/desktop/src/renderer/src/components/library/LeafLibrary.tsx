@@ -1,117 +1,307 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Plus, Search, Trash2 } from 'lucide-react';
+import { LayoutDashboard, Link2, Plus, Search, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
+import {
+  computeSmartPlacementPosition,
+  extractSubDeskTargetId,
+  filterLibraryLeaves,
+  type LibraryFilterMode,
+  type Placement
+} from '@cure/core';
 import { useVaultStore } from '../../store/vaultStore';
 import { useUiStore } from '../../store/uiStore';
+import {
+  embedExistingSubDeskPortal,
+  ensureAllNonBenchDesksLoaded,
+  getActiveDeskViewportAnchor,
+  useSubDeskNavStore
+} from '../desk/subDeskActions';
+import { CURE_DRAG_LEAF_MIME } from '../desk/useDeskMediaDrop';
 
 export function LeafLibrary() {
   const leaves = useVaultStore((s) => s.leaves);
   const desks = useVaultStore((s) => s.desks);
+  const folios = useVaultStore((s) => s.folios);
   const placements = useVaultStore((s) => s.placements);
-  const placementIdsByLeaf = useVaultStore((s) => s.placementIdsByLeaf);
+  const placementIdsByDesk = useVaultStore((s) => s.placementIdsByDesk);
   const placeExistingLeafOnDesk = useVaultStore((s) => s.placeExistingLeafOnDesk);
   const deleteLeafCompletely = useVaultStore((s) => s.deleteLeafCompletely);
-  const ensureDeskLoaded = useVaultStore((s) => s.ensureDeskLoaded);
+  const createStandaloneLeaf = useVaultStore((s) => s.createStandaloneLeaf);
+
   const activeDeskId = useUiStore((s) => s.activeDeskId);
-  const setPage = useUiStore((s) => s.setPage);
+  const openDesk = useUiStore((s) => s.openDesk);
+  const selectSinglePlacement = useUiStore((s) => s.selectSinglePlacement);
+  const requestScrollToPlacement = useUiStore((s) => s.requestScrollToPlacement);
+  const setInspectorLeafId = useUiStore((s) => s.setInspectorLeafId);
+
+  const filterIntent = useSubDeskNavStore((s) => s.libraryFilterIntent);
+  const setLibraryFilterIntent = useSubDeskNavStore((s) => s.setLibraryFilterIntent);
+
+  const [mode, setMode] = useState<LibraryFilterMode>('all');
   const [query, setQuery] = useState('');
+  const [desksHydrated, setDesksHydrated] = useState(false);
 
   useEffect(() => {
-    const ids = [...desks.keys()].filter((id) => !id.startsWith('bench-desk-')).slice(0, 20);
-    for (const id of ids) void ensureDeskLoaded(id);
-  }, [desks, ensureDeskLoaded]);
+    if (filterIntent) {
+      setMode(filterIntent);
+      setLibraryFilterIntent(null);
+    }
+  }, [filterIntent, setLibraryFilterIntent]);
 
-  const list = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return [...leaves.values()]
-      .filter((l) => !q || `${l.title}\n${l.plainText}`.toLowerCase().includes(q))
-      .sort((a, b) => b.updatedAt - a.updatedAt);
-  }, [leaves, query]);
+  useEffect(() => {
+    let cancelled = false;
+    void ensureAllNonBenchDesksLoaded().finally(() => {
+      if (!cancelled) setDesksHydrated(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [desks.size]);
+
+  const { items, counts } = useMemo(
+    () =>
+      filterLibraryLeaves({
+        leaves: leaves.values(),
+        placements: placements.values(),
+        desksById: desks,
+        foliosById: folios,
+        mode,
+        query
+      }),
+    [leaves, placements, desks, folios, mode, query]
+  );
+
+  const activeDesk = activeDeskId ? desks.get(activeDeskId) : undefined;
+
+  const handlePlaceOnActiveDesk = (leafId: string, leafTitle: string): void => {
+    if (!activeDeskId) return;
+    const portalTargetDeskId = extractSubDeskTargetId(leaves.get(leafId));
+    if (portalTargetDeskId) {
+      void embedExistingSubDeskPortal({
+        hostDeskId: activeDeskId,
+        targetDeskId: portalTargetDeskId
+      }).then((placed) => {
+        if (placed) {
+          openDesk(activeDeskId);
+          selectSinglePlacement(placed.id);
+          requestScrollToPlacement(placed.id);
+        }
+      });
+      return;
+    }
+    const existingOnActive: Placement[] = [];
+    for (const pid of placementIdsByDesk.get(activeDeskId) ?? []) {
+      const p = placements.get(pid);
+      if (p) existingOnActive.push(p);
+    }
+    const anchor = getActiveDeskViewportAnchor(activeDeskId);
+    const pos = computeSmartPlacementPosition({
+      existingPlacements: existingOnActive,
+      anchorX: anchor.x,
+      anchorY: anchor.y
+    });
+    const placed = placeExistingLeafOnDesk(activeDeskId, leafId, pos.x, pos.y);
+    if (placed) {
+      openDesk(activeDeskId);
+      selectSinglePlacement(placed.id);
+      requestScrollToPlacement(placed.id);
+      toast.success(`已将「${leafTitle || '未命名卡片'}」放入白板「${activeDesk?.title ?? '当前白板'}」`);
+    }
+  };
+
+  const chips: Array<{ id: LibraryFilterMode; label: string; count: number }> = [
+    { id: 'all', label: '全部', count: counts.all },
+    { id: 'unplaced', label: '未入板', count: counts.unplaced },
+    { id: 'multi-board', label: '多白板复用', count: counts.multiBoard }
+  ];
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-paper">
-      <div className="mx-auto flex w-full max-w-5xl items-center justify-between gap-4 border-b border-[var(--hairline)] px-8 py-5">
-        <div>
-          <h1 className="text-[20px] font-semibold text-ink">全部卡片</h1>
-          <p className="text-[12.5px] text-ink-muted">
-            共 {leaves.size} 张卡片 · 同一张卡片可同时放入多个白板，一处修改处处同步
-          </p>
+      <div className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-4 border-b border-[var(--hairline)] px-8 py-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-[19px] font-semibold tracking-tight text-ink">卡片库</h1>
+
+          <div
+            role="tablist"
+            aria-label="卡片筛选"
+            className="flex items-center gap-1 rounded-[var(--radius-sm)] bg-sunken p-0.5"
+          >
+            {chips.map((chip) => {
+              const active = mode === chip.id;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setMode(chip.id)}
+                  className="inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 text-[12.5px] font-medium transition-colors"
+                  style={{
+                    backgroundColor: active ? 'var(--surface-paper)' : 'transparent',
+                    color: active ? 'var(--ink-primary)' : 'var(--ink-muted)',
+                    boxShadow: active ? '0 1px 2px oklch(0.18 0.01 72 / 0.12)' : undefined
+                  }}
+                >
+                  <span>{chip.label}</span>
+                  <span
+                    className="cure-tabular rounded-full px-1.5 py-0.2 text-[12px]"
+                    style={{
+                      backgroundColor: active ? 'var(--accent-seal-soft)' : 'var(--wash-subtle)',
+                      color: active ? 'var(--accent-seal)' : 'var(--ink-muted)'
+                    }}
+                  >
+                    {desksHydrated || chip.id === 'all' ? chip.count : '…'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
-        <div className="relative w-72">
-          <Search size={14.5} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-ink-muted" />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="筛选卡片标题或正文…"
-            className="w-full rounded-[var(--radius-sm)] bg-sunken py-1.5 pr-3 pl-8 text-[13px] text-ink placeholder:text-ink-faint"
-          />
+
+        <div className="flex items-center gap-2">
+          <div className="relative w-64">
+            <Search
+              size={14.5}
+              className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-ink-muted"
+            />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="搜索标题、正文或标签…"
+              className="w-full rounded-[var(--radius-sm)] bg-sunken py-1.5 pr-3 pl-8 text-[13px] text-ink placeholder:text-ink-faint"
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              const created = createStandaloneLeaf({ status: 'inbox', title: '未入板速记' });
+              setMode('unplaced');
+              setInspectorLeafId(created.id);
+              toast.success('已新建未入板卡片');
+            }}
+            className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1.5 text-[12.5px] font-medium text-ink"
+          >
+            <Plus size={13.5} />
+            <span>速记入库</span>
+          </button>
         </div>
       </div>
 
       <div className="flex-1 overflow-y-auto px-8 py-6">
-        <div className="mx-auto grid max-w-5xl grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {list.map((leaf) => {
-            const pIds = [...(placementIdsByLeaf.get(leaf.id) ?? [])];
-            const deskNames = [
-              ...new Set(
-                pIds
-                  .map((pid) => placements.get(pid)?.deskId)
-                  .map((did) => (did ? desks.get(did)?.title : undefined))
-                  .filter((x): x is string => Boolean(x))
-              )
-            ];
-            return (
-              <div
-                key={leaf.id}
-                className="group flex flex-col justify-between rounded-[var(--radius-md)] bg-paper p-4"
-                style={{ boxShadow: 'var(--shadow-leaf)' }}
-              >
-                <div>
-                  <h3 className="truncate text-[14.5px] font-semibold text-ink">
-                    {leaf.title || '未命名卡片'}
-                  </h3>
-                  <p className="mt-1.5 line-clamp-4 text-[13px] leading-relaxed text-ink-secondary">
-                    {leaf.plainText || '（空白卡片）'}
-                  </p>
-                </div>
+        {items.length === 0 ? (
+          <div className="mx-auto flex max-w-md flex-col items-center justify-center rounded-[var(--radius-md)] border border-dashed border-[var(--hairline-strong)] px-6 py-14 text-center">
+            <p className="text-[14.5px] font-medium text-ink-secondary">
+              {mode === 'unplaced'
+                ? '当前没有未入板的卡片'
+                : mode === 'multi-board'
+                  ? '暂无同时放入多个白板的卡片'
+                  : '没有匹配的卡片'}
+            </p>
+          </div>
+        ) : (
+          <div className="mx-auto grid max-w-5xl grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {items.map(({ leaf, appearances }) => {
+              return (
+                <div
+                  key={leaf.id}
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData(CURE_DRAG_LEAF_MIME, leaf.id);
+                    e.dataTransfer.setData('text/plain', leaf.title || '未命名卡片');
+                    e.dataTransfer.effectAllowed = 'copy';
+                  }}
+                  className="group flex flex-col justify-between rounded-[var(--radius-md)] bg-paper p-4 transition-shadow"
+                  style={{ boxShadow: 'var(--shadow-leaf)' }}
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="line-clamp-2 text-[14.5px] leading-snug font-semibold text-ink">
+                        {leaf.title || '未命名卡片'}
+                      </h3>
+                      {appearances.length === 0 && (
+                        <span className="shrink-0 rounded-[var(--radius-xs)] bg-[var(--accent-seal-soft)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--accent-seal)]">
+                          未入板
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1.5 line-clamp-4 text-[13px] leading-relaxed text-ink-secondary">
+                      {leaf.plainText || '（空白卡片）'}
+                    </p>
+                  </div>
 
-                <div className="mt-4 flex items-center justify-between gap-2 border-t border-[var(--hairline)] pt-2.5 text-[12px] text-ink-muted">
-                  <span className="truncate">
-                    {deskNames.length > 0 ? `位于：${deskNames.join('、')}` : '未放入白板'}
-                  </span>
-                  <div className="flex shrink-0 items-center gap-1">
-                    {activeDeskId && (
-                      <button
-                        type="button"
-                        title="放入当前白板"
-                        className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-2 py-0.5 text-ink-secondary"
-                        onClick={() => {
-                          placeExistingLeafOnDesk(activeDeskId, leaf.id, 140, 140);
-                          setPage('desk');
-                          toast.success('已放入当前白板');
-                        }}
-                      >
-                        <Plus size={12} />
-                        放入
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      title="彻底删除卡片"
-                      className="cure-wash rounded-[var(--radius-xs)] p-1 text-ink-muted hover:text-[var(--sem-danger)]"
-                      onClick={() => {
-                        deleteLeafCompletely(leaf.id);
-                        toast('已彻底删除卡片');
-                      }}
-                    >
-                      <Trash2 size={12.5} />
-                    </button>
+                  {/* 所在白板 list with 1-click jump to exact board & coordinates */}
+                  <div className="mt-4 border-t border-[var(--hairline)] pt-2.5">
+                    <div className="flex flex-wrap items-center gap-1 text-[12px]">
+                      <span className="font-medium text-ink-muted">所在白板：</span>
+                      {appearances.length === 0 ? (
+                        <span className="text-ink-faint">未放入任何白板</span>
+                      ) : (
+                        appearances.map((app) => (
+                          <button
+                            key={app.placementId}
+                            type="button"
+                            title={`跳转到「${app.deskTitle}」(${app.x}, ${app.y})`}
+                            onClick={() => {
+                              openDesk(app.deskId);
+                              selectSinglePlacement(app.placementId);
+                              requestScrollToPlacement(app.placementId);
+                            }}
+                            className="cure-wash inline-flex max-w-[180px] items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-sunken/70 px-1.5 py-0.5 text-[12px] text-ink-secondary hover:border-[var(--accent-indigo)] hover:text-[var(--accent-indigo)]"
+                          >
+                            <LayoutDashboard size={11.5} className="shrink-0" />
+                            <span className="truncate">
+                              {app.deskTitle}
+                              {app.folioTitle ? ` · ${app.folioTitle}` : ''}
+                            </span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+
+                    <div className="mt-2.5 flex items-center justify-between gap-2 text-[12px]">
+                      {activeDeskId ? (
+                        <button
+                          type="button"
+                          title={`将同一张卡片放入「${activeDesk?.title ?? '当前白板'}」，内容实时同步`}
+                          className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2 py-1 font-medium text-ink hover:border-[var(--accent-seal)] hover:text-[var(--accent-seal)]"
+                          onClick={() => handlePlaceOnActiveDesk(leaf.id, leaf.title)}
+                        >
+                          <Plus size={12} />
+                          <span>放入当前白板</span>
+                        </button>
+                      ) : (
+                        <span />
+                      )}
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          title="查看所在白板与反向链接"
+                          className="cure-wash rounded-[var(--radius-xs)] p-1 text-ink-muted hover:text-ink"
+                          onClick={() => setInspectorLeafId(leaf.id)}
+                        >
+                          <Link2 size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          title="彻底删除卡片"
+                          className="cure-wash rounded-[var(--radius-xs)] p-1 text-ink-muted hover:text-[var(--sem-danger)]"
+                          onClick={() => {
+                            deleteLeafCompletely(leaf.id);
+                            toast('已彻底删除卡片');
+                          }}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );

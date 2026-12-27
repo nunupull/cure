@@ -70,7 +70,7 @@ export const WIDGET_TEMPLATES: readonly WidgetTemplate[] = [
       </div>
       <div className="between muted">
         <span>完成度 {pct}%</span>
-        <button style={{ padding: '2px 8px', fontSize: '11px' }} onClick={() => setCount(0)}>归零</button>
+        <button style={{ padding: '2px 8px', fontSize: '12px' }} onClick={() => setCount(0)}>归零</button>
       </div>
     </div>
   );

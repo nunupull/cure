@@ -1,0 +1,138 @@
+import { useEffect, useRef, useState } from 'react';
+import { ChevronDown, Download, FileText, Globe, Loader2 } from 'lucide-react';
+import { toast } from 'sonner';
+import type { Annotation, ManuscriptProjection, Source } from '@cure/core';
+import { runManuscriptExport, type ManuscriptExportFormat } from './manuscriptClientExport';
+
+interface ExportOption {
+  format: ManuscriptExportFormat;
+  label: string;
+  extLabel: string;
+  icon: typeof FileText;
+}
+
+const EXPORT_OPTIONS: readonly ExportOption[] = [
+  { format: 'docx', label: 'Word 文稿', extLabel: '.docx', icon: FileText },
+  { format: 'html', label: '单文件网页', extLabel: '.html', icon: Globe },
+  { format: 'zip', label: 'Markdown 图文包', extLabel: '.zip', icon: Download },
+  { format: 'md', label: '纯文本 Markdown', extLabel: '.md', icon: FileText }
+];
+
+export interface ManuscriptExportPopoverProps {
+  projection: ManuscriptProjection;
+  title: string;
+  sources: ReadonlyMap<string, Source>;
+  annotations: ReadonlyMap<string, Annotation>;
+}
+
+export function ManuscriptExportPopover({
+  projection,
+  title,
+  sources,
+  annotations
+}: ManuscriptExportPopoverProps) {
+  const [open, setOpen] = useState(false);
+  const [busyFormat, setBusyFormat] = useState<ManuscriptExportFormat | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent): void => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [open]);
+
+  const handleExport = async (format: ManuscriptExportFormat, label: string): Promise<void> => {
+    if (busyFormat) return;
+    setBusyFormat(format);
+    try {
+      const res = await runManuscriptExport({
+        format,
+        projection,
+        title,
+        sources,
+        annotations
+      });
+      setOpen(false);
+      if (res.saved) {
+        toast.success(`已导出${label}（${res.filename}）`);
+      }
+    } catch (err) {
+      toast.error(`导出失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBusyFormat(null);
+    }
+  };
+
+  return (
+    <div ref={rootRef} className="relative shrink-0">
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        disabled={busyFormat !== null}
+        onClick={() => setOpen((v) => !v)}
+        className="cure-wash inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-xs)] px-2 py-1 text-[12px] font-medium whitespace-nowrap text-ink-secondary disabled:opacity-55"
+        style={{ backgroundColor: open ? 'var(--wash-hover)' : undefined }}
+      >
+        {busyFormat ? (
+          <Loader2 size={13} className="animate-spin text-[var(--accent-seal)]" />
+        ) : (
+          <Download size={13} strokeWidth={1.7} />
+        )}
+        <span>导出</span>
+        <ChevronDown size={12} strokeWidth={1.7} />
+      </button>
+
+      {open && (
+        <div
+          role="menu"
+          aria-label="导出笔记文稿"
+          className="cure-elevated cure-pop-in absolute top-full right-0 mt-1.5 w-56 min-w-[236px] rounded-[var(--radius-md)] py-1"
+          style={{ zIndex: 'var(--z-popover)' }}
+        >
+          {EXPORT_OPTIONS.map((opt) => {
+            const Icon = opt.icon;
+            const isBusy = busyFormat === opt.format;
+            return (
+              <button
+                key={opt.format}
+                type="button"
+                role="menuitem"
+                disabled={busyFormat !== null}
+                onClick={() => void handleExport(opt.format, opt.label)}
+                className="cure-wash flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-[13px] whitespace-nowrap text-ink disabled:opacity-50"
+              >
+                <span className="inline-flex items-center gap-2 whitespace-nowrap">
+                  {isBusy ? (
+                    <Loader2 size={13.5} className="shrink-0 animate-spin text-[var(--accent-seal)]" />
+                  ) : (
+                    <Icon size={13.5} strokeWidth={1.65} className="shrink-0 text-ink-muted" />
+                  )}
+                  <span>{opt.label}</span>
+                </span>
+                <span className="cure-tabular shrink-0 font-mono text-[12px] text-ink-muted">
+                  {opt.extLabel}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

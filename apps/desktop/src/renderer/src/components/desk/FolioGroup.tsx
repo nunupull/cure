@@ -1,6 +1,6 @@
 import { memo, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Maximize2, X } from 'lucide-react';
-import { CURE_CONSTANTS, type Folio } from '@cure/core';
+import { CURE_CONSTANTS, collapsedFolioWidth, type Folio } from '@cure/core';
 import { activeDragStore, dragMetaStore, inertDragStore } from '../../store/dragStore';
 import { useUiStore } from '../../store/uiStore';
 import { effectiveFolioHeight, useVaultStore } from '../../store/vaultStore';
@@ -58,18 +58,51 @@ export const FolioGroup = memo(function FolioGroup({
     };
   }, [isMoving]);
 
+  const toggleCollapsed = (): void => {
+    const nextCollapsed = !folio.isCollapsed;
+    if (nextCollapsed) {
+      const vs = useVaultStore.getState();
+      const ui = useUiStore.getState();
+      const memberIds = new Set<string>();
+      for (const pid of vs.placementIdsByDesk.get(folio.deskId) ?? []) {
+        if (vs.placements.get(pid)?.folioId === folio.id) memberIds.add(pid);
+      }
+      if (ui.focusingPlacementId && memberIds.has(ui.focusingPlacementId)) {
+        ui.setFocusingPlacement(null);
+      }
+      if (memberIds.size > 0 && [...ui.selectedPlacementIds].some((id) => memberIds.has(id))) {
+        const kept = [...ui.selectedPlacementIds].filter((id) => !memberIds.has(id));
+        ui.setSelection(kept, ui.selectedFolioIds);
+      }
+    }
+    updateFolio(
+      folio.id,
+      { isCollapsed: nextCollapsed },
+      { recordUndo: true, label: nextCollapsed ? '折叠分组' : '展开分组' }
+    );
+  };
+
   const baseHeight = effectiveFolioHeight(folio);
-  const width = folio.isCollapsed ? folio.width : Math.max(folio.width, minWidth ?? 0);
+  const width = folio.isCollapsed
+    ? collapsedFolioWidth(folio)
+    : Math.max(folio.width, minWidth ?? 0);
   const height = folio.isCollapsed ? baseHeight : Math.max(baseHeight, minHeight ?? 0);
   // Subtle inverse-scale clamping so chapter headings remain readable when zoomed far out
   const labelScale = zoom < 0.6 ? Math.min(2.4, 0.6 / Math.max(zoom, 0.1)) : 1;
+
+  const collapsedDeckShadow = folio.isCollapsed
+    ? ', 0 4px 0 -1.5px var(--folio-bg), 0 4.5px 0 -1px color-mix(in oklch, var(--folio-border) 55%, transparent)'
+    : '';
 
   return (
     <div
       ref={boxRef}
       data-folio-id={folio.id}
+      data-folio-collapsed={folio.isCollapsed ? 'true' : 'false'}
       data-tint={folio.tint}
-      className="group/folio absolute rounded-[16px] select-none"
+      className={`group/folio absolute select-none ${
+        folio.isCollapsed ? 'rounded-[11px]' : 'rounded-[16px]'
+      }`}
       style={{
         transform: `translate(${folio.x}px, ${folio.y}px)`,
         width,
@@ -80,14 +113,16 @@ export const FolioGroup = memo(function FolioGroup({
         boxShadow: isDropTarget
           ? '0 0 0 2px var(--accent-seal), 0 0 0 5px var(--accent-seal-ring)'
           : isSelected
-            ? '0 0 0 1.5px var(--accent-seal), 0 8px 28px oklch(0.05 0.004 72 / 0.16)'
-            : 'inset 0 0 0 1px color-mix(in oklch, var(--folio-border) 55%, transparent), inset 0 1px 0 color-mix(in oklch, white 7%, transparent), 0 6px 24px oklch(0.05 0.004 72 / 0.10)',
-        transition: isMoving ? 'none' : 'box-shadow 140ms var(--ease-out-silk), height 160ms var(--ease-out-silk)'
+            ? `0 0 0 1.5px var(--accent-seal), 0 8px 28px oklch(0.05 0.004 72 / 0.16)${collapsedDeckShadow}`
+            : `inset 0 0 0 1px color-mix(in oklch, var(--folio-border) 58%, transparent), inset 0 1px 0 color-mix(in oklch, white 7%, transparent), 0 6px 24px oklch(0.05 0.004 72 / 0.10)${collapsedDeckShadow}`,
+        transition: isMoving
+          ? 'none'
+          : 'box-shadow 140ms var(--ease-out-silk), width 160ms var(--ease-out-silk), height 160ms var(--ease-out-silk)'
       }}
     >
-      {/* Header bar — drag header to move group; dragging empty group interior pans whiteboard */}
+      {/* Header bar — drag header to move group; double-click empty header bar to collapse/expand */}
       <div
-        className="flex cursor-move items-center justify-between gap-2 px-3.5"
+        className="flex cursor-move items-center justify-between gap-2 px-3"
         style={{
           height: CURE_CONSTANTS.FOLIO_HEADER_HEIGHT,
           borderBottom: folio.isCollapsed
@@ -101,15 +136,22 @@ export const FolioGroup = memo(function FolioGroup({
           if ((e.target as HTMLElement).closest('button, input')) return;
           onStartDrag(e, folio.id);
         }}
+        onDoubleClick={(e) => {
+          if ((e.target as HTMLElement).closest('button, input, [data-folio-title]')) return;
+          e.stopPropagation();
+          toggleCollapsed();
+        }}
       >
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
           <button
             type="button"
             title={folio.isCollapsed ? '展开分组' : '折叠分组'}
-            className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)] text-ink-muted hover:text-ink"
+            aria-label={folio.isCollapsed ? `展开分组 ${folio.title}` : `折叠分组 ${folio.title}`}
+            aria-expanded={!folio.isCollapsed}
+            className="cure-wash flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-xs)] text-ink-muted hover:text-ink"
             onClick={(e) => {
               e.stopPropagation();
-              updateFolio(folio.id, { isCollapsed: !folio.isCollapsed }, { recordUndo: true, label: '折叠分组' });
+              toggleCollapsed();
             }}
           >
             {folio.isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
@@ -130,19 +172,25 @@ export const FolioGroup = memo(function FolioGroup({
               onChange={(e) => setDraft(e.target.value)}
               onBlur={() => {
                 setEditingTitle(false);
-                updateFolio(folio.id, { title: draft.trim() || '未命名分组' }, { recordUndo: true, label: '重命名分组' });
+                updateFolio(
+                  folio.id,
+                  { title: draft.trim() || '未命名分组' },
+                  { recordUndo: true, label: '重命名分组' }
+                );
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) (e.target as HTMLInputElement).blur();
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing)
+                  (e.target as HTMLInputElement).blur();
                 if (e.key === 'Escape') {
                   setDraft(folio.title);
                   setEditingTitle(false);
                 }
               }}
-              className="rounded-[var(--radius-xs)] bg-paper px-1.5 py-0.5 text-[13px] font-semibold tracking-[-0.01em] text-ink"
+              className="min-w-0 flex-1 rounded-[var(--radius-xs)] bg-paper px-1.5 py-0.5 text-[13px] font-semibold tracking-[-0.01em] text-ink"
             />
           ) : (
             <span
+              data-folio-title="true"
               className="truncate text-[13px] font-semibold tracking-[-0.01em] text-ink/90"
               onDoubleClick={(e) => {
                 e.stopPropagation();
@@ -154,12 +202,12 @@ export const FolioGroup = memo(function FolioGroup({
             </span>
           )}
 
-          <span className="cure-tabular rounded-full border border-[var(--hairline)] bg-paper/70 px-1.5 py-0.25 text-[12px] font-medium text-ink-muted">
-            {childCount}
+          <span className="cure-tabular shrink-0 rounded-full border border-[var(--hairline)] bg-paper/75 px-2 py-0.5 text-[12px] font-medium text-ink-muted">
+            {folio.isCollapsed ? `${childCount} 张卡片` : childCount}
           </span>
         </div>
 
-        <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/folio:opacity-100">
+        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/folio:opacity-100">
           {!folio.isCollapsed && (
             <button
               type="button"

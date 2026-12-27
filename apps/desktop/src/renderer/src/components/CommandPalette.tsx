@@ -8,6 +8,7 @@ import {
   FileText,
   Gauge,
   Grid2x2,
+  Layers,
   LayoutDashboard,
   Library,
   Map as MapIcon,
@@ -27,6 +28,10 @@ import type { SourceSearchHit } from '../../../shared/ipc';
 import { desktopApi } from '../store/api';
 import { useUiStore } from '../store/uiStore';
 import { useVaultStore } from '../store/vaultStore';
+import {
+  createSubDeskAndPlacePortal,
+  useSubDeskNavStore
+} from './desk/subDeskActions';
 
 interface PaletteAction {
   id: string;
@@ -120,7 +125,30 @@ export function CommandPalette() {
       { id: 'reading', label: '打开书摘（PDF / 文档 / 网页）', keywords: 'pdf doc docx web 书摘 阅读 文献 文档 网页 剪藏 摘录', icon: BookMarked, run: () => setPage('reading') },
       { id: 'daybook', label: '打开日记', keywords: 'daybook journal diary daily 日记 日志 每日', hint: 'Ctrl+D', icon: CalendarDays, run: () => { setDaybookDate(formatDaybookDate(new Date())); setPage('daybook'); } },
       { id: 'ledger', label: '打开表格与看板', keywords: 'ledger table kanban 表格 看板 数据库 列表', hint: 'Ctrl+L', icon: Table2, run: () => setPage('ledger') },
-      { id: 'library', label: '打开全部卡片', keywords: 'library all cards 卡片库 全部 卡片', icon: Library, run: () => setPage('library') },
+      { id: 'library', label: '打开卡片库（全部卡片）', keywords: 'library all cards 卡片库 全部 卡片', icon: Library, run: () => setPage('library') },
+      {
+        id: 'unplaced-cards',
+        label: '查看未入板卡片',
+        keywords: 'unplaced inbox orphan 未入板 未放入 收集箱 游离 卡片库',
+        icon: Library,
+        run: () => {
+          useSubDeskNavStore.getState().setLibraryFilterIntent('unplaced');
+          setPage('library');
+        }
+      },
+      ...(activeDeskId
+        ? [
+            {
+              id: 'create-subdesk',
+              label: '在当前白板新建子白板',
+              keywords: 'subdesk portal nested board 子白板 嵌套 分层 子课题',
+              icon: Layers,
+              run: () => {
+                createSubDeskAndPlacePortal({ hostDeskId: activeDeskId });
+              }
+            }
+          ]
+        : []),
       { id: 'split', label: '切换左右分屏对照', keywords: 'split 分屏 对照 双栏 白板 笔记 长文', hint: 'Ctrl+2', icon: Columns2, run: () => { if (activeDeskId) openDesk(activeDeskId); setViewMode('split'); } },
       { id: 'mindmap', label: '切换脑图视图', keywords: 'mindmap 脑图 思维导图 树图', hint: 'Ctrl+4', icon: Network, run: () => { if (activeDeskId) openDesk(activeDeskId); setViewMode('mindmap'); } },
       { id: 'ai', label: '打开 AI 助手', keywords: 'ai assistant 助手', hint: 'Ctrl+J', icon: Sparkles, run: () => setAssistantOpen(true) },
@@ -296,19 +324,33 @@ export function CommandPalette() {
 
                 <Command.Group heading="快捷操作">
                   {activeDeskId && (
-                    <Command.Item
-                      value="new-leaf"
-                      onSelect={() => {
-                        createLeafOnDesk(activeDeskId, { focus: true });
-                        close();
-                      }}
-                    >
-                      <span className="flex items-center gap-2.5">
-                        <Plus size={14.5} className="text-ink-muted" />
-                        在当前白板新建卡片
-                      </span>
-                      <span className="font-mono text-[12px] text-ink-faint">N</span>
-                    </Command.Item>
+                    <>
+                      <Command.Item
+                        value="new-leaf"
+                        onSelect={() => {
+                          createLeafOnDesk(activeDeskId, { focus: true });
+                          close();
+                        }}
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <Plus size={14.5} className="text-ink-muted" />
+                          在当前白板新建卡片
+                        </span>
+                        <span className="font-mono text-[12px] text-ink-faint">N</span>
+                      </Command.Item>
+                      <Command.Item
+                        value="new-subdesk-portal"
+                        onSelect={() => {
+                          createSubDeskAndPlacePortal({ hostDeskId: activeDeskId });
+                          close();
+                        }}
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <Layers size={14.5} className="text-[var(--accent-indigo)]" />
+                          在当前白板新建子白板
+                        </span>
+                      </Command.Item>
+                    </>
                   )}
                   <Command.Item
                     value="new-desk"

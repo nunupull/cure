@@ -11,7 +11,8 @@ export type AssetCategory =
   | 'document'
   | 'code'
   | 'bookmark'
-  | 'file';
+  | 'file'
+  | 'subdesk';
 
 export type DocumentSourceKind =
   | 'pdf'
@@ -40,6 +41,7 @@ export interface LeafAssetData {
   language?: string;
   pageCount?: number;
   formatLabel?: string;
+  targetDeskId?: string | null;
 }
 
 export interface FileClassification {
@@ -61,7 +63,8 @@ const VALID_ASSET_CATEGORIES: ReadonlySet<string> = new Set<AssetCategory>([
   'document',
   'code',
   'bookmark',
-  'file'
+  'file',
+  'subdesk'
 ]);
 
 interface ExtensionRule {
@@ -506,6 +509,11 @@ export function parseLeafAssetData(
   }
   if (typeof raw.formatLabel === 'string' && raw.formatLabel.trim().length > 0) {
     out.formatLabel = raw.formatLabel.trim();
+  }
+  if (raw.targetDeskId === null) {
+    out.targetDeskId = null;
+  } else if (typeof raw.targetDeskId === 'string' && raw.targetDeskId.trim().length > 0) {
+    out.targetDeskId = raw.targetDeskId.trim();
   }
 
   return out;
