@@ -42,10 +42,13 @@ export function LocalVaultStorageSection({
   const [mirrorStatus, setMirrorStatus] = useState<VaultMirrorStatusPayload | null>(null);
   const [mirrorBusy, setMirrorBusy] = useState(false);
   const [backupBusy, setBackupBusy] = useState(false);
+  const [attSummary, setAttSummary] = useState({ totalRequired: 0, missingLocal: 0, pendingUpload: 0 });
+  const outboxCount = useVaultStore((s) => s.outboxCount);
 
   useEffect(() => {
     if (!open) return;
     void desktopApi.getMirrorStatus().then(setMirrorStatus).catch(() => {});
+    void syncController.getAttachmentSummary().then(setAttSummary).catch(() => {});
   }, [open]);
 
   const getActiveBundle = () => {
@@ -230,9 +233,20 @@ export function LocalVaultStorageSection({
         <HardDrive size={13.5} />
         本地存储与导入导出
       </h3>
-      <div className="mb-2.5 truncate rounded-[var(--radius-xs)] bg-sunken/70 px-3 py-2 font-mono text-[12px] text-ink-secondary">
-        {vaultPath}
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-xs)] bg-sunken/70 px-3 py-2 text-[12px]">
+        <span className="min-w-0 flex-1 truncate font-mono text-ink-secondary" title={vaultPath}>
+          {vaultPath}
+        </span>
+        <span className="cure-tabular shrink-0 rounded-full bg-paper px-2 py-0.5 text-ink-secondary">
+          本机就绪附件 {attSummary.totalRequired - attSummary.missingLocal}/{attSummary.totalRequired} · 待发队列 {outboxCount}
+        </span>
       </div>
+
+      {attSummary.missingLocal > 0 && (
+        <div className="mb-2.5 rounded-[var(--radius-xs)] bg-[var(--accent-seal-soft)] px-3 py-2 text-[12px] text-[var(--accent-seal)]">
+          当前文库有 {attSummary.missingLocal} 份远端附件尚未下载到本机；导出 .curebak 整库备份前建议先点击上方「立即同步」拉取完整附件。
+        </div>
+      )}
 
       {isElectronEnv && (
         <div className="mb-2.5 flex flex-wrap gap-2">

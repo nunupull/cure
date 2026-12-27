@@ -3,9 +3,9 @@
   "defaultMaxLines": 800,
   "legacyCeilings": {
     "apps/desktop/src/main/docParser.ts": 1597,
-    "apps/desktop/src/main/index.ts": 1583,
+    "apps/desktop/src/main/index.ts": 1521,
     "apps/desktop/src/renderer/src/App.tsx": 822,
-    "apps/desktop/src/renderer/src/components/desk/DeskCanvas.tsx": 2010,
+    "apps/desktop/src/renderer/src/components/desk/DeskCanvas.tsx": 1642,
     "apps/desktop/src/renderer/src/store/vaultStore.ts": 2209,
     "packages/core/src/sandbox.ts": 841
   }
