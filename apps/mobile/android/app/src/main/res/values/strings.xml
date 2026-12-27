@@ -1,0 +1,11 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Cure</string>
+    <string name="title_activity_main">Cure</string>
+    <string name="package_name">io.github.nunupull.cure</string>
+    <string name="custom_url_scheme">io.github.nunupull.cure</string>
+    <string name="shortcut_new_card_short">新建纸卡</string>
+    <string name="shortcut_new_card_long">新建一张随手纸卡</string>
+    <string name="shortcut_journal_short">今日日记</string>
+    <string name="shortcut_journal_long">打开今日日记</string>
+</resources>

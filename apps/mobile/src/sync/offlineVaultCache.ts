@@ -1,13 +1,21 @@
 /**
- * Offline-first IndexedDB storage for Cure Mobile:
- * - Persists the full real vault snapshot (desks, folios, placements, threads, leaves, sources, blobs, HLC clocks, Yjs updates)
- * - Persists Cloud Sync session credentials & sync cursor per target
- * - Persists queued offline mutations (both Cloud `SyncOpEnvelope` ops and LAN API mutations) so airplane/subway captures never drop
+ * Offline-first IndexedDB storage for Cure Mobile (v2):
+ * - Store `kv`: full vault snapshot, Cloud/WebDAV/LAN sync sessions & offline mutation outboxes
+ * - Store `blobs`: content-addressed binary PDF & image attachments verified by SHA-256 digest
+ *   with automatic LRU byte-budget eviction so offline reading works in airplane mode without OOM
  */
 
 import type { Desk, Folio, Leaf, Placement, Thread } from '@cure/core';
 import type { SyncOpEnvelope } from '@cure/sync-protocol';
-import type { MobileBlob, MobileSource } from '../store/mobileStore';
+import type { MobileBlob, MobileSource } from '../store/mobileTransport';
+import { safeSha256Hex } from '../utils/ids';
+
+export interface MobileE2eeSessionConfig {
+  enabled: boolean;
+  passphrase: string;
+  salt: string;
+  keyId: string;
+}
 
 export interface CloudSyncSession {
   serverUrl: string;
@@ -18,6 +26,23 @@ export interface CloudSyncSession {
   accessToken: string;
   refreshToken: string;
   syncTargetKey: string;
+  e2ee?: MobileE2eeSessionConfig;
+}
+
+export interface WebDavSyncSession {
+  serverUrl: string;
+  username: string;
+  password: string;
+  remotePath: string;
+  deviceId: string;
+  syncTargetKey: string;
+  cursor?: string;
+  e2ee?: MobileE2eeSessionConfig;
+}
+
+export interface LanBridgeSession {
+  serverUrl: string;
+  token: string;
 }
 
 export interface QueuedLanRequest {
@@ -36,25 +61,50 @@ export interface CachedVaultRecord {
   leaves: Leaf[];
   sources: MobileSource[];
   blobs: MobileBlob[];
-  /** Cloud sync materialization metadata */
   fieldClocks?: Record<string, string>;
   stagedFields?: Record<string, Record<string, unknown>>;
   yjsByLeaf?: Record<string, string[]>;
   lastPulledSeq?: number;
+  webdavCursor?: string;
   syncTargetKey?: string | null;
   updatedAt: number;
 }
 
+export interface OfflineCachedBlobRecord {
+  blobId: string;
+  mime: string;
+  size: number;
+  bytes: Uint8Array;
+  sha256: string;
+  filename?: string;
+  cachedAt: number;
+  lastAccessedAt: number;
+}
+
+export interface OfflineBlobCacheStats {
+  count: number;
+  totalBytes: number;
+  blobIds: string[];
+}
+
+export const DEFAULT_OFFLINE_BLOB_MAX_BYTES = 256 * 1024 * 1024;
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
+
 const DB_NAME = 'cure_mobile_vault_v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_KV = 'kv';
+const STORE_BLOBS = 'blobs';
 
 const KEY_VAULT = 'vault_snapshot';
 const KEY_CLOUD_SESSION = 'cloud_session';
+const KEY_WEBDAV_SESSION = 'webdav_session';
+const KEY_LAN_SESSION = 'lan_session';
 const KEY_CLOUD_OUTBOX = 'cloud_outbox';
+const KEY_WEBDAV_OUTBOX = 'webdav_outbox';
 const KEY_LAN_OUTBOX = 'lan_outbox';
 
-const memoryFallback = new Map<string, unknown>();
+const memoryKvFallback = new Map<string, unknown>();
+const memoryBlobFallback = new Map<string, OfflineCachedBlobRecord>();
 
 function openDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
@@ -65,6 +115,9 @@ function openDb(): Promise<IDBDatabase | null> {
         const db = req.result;
         if (!db.objectStoreNames.contains(STORE_KV)) {
           db.createObjectStore(STORE_KV);
+        }
+        if (!db.objectStoreNames.contains(STORE_BLOBS)) {
+          db.createObjectStore(STORE_BLOBS, { keyPath: 'blobId' });
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -78,7 +131,7 @@ function openDb(): Promise<IDBDatabase | null> {
 async function kvGet<T>(key: string): Promise<T | null> {
   const db = await openDb();
   if (!db) {
-    return (memoryFallback.get(key) as T | undefined) ?? null;
+    return (memoryKvFallback.get(key) as T | undefined) ?? null;
   }
   return new Promise((resolve) => {
     try {
@@ -93,7 +146,7 @@ async function kvGet<T>(key: string): Promise<T | null> {
 }
 
 async function kvSet(key: string, value: unknown): Promise<void> {
-  memoryFallback.set(key, value);
+  memoryKvFallback.set(key, value);
   const db = await openDb();
   if (!db) return;
   await new Promise<void>((resolve) => {
@@ -109,7 +162,7 @@ async function kvSet(key: string, value: unknown): Promise<void> {
 }
 
 async function kvDelete(key: string): Promise<void> {
-  memoryFallback.delete(key);
+  memoryKvFallback.delete(key);
   const db = await openDb();
   if (!db) return;
   await new Promise<void>((resolve) => {
@@ -124,6 +177,196 @@ async function kvDelete(key: string): Promise<void> {
   });
 }
 
+async function idbListAllBlobs(db: IDBDatabase): Promise<OfflineCachedBlobRecord[]> {
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORE_BLOBS, 'readonly');
+      const req = tx.objectStore(STORE_BLOBS).getAll();
+      req.onsuccess = () => resolve((req.result as OfflineCachedBlobRecord[] | undefined) ?? []);
+      req.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
+async function idbPutBlob(db: IDBDatabase, rec: OfflineCachedBlobRecord): Promise<void> {
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_BLOBS, 'readwrite');
+      tx.objectStore(STORE_BLOBS).put(rec);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+async function idbDeleteBlobs(db: IDBDatabase, ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_BLOBS, 'readwrite');
+      const store = tx.objectStore(STORE_BLOBS);
+      for (const id of ids) store.delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function saveOfflineBlobVerified(params: {
+  blobId: string;
+  bytes: Uint8Array;
+  mime?: string;
+  filename?: string;
+  maxCacheBytes?: number;
+}): Promise<OfflineCachedBlobRecord> {
+  const normalizedId = params.blobId.trim().toLowerCase();
+  if (!normalizedId) {
+    throw new Error('缺少附件标识');
+  }
+  const ownedBytes = new Uint8Array(params.bytes.byteLength);
+  ownedBytes.set(params.bytes);
+  const actualSha = await safeSha256Hex(ownedBytes);
+  if (SHA256_HEX_RE.test(normalizedId) && actualSha !== normalizedId) {
+    throw new Error(`附件 SHA-256 校验未通过（期望 ${normalizedId.slice(0, 12)}，实际 ${actualSha.slice(0, 12)}）`);
+  }
+
+  const maxBytes = params.maxCacheBytes ?? DEFAULT_OFFLINE_BLOB_MAX_BYTES;
+  if (ownedBytes.byteLength > maxBytes) {
+    throw new Error('单个附件体积超出离线缓存预算');
+  }
+
+  const now = Date.now();
+  const record: OfflineCachedBlobRecord = {
+    blobId: normalizedId,
+    mime: params.mime || 'application/octet-stream',
+    size: ownedBytes.byteLength,
+    bytes: ownedBytes,
+    sha256: actualSha,
+    filename: params.filename,
+    cachedAt: now,
+    lastAccessedAt: now
+  };
+
+  const db = await openDb();
+  if (!db || !db.objectStoreNames.contains(STORE_BLOBS)) {
+    memoryBlobFallback.set(normalizedId, record);
+    let total = 0;
+    for (const item of memoryBlobFallback.values()) total += item.size;
+    if (total > maxBytes) {
+      const victims = [...memoryBlobFallback.values()]
+        .filter((b) => b.blobId !== normalizedId)
+        .sort((a, b) => a.lastAccessedAt - b.lastAccessedAt);
+      for (const v of victims) {
+        if (total <= maxBytes) break;
+        memoryBlobFallback.delete(v.blobId);
+        total -= v.size;
+      }
+    }
+    return record;
+  }
+
+  const existing = await idbListAllBlobs(db);
+  let totalBytes = record.size;
+  for (const b of existing) {
+    if (b.blobId !== normalizedId) totalBytes += b.size;
+  }
+  if (totalBytes > maxBytes) {
+    const victims = existing
+      .filter((b) => b.blobId !== normalizedId)
+      .sort((a, b) => a.lastAccessedAt - b.lastAccessedAt);
+    const evictIds: string[] = [];
+    for (const v of victims) {
+      if (totalBytes <= maxBytes) break;
+      evictIds.push(v.blobId);
+      totalBytes -= v.size;
+    }
+    await idbDeleteBlobs(db, evictIds);
+  }
+  await idbPutBlob(db, record);
+  return record;
+}
+
+export async function getOfflineBlobRecord(blobId: string): Promise<OfflineCachedBlobRecord | null> {
+  const normalizedId = blobId.trim().toLowerCase();
+  if (!normalizedId) return null;
+  const db = await openDb();
+  if (!db || !db.objectStoreNames.contains(STORE_BLOBS)) {
+    const hit = memoryBlobFallback.get(normalizedId);
+    if (!hit) return null;
+    const touched = { ...hit, lastAccessedAt: Date.now() };
+    memoryBlobFallback.set(normalizedId, touched);
+    return touched;
+  }
+  const found = await new Promise<OfflineCachedBlobRecord | null>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_BLOBS, 'readonly');
+      const req = tx.objectStore(STORE_BLOBS).get(normalizedId);
+      req.onsuccess = () => resolve((req.result as OfflineCachedBlobRecord | undefined) ?? null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+  if (!found) return null;
+  const bytes =
+    found.bytes instanceof Uint8Array
+      ? found.bytes
+      : new Uint8Array(found.bytes as unknown as ArrayBuffer);
+  const touched: OfflineCachedBlobRecord = { ...found, bytes, lastAccessedAt: Date.now() };
+  void idbPutBlob(db, touched);
+  return touched;
+}
+
+export async function hasOfflineBlobRecord(blobId: string): Promise<boolean> {
+  const rec = await getOfflineBlobRecord(blobId);
+  return Boolean(rec && rec.bytes.byteLength >= 0);
+}
+
+export async function deleteOfflineBlobRecord(blobId: string): Promise<void> {
+  const normalizedId = blobId.trim().toLowerCase();
+  memoryBlobFallback.delete(normalizedId);
+  const db = await openDb();
+  if (!db || !db.objectStoreNames.contains(STORE_BLOBS)) return;
+  await idbDeleteBlobs(db, [normalizedId]);
+}
+
+export async function clearAllOfflineBlobs(): Promise<void> {
+  memoryBlobFallback.clear();
+  const db = await openDb();
+  if (!db || !db.objectStoreNames.contains(STORE_BLOBS)) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_BLOBS, 'readwrite');
+      tx.objectStore(STORE_BLOBS).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function getOfflineBlobCacheStats(): Promise<OfflineBlobCacheStats> {
+  const db = await openDb();
+  const list =
+    !db || !db.objectStoreNames.contains(STORE_BLOBS)
+      ? [...memoryBlobFallback.values()]
+      : await idbListAllBlobs(db);
+  let totalBytes = 0;
+  const blobIds: string[] = [];
+  for (const item of list) {
+    totalBytes += item.size || item.bytes?.byteLength || 0;
+    blobIds.push(item.blobId);
+  }
+  return { count: list.length, totalBytes, blobIds };
+}
+
 export const offlineVaultCache = {
   loadVault: () => kvGet<CachedVaultRecord>(KEY_VAULT),
   saveVault: (record: CachedVaultRecord) => kvSet(KEY_VAULT, record),
@@ -133,9 +376,28 @@ export const offlineVaultCache = {
   saveCloudSession: (session: CloudSyncSession) => kvSet(KEY_CLOUD_SESSION, session),
   clearCloudSession: () => kvDelete(KEY_CLOUD_SESSION),
 
+  loadWebDavSession: () => kvGet<WebDavSyncSession>(KEY_WEBDAV_SESSION),
+  saveWebDavSession: (session: WebDavSyncSession) => kvSet(KEY_WEBDAV_SESSION, session),
+  clearWebDavSession: () => kvDelete(KEY_WEBDAV_SESSION),
+
+  loadLanSession: () => kvGet<LanBridgeSession>(KEY_LAN_SESSION),
+  saveLanSession: (session: LanBridgeSession) => kvSet(KEY_LAN_SESSION, session),
+  clearLanSession: () => kvDelete(KEY_LAN_SESSION),
+
   loadCloudOutbox: async (): Promise<SyncOpEnvelope[]> => (await kvGet<SyncOpEnvelope[]>(KEY_CLOUD_OUTBOX)) ?? [],
   saveCloudOutbox: (ops: SyncOpEnvelope[]) => kvSet(KEY_CLOUD_OUTBOX, ops),
 
+  loadWebDavOutbox: async (): Promise<SyncOpEnvelope[]> =>
+    (await kvGet<SyncOpEnvelope[]>(KEY_WEBDAV_OUTBOX)) ?? [],
+  saveWebDavOutbox: (ops: SyncOpEnvelope[]) => kvSet(KEY_WEBDAV_OUTBOX, ops),
+
   loadLanOutbox: async (): Promise<QueuedLanRequest[]> => (await kvGet<QueuedLanRequest[]>(KEY_LAN_OUTBOX)) ?? [],
-  saveLanOutbox: (reqs: QueuedLanRequest[]) => kvSet(KEY_LAN_OUTBOX, reqs)
+  saveLanOutbox: (reqs: QueuedLanRequest[]) => kvSet(KEY_LAN_OUTBOX, reqs),
+
+  saveBlob: saveOfflineBlobVerified,
+  getBlob: getOfflineBlobRecord,
+  hasBlob: hasOfflineBlobRecord,
+  deleteBlob: deleteOfflineBlobRecord,
+  clearBlobs: clearAllOfflineBlobs,
+  getBlobStats: getOfflineBlobCacheStats
 };

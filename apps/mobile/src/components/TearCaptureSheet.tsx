@@ -22,6 +22,7 @@ interface SpeechRecognitionLike {
 export function TearCaptureSheet() {
   const open = useMobileStore((s) => s.captureOpen);
   const attachToId = useMobileStore((s) => s.captureAttachPlacementId);
+  const initialMarkdown = useMobileStore((s) => s.captureInitialMarkdown);
   const closeCapture = useMobileStore((s) => s.closeCapture);
   const captureCard = useMobileStore((s) => s.captureCard);
   const uploadFileCard = useMobileStore((s) => s.uploadFileCard);
@@ -59,8 +60,9 @@ export function TearCaptureSheet() {
       setListening(false);
       return;
     }
+    setText(initialMarkdown);
     setSessionId((n) => n + 1);
-  }, [open]);
+  }, [open, initialMarkdown]);
 
   const anchorTitle = attachToId
     ? (() => {
@@ -245,7 +247,7 @@ export function TearCaptureSheet() {
             {/* WYSIWYG Paper writing area — zero raw Markdown syntax */}
             <div className="cure-no-scrollbar relative max-h-[240px] overflow-y-auto px-4 pt-3 pb-2">
               <RichMobileEditor
-                initialMarkdown=""
+                initialMarkdown={initialMarkdown}
                 resetKey={`capture-${sessionId}`}
                 compact
                 autoFocus

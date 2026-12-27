@@ -20,8 +20,10 @@ import {
   todayIsoDate
 } from '../sync/mobileMutations';
 import { offlineVaultCache, type QueuedLanRequest } from '../sync/offlineVaultCache';
-import { safeRandomUUID } from '../utils/ids';
+import { safeRandomUUID, safeSha256Hex } from '../utils/ids';
+import { resolveLanEndpointUrl } from '../utils/mobileHttp';
 import {
+  enqueueWebDavOutboxOps,
   readFileAsBase64,
   type MobileCachedSyncMeta,
   type MobileSearchHit,
@@ -97,6 +99,10 @@ export function createMobileCardActions(
       await persistCurrentVault();
       if (get().cloudSession) {
         await enqueueCloudOps(ops);
+      } else if (get().webdavSession) {
+        const count = await enqueueWebDavOutboxOps(ops);
+        set({ pendingOutboxCount: count });
+        void get().syncNow();
       } else if (get().token) {
         await enqueueLanMutation({ method: 'POST', path: '/api/mobile/journal', body: { date: dateIso } });
       }
@@ -125,7 +131,11 @@ export function createMobileCardActions(
       set((s) => ({ desks: [...s.desks, desk], activeDeskId: desk.id, walletOpen: false }));
       await persistCurrentVault();
       if (get().cloudSession) await enqueueCloudOps(ops);
-      else if (get().token) {
+      else if (get().webdavSession) {
+        const count = await enqueueWebDavOutboxOps(ops);
+        set({ pendingOutboxCount: count });
+        void get().syncNow();
+      } else if (get().token) {
         await enqueueLanMutation({ method: 'POST', path: '/api/mobile/desks', body: { title: clean } });
       }
       return desk.id;
@@ -195,6 +205,10 @@ export function createMobileCardActions(
       await persistCurrentVault();
       if (get().cloudSession) {
         await enqueueCloudOps(built.ops);
+      } else if (get().webdavSession) {
+        const count = await enqueueWebDavOutboxOps(built.ops);
+        set({ pendingOutboxCount: count });
+        void get().syncNow();
       } else if (get().token) {
         await enqueueLanMutation({
           method: 'POST',
@@ -230,6 +244,11 @@ export function createMobileCardActions(
       if (!deskId) return false;
       const buf = new Uint8Array(await file.arrayBuffer());
       const mime = file.type || 'application/octet-stream';
+      const localSha = await safeSha256Hex(buf);
+      await offlineVaultCache
+        .saveBlob({ blobId: localSha, bytes: buf, mime, filename: file.name })
+        .catch(() => {});
+      void get().refreshOfflineBlobStats();
 
       if (get().connectionMode === 'lan') {
         const base64 = await readFileAsBase64(file);
@@ -336,6 +355,10 @@ export function createMobileCardActions(
       }
       if (get().cloudSession) {
         await enqueueCloudOps(built.ops);
+      } else if (get().webdavSession) {
+        const count = await enqueueWebDavOutboxOps(built.ops);
+        set({ pendingOutboxCount: count });
+        void get().syncNow();
       }
     },
 
@@ -563,7 +586,11 @@ export function createMobileCardActions(
         )}?token=${encodeURIComponent(cloud.accessToken)}`;
       }
       const tok = get().token;
-      return `/api/mobile/blobs/${encodeURIComponent(blobId)}?token=${encodeURIComponent(tok)}`;
+      const lanBase = get().lanServerUrl;
+      return resolveLanEndpointUrl(
+        lanBase,
+        `/api/mobile/blobs/${encodeURIComponent(blobId)}?token=${encodeURIComponent(tok)}`
+      );
     }
   };
 }

@@ -9,6 +9,7 @@ import {
   type Leaf
 } from '@cure/core';
 import { useMobileStore } from '../store/mobileStore';
+import { useOfflineBlobUrl } from '../utils/useOfflineBlobUrl';
 
 import { haptic } from '../utils/haptic';
 
@@ -59,6 +60,14 @@ export function MarkdownBody({
     () => (leaf.kind === 'asset' ? parseLeafAssetData(leaf.widgetData) : null),
     [leaf.kind, leaf.widgetData]
   );
+  const offlineImageUrl = useOfflineBlobUrl(
+    asset?.assetType === 'image' && asset.blobId ? asset.blobId : '',
+    {
+      mime: asset?.mime,
+      filename: asset?.filename,
+      enabled: asset?.assetType === 'image' && Boolean(asset?.blobId)
+    }
+  );
   const html = useMemo(() => renderMarkdownHtml(leaf.contentMd || ''), [leaf.contentMd]);
 
   if (leaf.kind === 'asset' && asset) {
@@ -72,8 +81,8 @@ export function MarkdownBody({
 
     const canStreamBlob = Boolean(blobId && (connectionMode === 'lan' || connectionMode === 'cloud'));
 
-    if (category === 'image' && canStreamBlob) {
-      const src = resolveBlobUrl(blobId);
+    if (category === 'image' && (offlineImageUrl || canStreamBlob)) {
+      const src = offlineImageUrl ?? resolveBlobUrl(blobId);
       return (
         <div className="space-y-2">
           <img

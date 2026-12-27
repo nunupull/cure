@@ -1,6 +1,6 @@
 /**
- * Mobile theme/token persistence and LAN/Cloud dual-mode transport helpers
- * extracted from `mobileStore.ts` so state shape and transport orchestration stay modular (<= 800 lines).
+ * Mobile theme/token persistence, sync target normalization, and transport types
+ * extracted from `mobileStore.ts` so state shape and transport orchestration stay modular.
  */
 
 import type {
@@ -17,9 +17,18 @@ import {
   offlineVaultCache,
   type CachedVaultRecord,
   type CloudSyncSession,
-  type QueuedLanRequest
+  type OfflineBlobCacheStats,
+  type QueuedLanRequest,
+  type WebDavSyncSession
 } from '../sync/offlineVaultCache';
+import type { ParsedMobilePairing } from '../sync/pairingCodec';
+import { StatusBar, Style as StatusBarStyle } from '@capacitor/status-bar';
 import { safeRandomUUID } from '../utils/ids';
+import {
+  isNativeMobileRuntime,
+  normalizeHttpBaseUrl,
+  type WebDavHttpTransport
+} from '../utils/mobileHttp';
 
 export interface MobileSource {
   id: string;
@@ -55,13 +64,79 @@ export interface AutoFileBanner {
   canRefile?: boolean;
 }
 
-export type ConnectionMode = 'connecting' | 'lan' | 'cloud' | 'offline' | 'demo' | 'auth-required';
-export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'offline' | 'error';
+export type ConnectionMode =
+  | 'connecting'
+  | 'lan'
+  | 'cloud'
+  | 'webdav'
+  | 'offline'
+  | 'demo'
+  | 'auth-required';
+
+export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'warning' | 'offline' | 'error';
 export type ViewDepth = 'stream' | 'spatial';
+export type MobileSyncTab = 'cloud' | 'webdav' | 'lan';
 
 export const TOKEN_STORAGE_KEY = 'cure:mobile:pair-token';
+export const LAN_URL_STORAGE_KEY = 'cure:mobile:lan-url';
 export const THEME_STORAGE_KEY = 'cure:mobile:theme';
 export const DEVICE_ID_KEY = 'cure:mobile:device-id';
+
+/**
+ * Pluggable Phase-2 WebDAV sync engine hook so `@cure/sync-protocol`'s WebDAV
+ * engine binds cleanly into Mobile without restructuring store actions.
+ */
+export interface MobileWebDavSyncRunner {
+  sync(params: {
+    session: WebDavSyncSession;
+    outbox: SyncOpEnvelope[];
+    currentVault: CachedVaultRecord;
+    transport: WebDavHttpTransport;
+  }): Promise<{
+    vault: CachedVaultRecord;
+    nextCursor?: string;
+    failedBlobs?: number;
+  }>;
+  downloadBlob?(params: {
+    session: WebDavSyncSession;
+    blobId: string;
+    transport: WebDavHttpTransport;
+  }): Promise<{ bytes: Uint8Array; mime: string }>;
+}
+
+let registeredWebDavRunner: MobileWebDavSyncRunner | null = null;
+
+export function registerMobileWebDavSyncRunner(runner: MobileWebDavSyncRunner | null): void {
+  registeredWebDavRunner = runner;
+}
+
+export function getMobileWebDavSyncRunner(): MobileWebDavSyncRunner | null {
+  return registeredWebDavRunner;
+}
+
+export function buildMobileWebDavTargetKey(
+  serverUrl: string,
+  remotePath: string,
+  username: string
+): string {
+  let origin = normalizeHttpBaseUrl(serverUrl).toLowerCase();
+  try {
+    const u = new URL(origin);
+    origin = `${u.origin.toLowerCase()}${u.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    // keep normalized
+  }
+  const normPath = `/${remotePath.trim().replace(/^\/+/, '').replace(/\/+$/, '')}`;
+  return `webdav|${origin}|${normPath}|${username.trim().toLowerCase()}`;
+}
+
+export interface MobilePairingApplyResult {
+  ok: boolean;
+  connected?: boolean;
+  tab?: MobileSyncTab;
+  prefill?: ParsedMobilePairing;
+  error?: string;
+}
 
 export interface MobileState {
   connectionMode: ConnectionMode;
@@ -70,7 +145,12 @@ export interface MobileState {
   pendingOutboxCount: number;
   hostedOnSyncServer: boolean;
   token: string;
+  lanServerUrl: string;
   cloudSession: CloudSyncSession | null;
+  webdavSession: WebDavSyncSession | null;
+  activeSyncTab: MobileSyncTab;
+  pendingSyncPrefill: ParsedMobilePairing | null;
+  offlineBlobStats: OfflineBlobCacheStats;
   lastSyncedAt: number | null;
 
   desks: Desk[];
@@ -90,6 +170,7 @@ export interface MobileState {
   lightboxImage: { src: string; title: string; leafId?: string } | null;
   captureOpen: boolean;
   captureAttachPlacementId: string | null;
+  captureInitialMarkdown: string;
   editingLeafId: string | null;
   asideDrawerPlacementId: string | null;
   refilePlacementId: string | null;
@@ -99,15 +180,52 @@ export interface MobileState {
   theme: ThemePreference;
 
   bootstrap: () => Promise<void>;
-  pairWithToken: (token: string) => Promise<boolean>;
+  pairWithToken: (token: string, lanUrlOverride?: string) => Promise<boolean>;
+  testLanBridge: (
+    serverUrl: string,
+    token?: string
+  ) => Promise<{ ok: boolean; latencyMs: number; authenticated?: boolean; error?: string }>;
+  connectLanBridge: (params: {
+    serverUrl: string;
+    token: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  disconnectLanBridge: () => Promise<void>;
+
   connectCloudSync: (params: {
     mode: 'login' | 'register';
     serverUrl: string;
     username: string;
     password: string;
+    e2ee?: { enabled: boolean; passphrase?: string; salt?: string };
   }) => Promise<{ ok: boolean; error?: string }>;
-  testCloudServer: (serverUrl: string) => Promise<{ ok: boolean; latencyMs: number; error?: string }>;
+  testCloudServer: (
+    serverUrl: string
+  ) => Promise<{ ok: boolean; latencyMs: number; serverVersion?: string; error?: string }>;
   disconnectCloudSync: () => Promise<void>;
+
+  testWebDavServer: (params: {
+    serverUrl: string;
+    username: string;
+    password: string;
+    remotePath: string;
+  }) => Promise<{ ok: boolean; latencyMs: number; humanMessage: string }>;
+  connectWebDavSync: (params: {
+    serverUrl: string;
+    username: string;
+    password: string;
+    remotePath: string;
+    e2ee?: { enabled: boolean; passphrase?: string; salt?: string };
+  }) => Promise<{ ok: boolean; error?: string }>;
+  disconnectWebDavSync: () => Promise<void>;
+
+  applyPairingCode: (rawInput: string) => Promise<MobilePairingApplyResult>;
+  ensureBlobCachedOffline: (
+    blobId: string,
+    meta?: { mime?: string; filename?: string }
+  ) => Promise<{ bytes: Uint8Array; mime: string } | null>;
+  cacheAllVaultBlobsOffline: () => Promise<{ cached: number; failed: number }>;
+  refreshOfflineBlobStats: () => Promise<void>;
+
   syncNow: () => Promise<void>;
   enterDemoMode: () => void;
   refreshSnapshot: () => Promise<void>;
@@ -116,10 +234,11 @@ export interface MobileState {
   setViewDepth: (depth: ViewDepth) => void;
   setWalletOpen: (open: boolean) => void;
   setJournalOpen: (open: boolean) => void;
-  setSyncSettingsOpen: (open: boolean) => void;
+  setSyncSettingsOpen: (open: boolean, tab?: MobileSyncTab) => void;
+  setActiveSyncTab: (tab: MobileSyncTab) => void;
   setReadingLeafId: (leafId: string | null) => void;
   setLightboxImage: (img: { src: string; title: string; leafId?: string } | null) => void;
-  openCapture: (attachToPlacementId?: string | null) => void;
+  openCapture: (attachToPlacementId?: string | null, initialMarkdown?: string) => void;
   closeCapture: () => void;
   setEditingLeafId: (leafId: string | null) => void;
   setAsideDrawerPlacementId: (placementId: string | null) => void;
@@ -163,6 +282,7 @@ export interface MobileCachedSyncMeta {
   stagedFields?: Record<string, Record<string, unknown>>;
   yjsByLeaf: Record<string, string[]>;
   lastPulledSeq: number;
+  webdavCursor?: string;
   syncTargetKey: string | null;
 }
 
@@ -194,6 +314,14 @@ export function readStoredToken(): string {
   }
 }
 
+export function readStoredLanUrl(): string {
+  try {
+    return normalizeHttpBaseUrl(localStorage.getItem(LAN_URL_STORAGE_KEY) ?? '');
+  } catch {
+    return '';
+  }
+}
+
 export function applyMobileTheme(pref: ThemePreference): void {
   const dark =
     pref === 'dark' ||
@@ -201,10 +329,20 @@ export function applyMobileTheme(pref: ThemePreference): void {
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-color-scheme: dark)').matches);
   const resolved = dark ? 'dark' : 'light';
-  const r = document.documentElement;
-  r.dataset.theme = resolved;
-  r.style.colorScheme = resolved;
-  r.style.backgroundColor = dark ? '#1d1b19' : '#f8f5ef';
+  if (typeof document !== 'undefined') {
+    const r = document.documentElement;
+    r.dataset.theme = resolved;
+    r.style.colorScheme = resolved;
+    r.style.backgroundColor = dark ? '#1d1b19' : '#f8f5ef';
+  }
+  if (isNativeMobileRuntime()) {
+    void StatusBar.setStyle({
+      style: dark ? StatusBarStyle.Dark : StatusBarStyle.Light
+    }).catch(() => {});
+    void StatusBar.setBackgroundColor({
+      color: dark ? '#1d1b19' : '#f8f5ef'
+    }).catch(() => {});
+  }
 }
 
 export function readStoredTheme(): ThemePreference {
@@ -242,6 +380,7 @@ export function buildVaultRecord(s: MobileState, meta: MobileCachedSyncMeta): Ca
     stagedFields: meta.stagedFields,
     yjsByLeaf: meta.yjsByLeaf,
     lastPulledSeq: meta.lastPulledSeq,
+    webdavCursor: meta.webdavCursor,
     syncTargetKey: meta.syncTargetKey,
     updatedAt: Date.now()
   };
@@ -251,6 +390,13 @@ export async function enqueueCloudOutboxOps(ops: SyncOpEnvelope[]): Promise<numb
   const existing = await offlineVaultCache.loadCloudOutbox();
   const next = [...existing, ...ops];
   await offlineVaultCache.saveCloudOutbox(next);
+  return next.length;
+}
+
+export async function enqueueWebDavOutboxOps(ops: SyncOpEnvelope[]): Promise<number> {
+  const existing = await offlineVaultCache.loadWebDavOutbox();
+  const next = [...existing, ...ops];
+  await offlineVaultCache.saveWebDavOutbox(next);
   return next.length;
 }
 

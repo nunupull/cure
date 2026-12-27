@@ -178,20 +178,20 @@ export function WalletDeck() {
           <div className="cure-safe-top flex items-center justify-between px-5 pt-4 pb-3">
             <div className="flex items-center gap-2.5">
               <CureLogo size={20} />
-              <span className="text-[16px] font-semibold tracking-tight text-ink">卷宗叠</span>
+              <span className="text-[16px] font-semibold tracking-tight text-ink">全部白板</span>
               <button
                 type="button"
                 onClick={() => setSyncSettingsOpen(true)}
                 className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] font-medium active:scale-95"
                 style={{
                   backgroundColor:
-                    connectionMode === 'lan' || connectionMode === 'cloud'
+                    connectionMode === 'lan' || connectionMode === 'cloud' || connectionMode === 'webdav'
                       ? 'var(--sem-success-soft)'
                       : connectionMode === 'offline'
                         ? 'var(--sem-warning-soft)'
                         : 'var(--wash-subtle)',
                   color:
-                    connectionMode === 'lan' || connectionMode === 'cloud'
+                    connectionMode === 'lan' || connectionMode === 'cloud' || connectionMode === 'webdav'
                       ? 'var(--sem-success)'
                       : connectionMode === 'offline'
                         ? 'var(--sem-warning)'
@@ -200,7 +200,7 @@ export function WalletDeck() {
               >
                 {connectionMode === 'lan' ? (
                   <Wifi size={10.5} />
-                ) : connectionMode === 'cloud' ? (
+                ) : connectionMode === 'cloud' || connectionMode === 'webdav' ? (
                   <Cloud size={10.5} />
                 ) : (
                   <CloudOff size={10.5} />
@@ -212,11 +212,15 @@ export function WalletDeck() {
                       ? pendingOutboxCount > 0
                         ? `同步中 · ${pendingOutboxCount}`
                         : '云端实时'
-                      : connectionMode === 'offline'
+                      : connectionMode === 'webdav'
                         ? pendingOutboxCount > 0
-                          ? `离线 · ${pendingOutboxCount} 待同步`
-                          : '离线缓存'
-                        : '连接同步服'}
+                          ? `WebDAV · ${pendingOutboxCount}`
+                          : 'WebDAV 就绪'
+                        : connectionMode === 'offline'
+                          ? pendingOutboxCount > 0
+                            ? `离线 · ${pendingOutboxCount} 待同步`
+                            : '离线缓存'
+                          : '多端同步'}
                 </span>
               </button>
             </div>
@@ -246,7 +250,7 @@ export function WalletDeck() {
 
               <button
                 type="button"
-                aria-label="关闭卷宗叠"
+                aria-label="关闭白板列表"
                 onClick={() => setWalletOpen(false)}
                 className="flex h-8 w-8 items-center justify-center rounded-full bg-sunken text-ink-secondary ring-1 ring-[var(--hairline)]"
               >
@@ -378,7 +382,7 @@ export function WalletDeck() {
                     className="flex w-full items-center justify-center gap-2 rounded-[18px] border border-dashed border-[var(--hairline-strong)] bg-sunken/40 py-4 text-[14px] font-medium text-ink-secondary active:scale-[0.985]"
                   >
                     <Plus size={16} style={{ color: 'var(--accent-seal)' }} />
-                    新建一张白板卷宗
+                    新建白板
                   </button>
                 )}
               </motion.div>

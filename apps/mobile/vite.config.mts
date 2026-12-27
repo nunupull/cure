@@ -8,6 +8,9 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 5178
   },
+  esbuild: {
+    legalComments: 'none'
+  },
   build: {
     outDir: 'dist',
     emptyOutDir: true

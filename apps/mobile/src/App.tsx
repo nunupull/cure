@@ -1,17 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { usePinch } from '@use-gesture/react';
-import {
-  CalendarDays,
-  ChevronDown,
-  FolderOpen,
-  Layers,
-  Maximize2,
-  Plus,
-  Search,
-  Sparkles,
-  Wifi
-} from 'lucide-react';
+import { CalendarDays, ChevronDown, Layers, Maximize2, Plus, Search, Sparkles, Wifi } from 'lucide-react';
 import { buildBacklinksIndex, projectDeskToManuscript } from '@cure/core';
 import { useMobileStore } from './store/mobileStore';
 import { CureLogo } from './components/CureLogo';
@@ -26,15 +16,19 @@ import { DocumentReaderSheet } from './components/DocumentReaderSheet';
 import { ImageLightbox } from './components/ImageLightbox';
 import { JournalSheet } from './components/JournalSheet';
 import { MobileSyncSheet } from './components/MobileSyncSheet';
+import { RefileFolioSheet } from './components/RefileFolioSheet';
+import { LanPairingScreen } from './components/sync/LanPairingScreen';
 import { SearchSheet } from './components/SearchSheet';
 import { toggleNthTaskCheckbox } from './editor/markdownCodec';
 import { haptic } from './utils/haptic';
+import { useAndroidBackButton } from './utils/useAndroidBackButton';
+import { useNativeIntentBridge } from './utils/nativeIntents';
 
 export function App() {
+  useAndroidBackButton();
+  useNativeIntentBridge();
   const bootstrap = useMobileStore((s) => s.bootstrap);
   const connectionMode = useMobileStore((s) => s.connectionMode);
-  const pairWithToken = useMobileStore((s) => s.pairWithToken);
-  const enterDemoMode = useMobileStore((s) => s.enterDemoMode);
 
   const desks = useMobileStore((s) => s.desks);
   const folios = useMobileStore((s) => s.folios);
@@ -69,8 +63,6 @@ export function App() {
   const updatePlacement = useMobileStore((s) => s.updatePlacement);
   const deletePlacement = useMobileStore((s) => s.deletePlacement);
 
-  const [manualToken, setManualToken] = useState('');
-  const [pairError, setPairError] = useState('');
   const [pullOffset, setPullOffset] = useState(0);
   const [activeTickId, setActiveTickId] = useState<string | null>(null);
 
@@ -183,49 +175,7 @@ export function App() {
 
   // Auth / Pairing screen (only shown if LAN bridge requires pairing token)
   if (connectionMode === 'auth-required') {
-    return (
-      <div className="cure-mobile-surface cure-safe-top cure-safe-bottom flex h-full w-full flex-col items-center justify-center px-6">
-        <div className="cure-paper-card w-full max-w-[360px] rounded-[22px] p-6 text-center">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-[14px] bg-sunken ring-1 ring-[var(--hairline)]">
-            <CureLogo size={26} />
-          </div>
-          <h1 className="mt-4 text-[18px] font-semibold text-ink">连接 Cure 桌面端</h1>
-          <p className="mt-1.5 text-[13px] leading-relaxed text-ink-muted">
-            用手机相机扫描 Cure 桌面端右上角「手机扫码直连」二维码，或粘贴配对码。
-          </p>
-          <form
-            className="mt-5 space-y-3"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              setPairError('');
-              const ok = await pairWithToken(manualToken);
-              if (!ok) setPairError('配对码无效或已过期，请重新扫码');
-            }}
-          >
-            <input
-              value={manualToken}
-              onChange={(e) => setManualToken(e.target.value)}
-              placeholder="输入配对码…"
-              className="w-full rounded-[12px] border border-[var(--hairline-strong)] bg-sunken px-3.5 py-2.5 text-[14px] text-ink focus:border-[var(--accent-seal)] focus:outline-none"
-            />
-            {pairError && <div className="text-[12px] text-[var(--sem-danger)]">{pairError}</div>}
-            <button
-              type="submit"
-              className="w-full rounded-[12px] bg-[var(--accent-seal)] py-2.5 text-[14px] font-semibold text-[var(--ink-on-seal)]"
-            >
-              确认配对
-            </button>
-          </form>
-          <button
-            type="button"
-            onClick={enterDemoMode}
-            className="mt-3 text-[12.5px] text-ink-muted underline underline-offset-4"
-          >
-            先以离线体验模式打开
-          </button>
-        </div>
-      </div>
-    );
+    return <LanPairingScreen />;
   }
 
   return (
@@ -248,19 +198,17 @@ export function App() {
             {activeDesk?.title || 'Cure'}
           </span>
           <ChevronDown size={14} className="shrink-0 text-ink-muted" />
-          {(connectionMode === 'lan' || connectionMode === 'cloud' || connectionMode === 'offline') && (
+          {(connectionMode === 'lan' || connectionMode === 'cloud' || connectionMode === 'webdav' || connectionMode === 'offline') && (
             <span
               title={
                 connectionMode === 'offline'
                   ? `离线缓存${pendingOutboxCount ? `（待同步 ${pendingOutboxCount} 条）` : ''}`
-                  : syncStatus === 'syncing'
-                    ? '正在同步'
-                    : '实时已同步'
+                  : syncStatus === 'syncing' ? '正在同步' : syncStatus === 'warning' ? '附件待校验' : '实时已同步'
               }
               className="h-1.5 w-1.5 shrink-0 rounded-full"
               style={{
                 backgroundColor:
-                  connectionMode === 'offline' || pendingOutboxCount > 0
+                  connectionMode === 'offline' || pendingOutboxCount > 0 || syncStatus === 'warning' || syncStatus === 'error'
                     ? 'var(--sem-warning)'
                     : 'var(--sem-success)'
               }}
@@ -513,47 +461,12 @@ export function App() {
         <Plus size={24} strokeWidth={2.2} />
       </motion.button>
 
-      {/* Quick Refile Sheet (triggered from "改分组" in auto-file banner) */}
-      <AnimatePresence>
-        {refilePlacementId && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setRefilePlacementId(null)}
-            className="fixed inset-0 z-50 flex items-end bg-[var(--surface-scrim)] p-3"
-          >
-            <motion.div
-              initial={{ y: '100%' }}
-              animate={{ y: 0 }}
-              exit={{ y: '100%' }}
-              onClick={(e) => e.stopPropagation()}
-              style={{ backgroundColor: 'var(--surface-paper)' }}
-              className="cure-safe-bottom cure-paper-card w-full rounded-[20px] p-4"
-            >
-              <div className="mb-3 flex items-center gap-2 text-[13.5px] font-semibold text-ink">
-                <FolderOpen size={15} style={{ color: 'var(--accent-seal)' }} />
-                <span>改归入其他分组</span>
-              </div>
-              <div className="space-y-1.5">
-                {deskFolios.map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={async () => {
-                      await updatePlacement(refilePlacementId, { folioId: f.id });
-                      setRefilePlacementId(null);
-                    }}
-                    className="flex w-full items-center justify-between rounded-[12px] bg-sunken/70 px-3.5 py-2.5 text-left text-[14px] font-medium text-ink active:bg-sunken"
-                  >
-                    <span className="truncate">{f.title}</span>
-                  </button>
-                ))}
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <RefileFolioSheet
+        placementId={refilePlacementId}
+        folios={deskFolios}
+        onSelectFolio={(pid, fid) => updatePlacement(pid, { folioId: fid })}
+        onClose={() => setRefilePlacementId(null)}
+      />
 
       {/* Overlays */}
       <WalletDeck />

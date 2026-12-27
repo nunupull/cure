@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="new_card"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_new_card"
+        android:shortcutShortLabel="@string/shortcut_new_card_short"
+        android:shortcutLongLabel="@string/shortcut_new_card_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="io.github.nunupull.cure"
+            android:targetClass="io.github.nunupull.cure.MainActivity"
+            android:data="cure-app://shortcut/new-card" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="daily_journal"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_journal"
+        android:shortcutShortLabel="@string/shortcut_journal_short"
+        android:shortcutLongLabel="@string/shortcut_journal_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="io.github.nunupull.cure"
+            android:targetClass="io.github.nunupull.cure.MainActivity"
+            android:data="cure-app://shortcut/daily-journal" />
+    </shortcut>
+</shortcuts>

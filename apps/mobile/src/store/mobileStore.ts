@@ -1,26 +1,27 @@
 import { create } from 'zustand';
 import { createWelcomeSeed } from '@cure/core';
 import type { SyncOpEnvelope } from '@cure/sync-protocol';
-import {
-  MobileCloudSyncClient,
-  createEmptyCachedVault
-} from '../sync/cloudSyncEngine';
+import { MobileCloudSyncClient } from '../sync/cloudSyncEngine';
 import {
   offlineVaultCache,
   type CachedVaultRecord,
-  type CloudSyncSession,
   type QueuedLanRequest
 } from '../sync/offlineVaultCache';
+import { isNativeMobileRuntime, mobileFetch, resolveLanEndpointUrl } from '../utils/mobileHttp';
 import { createMobileCardActions } from './mobileCardActions';
+import { createMobileSyncActions } from './mobileSyncActions';
+import { installMobileProtocolWebDavRunner } from '../sync/mobileWebDavRunner';
+
+installMobileProtocolWebDavRunner();
 import {
   THEME_STORAGE_KEY,
-  TOKEN_STORAGE_KEY,
   applyMobileTheme,
   buildVaultRecord,
   enqueueCloudOutboxOps,
   enqueueLanOutboxRequest,
   flushLanOutboxQueue,
   getOrCreateDeviceId,
+  readStoredLanUrl,
   readStoredTheme,
   readStoredToken,
   type AutoFileBanner,
@@ -30,6 +31,7 @@ import {
   type MobileSearchHit,
   type MobileSource,
   type MobileState,
+  type MobileSyncTab,
   type SyncStatus,
   type ViewDepth
 } from './mobileTransport';
@@ -42,14 +44,15 @@ export {
   type MobileSearchHit,
   type MobileSource,
   type MobileState,
+  type MobileSyncTab,
   type SyncStatus,
   type ViewDepth
 };
 
 const cloudClient = new MobileCloudSyncClient(getOrCreateDeviceId());
 let eventSource: EventSource | null = null;
+let lanPollTimer: number | null = null;
 let bannerTimer: number | null = null;
-let syncInFlight = false;
 let onlineListenerBound = false;
 
 let cachedMeta: MobileCachedSyncMeta = {
@@ -58,23 +61,56 @@ let cachedMeta: MobileCachedSyncMeta = {
   syncTargetKey: null
 };
 
-function connectSse(token: string, onEvent: () => void): void {
-  if (eventSource) {
-    eventSource.close();
-    eventSource = null;
-  }
-  const es = new EventSource(`/api/mobile/events?token=${encodeURIComponent(token)}`);
-  es.addEventListener('vault-change', () => onEvent());
-  es.onerror = () => {
-    // EventSource retries automatically over Wi-Fi
-  };
-  eventSource = es;
-}
-
 export const useMobileStore = create<MobileState>((set, get) => {
+  const disconnectLanLiveUpdates = (): void => {
+    if (eventSource) {
+      eventSource.close();
+      eventSource = null;
+    }
+    if (lanPollTimer !== null && typeof window !== 'undefined') {
+      window.clearInterval(lanPollTimer);
+      lanPollTimer = null;
+    }
+  };
+
+  const connectLanLiveUpdates = (lanBaseUrl: string, token: string): void => {
+    disconnectLanLiveUpdates();
+    // Native Android APK crosses origin (https://localhost -> http://192.168.x.x), so use quiet native polling;
+    // same-origin LAN PWA uses zero-overhead Server-Sent Events.
+    if (isNativeMobileRuntime() && lanBaseUrl) {
+      if (typeof window !== 'undefined') {
+        lanPollTimer = window.setInterval(() => {
+          if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+            void get().refreshSnapshot();
+          }
+        }, 8000);
+      }
+      return;
+    }
+    if (typeof EventSource === 'undefined') return;
+    try {
+      const esUrl = resolveLanEndpointUrl(
+        lanBaseUrl,
+        `/api/mobile/events?token=${encodeURIComponent(token)}`
+      );
+      const es = new EventSource(esUrl);
+      es.addEventListener('vault-change', () => {
+        void get().refreshSnapshot();
+      });
+      es.onerror = () => {
+        // EventSource retries automatically over Wi-Fi
+      };
+      eventSource = es;
+    } catch {
+      // ignore if EventSource blocked
+    }
+  };
+
   const apiFetch = async (path: string, init?: RequestInit): Promise<Response> => {
     const tok = get().token;
-    return fetch(path, {
+    const lanUrl = get().lanServerUrl;
+    const fullUrl = resolveLanEndpointUrl(lanUrl, path);
+    return mobileFetch(fullUrl, {
       ...init,
       headers: {
         'Content-Type': 'application/json',
@@ -96,6 +132,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
       stagedFields: rec.stagedFields,
       yjsByLeaf: rec.yjsByLeaf ?? {},
       lastPulledSeq: rec.lastPulledSeq ?? 0,
+      webdavCursor: rec.webdavCursor,
       syncTargetKey: rec.syncTargetKey ?? null
     };
     const curDesk = get().activeDeskId;
@@ -124,54 +161,6 @@ export const useMobileStore = create<MobileState>((set, get) => {
     set({ pendingOutboxCount: count, connectionMode: 'offline', syncStatus: 'offline' });
   };
 
-  const flushLanOutbox = async (): Promise<number> => {
-    const { flushed, remaining } = await flushLanOutboxQueue(apiFetch);
-    set({ pendingOutboxCount: remaining });
-    return flushed;
-  };
-
-  const runCloudSync = async (): Promise<void> => {
-    const session = get().cloudSession;
-    if (!session || syncInFlight) return;
-    syncInFlight = true;
-    set({ syncStatus: 'syncing', syncError: null });
-    let activeSession = session;
-    const onSessionUpdated = (next: CloudSyncSession) => {
-      activeSession = next;
-      set({ cloudSession: next });
-      void offlineVaultCache.saveCloudSession(next);
-    };
-    try {
-      const outbox = await offlineVaultCache.loadCloudOutbox();
-      if (outbox.length > 0) {
-        const res = await cloudClient.pushOps(activeSession, outbox, onSessionUpdated);
-        activeSession = res.session;
-        await offlineVaultCache.saveCloudOutbox([]);
-        set({ pendingOutboxCount: 0 });
-      }
-      const curVault = buildVaultRecord(get(), cachedMeta);
-      const pulled = await cloudClient.pullAllIncremental(activeSession, curVault, onSessionUpdated);
-      activeSession = pulled.session;
-      applyVaultRecord(pulled.vault);
-      await offlineVaultCache.saveVault(pulled.vault);
-      set({
-        connectionMode: 'cloud',
-        syncStatus: 'synced',
-        syncError: null,
-        lastSyncedAt: Date.now()
-      });
-    } catch (err) {
-      const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
-      set({
-        connectionMode: get().desks.length > 0 ? 'offline' : get().connectionMode,
-        syncStatus: offline ? 'offline' : 'error',
-        syncError: offline ? null : err instanceof Error ? err.message : '同步失败'
-      });
-    } finally {
-      syncInFlight = false;
-    }
-  };
-
   const bindConnectivityListeners = () => {
     if (onlineListenerBound || typeof window === 'undefined') return;
     onlineListenerBound = true;
@@ -183,6 +172,17 @@ export const useMobileStore = create<MobileState>((set, get) => {
       if (document.visibilityState === 'visible') wake();
     });
   };
+
+  const syncActions = createMobileSyncActions({
+    get,
+    set,
+    cloudClient,
+    getCachedMeta: () => cachedMeta,
+    applyVaultRecord,
+    apiFetch,
+    connectLanLiveUpdates,
+    disconnectLanLiveUpdates
+  });
 
   const cardActions = createMobileCardActions({
     get,
@@ -202,7 +202,12 @@ export const useMobileStore = create<MobileState>((set, get) => {
     pendingOutboxCount: 0,
     hostedOnSyncServer: false,
     token: readStoredToken(),
+    lanServerUrl: readStoredLanUrl(),
     cloudSession: null,
+    webdavSession: null,
+    activeSyncTab: 'cloud',
+    pendingSyncPrefill: null,
+    offlineBlobStats: { count: 0, totalBytes: 0, blobIds: [] },
     lastSyncedAt: null,
 
     desks: [],
@@ -222,6 +227,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
     lightboxImage: null,
     captureOpen: false,
     captureAttachPlacementId: null,
+    captureInitialMarkdown: '',
     editingLeafId: null,
     asideDrawerPlacementId: null,
     refilePlacementId: null,
@@ -234,71 +240,119 @@ export const useMobileStore = create<MobileState>((set, get) => {
       applyMobileTheme(get().theme);
       bindConnectivityListeners();
 
-      const [cachedVault, savedCloud, cloudOutbox, lanOutbox] = await Promise.all([
+      const [
+        cachedVault,
+        savedCloud,
+        savedWebDav,
+        savedLan,
+        cloudOutbox,
+        webdavOutbox,
+        lanOutbox,
+        blobStats
+      ] = await Promise.all([
         offlineVaultCache.loadVault(),
         offlineVaultCache.loadCloudSession(),
+        offlineVaultCache.loadWebDavSession(),
+        offlineVaultCache.loadLanSession(),
         offlineVaultCache.loadCloudOutbox(),
-        offlineVaultCache.loadLanOutbox()
+        offlineVaultCache.loadWebDavOutbox(),
+        offlineVaultCache.loadLanOutbox(),
+        offlineVaultCache.getBlobStats()
       ]);
 
       if (cachedVault && (cachedVault.desks.length > 0 || cachedVault.leaves.length > 0)) {
         applyVaultRecord(cachedVault);
       }
-      set({ pendingOutboxCount: cloudOutbox.length + lanOutbox.length });
+      if (savedLan) {
+        set({
+          lanServerUrl: savedLan.serverUrl || get().lanServerUrl,
+          token: savedLan.token || get().token
+        });
+      }
+      set({
+        offlineBlobStats: blobStats,
+        pendingOutboxCount: cloudOutbox.length + webdavOutbox.length + lanOutbox.length
+      });
 
       if (savedCloud) {
-        set({ cloudSession: savedCloud, connectionMode: cachedVault ? 'cloud' : 'connecting' });
-        await runCloudSync();
+        set({
+          cloudSession: savedCloud,
+          activeSyncTab: 'cloud',
+          connectionMode: cachedVault ? 'cloud' : 'connecting'
+        });
+        await syncActions.runCloudSync();
         cloudClient.connectStream(get().cloudSession ?? savedCloud, () => {
-          void runCloudSync();
+          void syncActions.runCloudSync();
         });
         return;
       }
 
-      const token = get().token;
-      try {
-        const pingRes = await fetch(
-          `/api/mobile/ping${token ? `?token=${encodeURIComponent(token)}` : ''}`
-        );
-        if (pingRes.ok) {
-          const ping = (await pingRes.json()) as { ok?: boolean; authenticated?: boolean };
-          if (ping.ok && ping.authenticated) {
-            set({ connectionMode: 'lan', syncStatus: 'synced' });
-            const flushed = await flushLanOutbox();
-            await get().refreshSnapshot();
-            if (flushed > 0) {
-              get().showBanner({ message: `已自动同步 ${flushed} 条离线修改` });
-            }
-            connectSse(token, () => {
-              void get().refreshSnapshot();
-            });
-            return;
-          }
-          if (ping.ok && !ping.authenticated) {
-            set({ connectionMode: 'auth-required' });
-            return;
-          }
-        }
-      } catch {
-        // LAN bridge unreachable -> check sync-server or cached offline
+      if (savedWebDav) {
+        set({
+          webdavSession: savedWebDav,
+          activeSyncTab: 'webdav',
+          connectionMode: 'webdav'
+        });
+        await syncActions.runWebDavSync();
+        return;
       }
 
-      try {
-        const healthRes = await fetch('/health');
-        if (healthRes.ok) {
-          const h = (await healthRes.json()) as { service?: string };
-          if (h.service === 'cure-sync-server') {
-            set({
-              hostedOnSyncServer: true,
-              connectionMode: cachedVault ? 'offline' : 'demo',
-              syncSettingsOpen: !cachedVault
-            });
-            if (!cachedVault) get().enterDemoMode();
-            return;
+      const token = get().token;
+      const lanBase = get().lanServerUrl;
+      const shouldProbeLan = Boolean(lanBase) || !isNativeMobileRuntime();
+      if (shouldProbeLan) {
+        try {
+          const pingRes = await mobileFetch(
+            resolveLanEndpointUrl(
+              lanBase,
+              `/api/mobile/ping${token ? `?token=${encodeURIComponent(token)}` : ''}`
+            )
+          );
+          if (pingRes.ok) {
+            const ping = (await pingRes.json()) as {
+              ok?: boolean;
+              service?: string;
+              authenticated?: boolean;
+            };
+            if (ping.ok && ping.service === 'cure-mobile-bridge' && ping.authenticated) {
+              set({ connectionMode: 'lan', activeSyncTab: 'lan', syncStatus: 'synced' });
+              const { flushed, remaining } = await flushLanOutboxQueue(apiFetch);
+              set({ pendingOutboxCount: remaining });
+              await get().refreshSnapshot();
+              if (flushed > 0) {
+                get().showBanner({ message: `已自动同步 ${flushed} 条离线修改` });
+              }
+              connectLanLiveUpdates(lanBase, token);
+              return;
+            }
+            if (ping.ok && ping.service === 'cure-mobile-bridge' && !ping.authenticated) {
+              set({ connectionMode: 'auth-required', activeSyncTab: 'lan' });
+              return;
+            }
           }
+        } catch {
+          // LAN bridge unreachable -> check sync-server or cached offline
         }
-      } catch {
-        // Offline
+      }
+
+      if (!isNativeMobileRuntime()) {
+        try {
+          const healthRes = await fetch('/health');
+          if (healthRes.ok) {
+            const h = (await healthRes.json()) as { service?: string };
+            if (h.service === 'cure-sync-server') {
+              set({
+                hostedOnSyncServer: true,
+                connectionMode: cachedVault ? 'offline' : 'demo',
+                syncSettingsOpen: !cachedVault
+              });
+              if (!cachedVault) get().enterDemoMode();
+              return;
+            }
+          }
+        } catch {
+          // Offline
+        }
       }
 
       if (cachedVault && (cachedVault.desks.length > 0 || cachedVault.leaves.length > 0)) {
@@ -307,103 +361,6 @@ export const useMobileStore = create<MobileState>((set, get) => {
       }
 
       get().enterDemoMode();
-    },
-
-    pairWithToken: async (nextToken: string) => {
-      const cleaned = nextToken.trim();
-      if (!cleaned) return false;
-      try {
-        const res = await fetch('/api/mobile/pair', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token: cleaned })
-        });
-        if (!res.ok) return false;
-        localStorage.setItem(TOKEN_STORAGE_KEY, cleaned);
-        set({ token: cleaned, connectionMode: 'lan', syncStatus: 'synced' });
-        await get().refreshSnapshot();
-        connectSse(cleaned, () => {
-          void get().refreshSnapshot();
-        });
-        return true;
-      } catch {
-        return false;
-      }
-    },
-
-    testCloudServer: (serverUrl) => cloudClient.testConnection(serverUrl),
-
-    connectCloudSync: async ({ mode, serverUrl, username, password }) => {
-      try {
-        const deviceId = getOrCreateDeviceId();
-        const session = await cloudClient.authenticate({
-          mode,
-          serverUrl,
-          username,
-          password,
-          deviceId,
-          deviceName: 'Cure 手机端'
-        });
-        if (cachedMeta.syncTargetKey !== session.syncTargetKey) {
-          await offlineVaultCache.saveCloudOutbox([]);
-          const empty = createEmptyCachedVault(session.syncTargetKey);
-          applyVaultRecord(empty);
-          await offlineVaultCache.saveVault(empty);
-        }
-        await offlineVaultCache.saveCloudSession(session);
-        if (eventSource) {
-          eventSource.close();
-          eventSource = null;
-        }
-        set({
-          cloudSession: session,
-          connectionMode: 'cloud',
-          syncSettingsOpen: false,
-          walletOpen: false,
-          pendingOutboxCount: 0
-        });
-        await runCloudSync();
-        cloudClient.connectStream(get().cloudSession ?? session, () => {
-          void runCloudSync();
-        });
-        get().showBanner({ message: `已连接同步服 · ${session.username}` });
-        return { ok: true };
-      } catch (err) {
-        return {
-          ok: false,
-          error: err instanceof Error ? err.message : '登录失败，请检查地址与账号密码'
-        };
-      }
-    },
-
-    disconnectCloudSync: async () => {
-      cloudClient.disconnectStream();
-      await offlineVaultCache.clearCloudSession();
-      await offlineVaultCache.saveCloudOutbox([]);
-      set({ cloudSession: null, pendingOutboxCount: 0, syncStatus: 'idle', syncError: null });
-      await get().bootstrap();
-    },
-
-    syncNow: async () => {
-      if (get().cloudSession) {
-        await runCloudSync();
-        return;
-      }
-      if (get().token) {
-        try {
-          const flushed = await flushLanOutbox();
-          await get().refreshSnapshot();
-          if (get().connectionMode === 'offline') {
-            set({ connectionMode: 'lan', syncStatus: 'synced' });
-            connectSse(get().token, () => void get().refreshSnapshot());
-          }
-          if (flushed > 0) {
-            get().showBanner({ message: `已同步 ${flushed} 条离线修改` });
-          }
-        } catch {
-          set({ syncStatus: 'offline' });
-        }
-      }
     },
 
     enterDemoMode: () => {
@@ -432,6 +389,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
         }
         if (!res.ok) return;
         const data = await res.json();
+        const lanKey = `lan|${get().lanServerUrl || 'same-origin'}`;
         const rec: CachedVaultRecord = {
           desks: data.desks ?? [],
           folios: data.folios ?? [],
@@ -442,7 +400,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
           blobs: data.blobs ?? [],
           yjsByLeaf: cachedMeta.yjsByLeaf,
           lastPulledSeq: cachedMeta.lastPulledSeq,
-          syncTargetKey: 'lan',
+          syncTargetKey: lanKey,
           updatedAt: Date.now()
         };
         applyVaultRecord(rec);
@@ -455,16 +413,27 @@ export const useMobileStore = create<MobileState>((set, get) => {
       }
     },
 
-    setActiveDesk: (deskId) => set({ activeDeskId: deskId, walletOpen: false, asideDrawerPlacementId: null }),
+    setActiveDesk: (deskId) =>
+      set({ activeDeskId: deskId, walletOpen: false, asideDrawerPlacementId: null }),
     setViewDepth: (depth) => set({ viewDepth: depth, asideDrawerPlacementId: null }),
     setWalletOpen: (open) => set({ walletOpen: open }),
     setJournalOpen: (open) => set({ journalOpen: open, walletOpen: false }),
-    setSyncSettingsOpen: (open) => set({ syncSettingsOpen: open }),
+    setSyncSettingsOpen: (open, tab) =>
+      set((s) => ({
+        syncSettingsOpen: open,
+        ...(tab ? { activeSyncTab: tab } : open ? {} : { activeSyncTab: s.activeSyncTab })
+      })),
+    setActiveSyncTab: (tab) => set({ activeSyncTab: tab }),
     setReadingLeafId: (leafId) => set({ readingLeafId: leafId }),
     setLightboxImage: (img) => set({ lightboxImage: img }),
-    openCapture: (attachToPlacementId = null) =>
-      set({ captureOpen: true, captureAttachPlacementId: attachToPlacementId }),
-    closeCapture: () => set({ captureOpen: false, captureAttachPlacementId: null }),
+    openCapture: (attachToPlacementId = null, initialMarkdown = '') =>
+      set({
+        captureOpen: true,
+        captureAttachPlacementId: attachToPlacementId,
+        captureInitialMarkdown: initialMarkdown
+      }),
+    closeCapture: () =>
+      set({ captureOpen: false, captureAttachPlacementId: null, captureInitialMarkdown: '' }),
     setEditingLeafId: (leafId) => set({ editingLeafId: leafId }),
     setAsideDrawerPlacementId: (placementId) => set({ asideDrawerPlacementId: placementId }),
     setRefilePlacementId: (placementId) => set({ refilePlacementId: placementId }),
@@ -514,6 +483,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
       set({ theme: pref });
     },
 
+    ...syncActions,
     ...cardActions
   };
 });

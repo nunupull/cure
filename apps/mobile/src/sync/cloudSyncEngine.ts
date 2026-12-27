@@ -1,41 +1,51 @@
 /**
  * First-class Cure Self-Hosted Cloud Sync Client for Mobile:
- * - Speaks the exact `@cure/sync-server` HTTP + WebSocket protocol
- * - Reconciles HLC field-level LWW clocks, staged cross-page entity fields, and Yjs CRDT updates
- * - Works over 4G/5G/Wi-Fi anywhere even when the user's PC is powered off
- * - Supports automatic single-flight JWT refresh and offline outbox queuing
+ * - Speaks the exact `@cure/sync-server` HTTP + WebSocket protocol (`?sinceSeq=`)
+ * - Supports optional zero-knowledge client-side E2EE (`AES-256-GCM` + `HMAC-SHA256` CAS blob lookup)
+ * - Verifies SHA-256 digests on every uploaded and downloaded attachment before marking synced
  */
 
-import {
-  HlcClock,
-  extractTitleFromMarkdown,
-  markdownToPlainText,
-  type Desk,
-  type Folio,
-  type Leaf,
-  type Placement,
-  type Thread
-} from '@cure/core';
+import { HlcClock } from '@cure/core';
 import {
   base64ToBytes,
   bytesToBase64,
+  computeBlobLookupId,
+  decryptPayload,
+  deriveVaultKeys,
+  encryptPayload,
+  generateSaltBase64,
+  type DerivedVaultKeys,
   type PullResponse,
   type PushResponse,
   type SequencedOp,
   type SyncOpEnvelope
 } from '@cure/sync-protocol';
-import type { MobileBlob, MobileSource } from '../store/mobileStore';
-import type { CachedVaultRecord, CloudSyncSession } from './offlineVaultCache';
+import type {
+  CachedVaultRecord,
+  CloudSyncSession,
+  MobileE2eeSessionConfig
+} from './offlineVaultCache';
 import {
   buildBase64YjsUpdateFromMarkdown,
+  collectVaultReferencedBlobs,
+  createEmptyCachedVault,
+  decodeFieldPayload,
+  encodeFieldPayload,
+  materializeSyncOps,
   reconcileBase64YjsToMarkdown
-} from './mobileYjsCodec';
+} from './syncMaterializer';
 import { safeRandomUUID, safeSha256Hex } from '../utils/ids';
+import { mobileFetch } from '../utils/mobileHttp';
 
-export { buildBase64YjsUpdateFromMarkdown, reconcileBase64YjsToMarkdown };
-
-const utf8Encoder = new TextEncoder();
-const utf8Decoder = new TextDecoder();
+export {
+  buildBase64YjsUpdateFromMarkdown,
+  collectVaultReferencedBlobs,
+  createEmptyCachedVault,
+  decodeFieldPayload,
+  encodeFieldPayload,
+  materializeSyncOps,
+  reconcileBase64YjsToMarkdown
+};
 
 export function normalizeServerUrl(raw: string): string {
   return raw.trim().replace(/\/+$/, '');
@@ -51,285 +61,53 @@ export function buildMobileSyncTargetKey(serverUrl: string, vaultId: string, use
   return `${origin}|${vaultId}|${userId}`;
 }
 
-export function encodeFieldPayload(field: string, value: unknown): string {
-  return bytesToBase64(utf8Encoder.encode(JSON.stringify({ field, value })));
-}
-
-export function decodeFieldPayload(b64: string): { field: string; value: unknown } | null {
-  try {
-    const parsed = JSON.parse(utf8Decoder.decode(base64ToBytes(b64))) as {
-      field?: unknown;
-      value?: unknown;
-    };
-    if (typeof parsed.field !== 'string' || !parsed.field) return null;
-    return { field: parsed.field, value: parsed.value };
-  } catch {
-    return null;
+export async function buildMobileE2eeConfig(params?: {
+  enabled: boolean;
+  passphrase?: string;
+  salt?: string;
+}): Promise<MobileE2eeSessionConfig | undefined> {
+  if (!params?.enabled) return undefined;
+  const passphrase = (params.passphrase ?? '').trim();
+  if (passphrase.length < 8) {
+    throw new Error('端到端加密口令至少需要 8 个字符');
   }
-}
-
-/* ── Deterministic HLC + Staged Cross-Page Sync Op Materializer ───────────── */
-
-export function createEmptyCachedVault(syncTargetKey: string | null = null): CachedVaultRecord {
+  const salt = (params.salt ?? '').trim() || generateSaltBase64();
+  const keys = await deriveVaultKeys(passphrase, salt);
   return {
-    desks: [],
-    folios: [],
-    placements: [],
-    threads: [],
-    leaves: [],
-    sources: [],
-    blobs: [],
-    fieldClocks: {},
-    stagedFields: {},
-    yjsByLeaf: {},
-    lastPulledSeq: 0,
-    syncTargetKey,
-    updatedAt: Date.now()
+    enabled: true,
+    passphrase,
+    salt,
+    keyId: keys.keyId
   };
 }
-
-function toRecordMap<T extends { id: string }>(arr: T[]): Map<string, T> {
-  return new Map(arr.map((x) => [x.id, { ...x }]));
-}
-
-export function materializeSyncOps(
-  base: CachedVaultRecord,
-  ops: ReadonlyArray<SequencedOp>
-): CachedVaultRecord {
-  const desks = toRecordMap(base.desks);
-  const folios = toRecordMap(base.folios);
-  const placements = toRecordMap(base.placements);
-  const threads = toRecordMap(base.threads);
-  const leaves = toRecordMap(base.leaves);
-  const sources = toRecordMap(base.sources);
-  const blobs = toRecordMap(base.blobs);
-
-  const fieldClocks: Record<string, string> = { ...(base.fieldClocks ?? {}) };
-  const staged: Record<string, Record<string, unknown>> = {};
-  for (const [k, v] of Object.entries(base.stagedFields ?? {})) {
-    staged[k] = { ...v };
-  }
-  const yjsByLeaf: Record<string, string[]> = {};
-  for (const [lid, list] of Object.entries(base.yjsByLeaf ?? {})) {
-    yjsByLeaf[lid] = [...list];
-  }
-  const touchedYjsLeaves = new Set<string>();
-
-  let maxSeq = base.lastPulledSeq ?? 0;
-
-  for (const op of ops) {
-    if (op.seq > maxSeq) maxSeq = op.seq;
-    if (op.encryptionMode !== 'none') continue;
-
-    if (op.kind === 'yjs_update' || op.kind === 'yjs_snapshot') {
-      const list = yjsByLeaf[op.entityId] ?? [];
-      if (!list.includes(op.payload)) {
-        list.push(op.payload);
-        yjsByLeaf[op.entityId] = list;
-        touchedYjsLeaves.add(op.entityId);
-      }
-      continue;
-    }
-
-    const decoded = decodeFieldPayload(op.payload);
-    if (!decoded) continue;
-    const { field, value } = decoded;
-    const clockKey = `${op.entityType}:${op.entityId}:${field}`;
-    const prevHlc = fieldClocks[clockKey];
-    if (prevHlc && prevHlc >= op.hlc) continue;
-    fieldClocks[clockKey] = op.hlc;
-
-    const stageKey = `${op.entityType}:${op.entityId}`;
-    const bag = (staged[stageKey] ??= {});
-    bag[field] = value;
-
-    const now = op.serverTime || Date.now();
-
-    if (op.entityType === 'desk') {
-      const cur = desks.get(op.entityId) ?? {
-        id: op.entityId,
-        title: '未命名白板',
-        flowMode: 'spatial',
-        parentDeskId: null,
-        viewport: { x: 40, y: 20, zoom: 0.88 },
-        createdAt: now,
-        updatedAt: now,
-        deletedAtHlc: null
-      };
-      Object.assign(cur, bag);
-      desks.set(op.entityId, cur);
-      delete staged[stageKey];
-    } else if (op.entityType === 'leaf') {
-      const cur = leaves.get(op.entityId) ?? {
-        id: op.entityId,
-        title: '未命名卡片',
-        plainText: '',
-        contentMd: '',
-        tags: [],
-        status: 'note',
-        sourceId: null,
-        sourcePage: null,
-        sourceAnnotationId: null,
-        daybookDate: null,
-        createdBy: 'user',
-        kind: 'note',
-        widgetCode: '',
-        widgetData: {},
-        createdAt: now,
-        updatedAt: now,
-        deletedAtHlc: null
-      };
-      Object.assign(cur, bag);
-      if (typeof cur.contentMd === 'string' && !cur.plainText) {
-        cur.plainText = markdownToPlainText(cur.contentMd);
-      }
-      leaves.set(op.entityId, cur);
-      delete staged[stageKey];
-    } else if (op.entityType === 'folio') {
-      const existing = folios.get(op.entityId);
-      if (existing) {
-        Object.assign(existing, bag);
-        delete staged[stageKey];
-      } else if (typeof bag.deskId === 'string' && bag.deskId) {
-        const next: Folio = {
-          id: op.entityId,
-          deskId: String(bag.deskId),
-          parentFolioId: (bag.parentFolioId as string | null) ?? null,
-          title: String(bag.title ?? '新分组'),
-          tint: (bag.tint as Folio['tint']) ?? 'default',
-          x: Number(bag.x ?? 80),
-          y: Number(bag.y ?? 80),
-          width: Number(bag.width ?? 760),
-          height: Number(bag.height ?? 380),
-          isCollapsed: Boolean(bag.isCollapsed),
-          orderKey: String(bag.orderKey ?? 'a0'),
-          zIndex: Number(bag.zIndex ?? 1),
-          deletedAtHlc: (bag.deletedAtHlc as string | null) ?? null
-        };
-        folios.set(op.entityId, next);
-        delete staged[stageKey];
-      }
-    } else if (op.entityType === 'placement') {
-      const existing = placements.get(op.entityId);
-      if (existing) {
-        Object.assign(existing, bag);
-        delete staged[stageKey];
-      } else if (typeof bag.deskId === 'string' && typeof bag.leafId === 'string') {
-        const next: Placement = {
-          id: op.entityId,
-          deskId: String(bag.deskId),
-          leafId: String(bag.leafId),
-          folioId: (bag.folioId as string | null) ?? null,
-          x: Number(bag.x ?? 100),
-          y: Number(bag.y ?? 100),
-          width: Number(bag.width ?? 340),
-          height: Number(bag.height ?? 220),
-          isAutoHeight: bag.isAutoHeight === undefined ? true : Boolean(bag.isAutoHeight),
-          isFolded: Boolean(bag.isFolded),
-          tint: (bag.tint as Placement['tint']) ?? 'default',
-          flowRole: (bag.flowRole as Placement['flowRole']) ?? 'body',
-          orderKey: String(bag.orderKey ?? 'a0'),
-          bridgeNote: String(bag.bridgeNote ?? ''),
-          headingShift: Number(bag.headingShift ?? 0),
-          zIndex: Number(bag.zIndex ?? 10),
-          deletedAtHlc: (bag.deletedAtHlc as string | null) ?? null
-        };
-        placements.set(op.entityId, next);
-        delete staged[stageKey];
-      }
-    } else if (op.entityType === 'thread') {
-      const existing = threads.get(op.entityId);
-      if (existing) {
-        Object.assign(existing, bag);
-        delete staged[stageKey];
-      } else if (
-        typeof bag.deskId === 'string' &&
-        typeof bag.fromId === 'string' &&
-        typeof bag.toId === 'string'
-      ) {
-        const next: Thread = {
-          id: op.entityId,
-          deskId: String(bag.deskId),
-          kind: bag.kind === 'spine' ? 'spine' : 'reference',
-          fromType: bag.fromType === 'folio' ? 'folio' : 'placement',
-          fromId: String(bag.fromId),
-          fromSide: (bag.fromSide as Thread['fromSide']) ?? 'right',
-          toType: bag.toType === 'folio' ? 'folio' : 'placement',
-          toId: String(bag.toId),
-          toSide: (bag.toSide as Thread['toSide']) ?? 'left',
-          routeStyle: (bag.routeStyle as Thread['routeStyle']) ?? 'curve',
-          label: String(bag.label ?? ''),
-          tint: (bag.tint as Thread['tint']) ?? 'default',
-          controlPoints: Array.isArray(bag.controlPoints) ? bag.controlPoints : [],
-          deletedAtHlc: (bag.deletedAtHlc as string | null) ?? null
-        };
-        threads.set(op.entityId, next);
-        delete staged[stageKey];
-      }
-    } else if (op.entityType === 'source') {
-      const cur = sources.get(op.entityId) ?? {
-        id: op.entityId,
-        kind: 'pdf',
-        title: '未命名文献',
-        url: null,
-        blobId: null,
-        excerpt: '',
-        pageCount: 0,
-        author: '',
-        siteName: ''
-      };
-      Object.assign(cur, bag);
-      sources.set(op.entityId, cur);
-      delete staged[stageKey];
-    }
-  }
-
-  // Reconcile any newly updated Yjs CRDT docs back into leaf Markdown so mobile sees real-time desktop edits
-  for (const leafId of touchedYjsLeaves) {
-    const leaf = leaves.get(leafId);
-    const list = yjsByLeaf[leafId];
-    if (!leaf || !list?.length) continue;
-    const reconciled = reconcileBase64YjsToMarkdown(list);
-    if (reconciled) {
-      leaf.contentMd = reconciled;
-      leaf.plainText = markdownToPlainText(reconciled);
-      leaf.title = extractTitleFromMarkdown(reconciled, leaf.title);
-    }
-  }
-
-  return {
-    desks: [...desks.values()].filter((d) => !d.deletedAtHlc),
-    folios: [...folios.values()].filter((f) => !f.deletedAtHlc),
-    placements: [...placements.values()].filter((p) => !p.deletedAtHlc),
-    threads: [...threads.values()].filter((t) => !t.deletedAtHlc),
-    leaves: [...leaves.values()].filter((l) => !l.deletedAtHlc),
-    sources: [...sources.values()],
-    blobs: [...blobs.values()],
-    fieldClocks,
-    stagedFields: staged,
-    yjsByLeaf,
-    lastPulledSeq: maxSeq,
-    syncTargetKey: base.syncTargetKey ?? null,
-    updatedAt: Date.now()
-  };
-}
-
-/* ── Mobile Cloud Sync HTTP + WebSocket Transport ─────────────────────────── */
 
 export class MobileCloudSyncClient {
   private clock: HlcClock;
   private refreshPromise: Promise<CloudSyncSession | null> | null = null;
+  private cachedKeys: { cacheKey: string; keys: DerivedVaultKeys } | null = null;
   private ws: WebSocket | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private fetchImpl: typeof fetch;
 
   constructor(deviceId?: string, fetchImpl?: typeof fetch) {
     this.clock = new HlcClock(deviceId ?? `mob-${safeRandomUUID().slice(0, 8)}`);
-    this.fetchImpl = fetchImpl ?? ((...args) => fetch(...args));
+    this.fetchImpl = fetchImpl ?? ((...args) => mobileFetch(...args));
   }
 
   tickHlc(): string {
     return this.clock.tick();
+  }
+
+  private async getSessionKeys(session: CloudSyncSession): Promise<DerivedVaultKeys | null> {
+    const cfg = session.e2ee;
+    if (!cfg?.enabled || !cfg.passphrase || !cfg.salt) return null;
+    const cacheKey = `${cfg.passphrase}\0${cfg.salt}`;
+    if (this.cachedKeys && this.cachedKeys.cacheKey === cacheKey) {
+      return this.cachedKeys.keys;
+    }
+    const keys = await deriveVaultKeys(cfg.passphrase, cfg.salt);
+    this.cachedKeys = { cacheKey, keys };
+    return keys;
   }
 
   makeFieldOps(
@@ -368,7 +146,9 @@ export class MobileCloudSyncClient {
     };
   }
 
-  async testConnection(rawUrl: string): Promise<{ ok: boolean; latencyMs: number; error?: string }> {
+  async testConnection(
+    rawUrl: string
+  ): Promise<{ ok: boolean; latencyMs: number; serverVersion?: string; error?: string }> {
     const base = normalizeServerUrl(rawUrl);
     if (!/^https?:\/\//i.test(base)) {
       return { ok: false, latencyMs: 0, error: '地址需以 http:// 或 https:// 开头' };
@@ -378,9 +158,16 @@ export class MobileCloudSyncClient {
       const res = await this.fetchImpl(`${base}/health`, { method: 'GET' });
       const latencyMs = Math.max(1, Date.now() - start);
       if (!res.ok) return { ok: false, latencyMs, error: `HTTP ${res.status}` };
-      return { ok: true, latencyMs };
+      const body = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        version?: string;
+      } | null;
+      if (body && body.ok === false) {
+        return { ok: false, latencyMs, error: '服务健康检查返回异常' };
+      }
+      return { ok: true, latencyMs, serverVersion: body?.version };
     } catch {
-      return { ok: false, latencyMs: Date.now() - start, error: '无法连接到服务器' };
+      return { ok: false, latencyMs: Math.max(1, Date.now() - start), error: '无法连接到服务器，请检查地址与端口' };
     }
   }
 
@@ -391,8 +178,10 @@ export class MobileCloudSyncClient {
     password: string;
     deviceId: string;
     deviceName?: string;
+    e2ee?: { enabled: boolean; passphrase?: string; salt?: string };
   }): Promise<CloudSyncSession> {
     const base = normalizeServerUrl(params.serverUrl);
+    const e2eeConfig = await buildMobileE2eeConfig(params.e2ee);
     const endpoint = params.mode === 'register' ? '/v1/auth/register' : '/v1/auth/login';
     const res = await this.fetchImpl(`${base}${endpoint}`, {
       method: 'POST',
@@ -423,7 +212,8 @@ export class MobileCloudSyncClient {
       deviceId: params.deviceId,
       accessToken: data.accessToken,
       refreshToken: data.refreshToken,
-      syncTargetKey
+      syncTargetKey,
+      ...(e2eeConfig ? { e2ee: e2eeConfig } : {})
     };
   }
 
@@ -493,10 +283,26 @@ export class MobileCloudSyncClient {
     onSessionUpdated?: (next: CloudSyncSession) => void
   ): Promise<{ pushedCount: number; latestSeq: number; session: CloudSyncSession }> {
     let activeSession = session;
+    const keys = await this.getSessionKeys(activeSession);
     let latestSeq = 0;
     let pushedCount = 0;
     for (let i = 0; i < ops.length; i += 100) {
-      const batch = ops.slice(i, i + 100);
+      const rawBatch = ops.slice(i, i + 100);
+      const batch = keys
+        ? await Promise.all(
+            rawBatch.map(async (op) => {
+              if (op.encryptionMode === 'e2ee') return op;
+              const enc = await encryptPayload(keys.encKey, base64ToBytes(op.payload));
+              return {
+                ...op,
+                encryptionMode: 'e2ee' as const,
+                keyId: keys.keyId,
+                nonce: enc.nonce,
+                payload: enc.ciphertext
+              };
+            })
+          )
+        : rawBatch;
       const { res, session: next } = await this.authedFetch(
         activeSession,
         `/v1/vaults/${encodeURIComponent(activeSession.vaultId)}/push`,
@@ -509,13 +315,51 @@ export class MobileCloudSyncClient {
       );
       activeSession = next;
       if (!res.ok) {
-        throw new Error(`push_failed_${res.status}`);
+        throw new Error(`推送同步记录失败 (HTTP ${res.status})`);
       }
       const data = (await res.json()) as PushResponse;
       pushedCount += batch.length;
       latestSeq = Math.max(latestSeq, data.latestSeq);
     }
     return { pushedCount, latestSeq, session: activeSession };
+  }
+
+  private async decryptBatchOps(
+    session: CloudSyncSession,
+    ops: ReadonlyArray<SequencedOp>
+  ): Promise<SequencedOp[]> {
+    const hasEncrypted = ops.some((o) => o.encryptionMode === 'e2ee');
+    if (!hasEncrypted) return [...ops];
+    const keys = await this.getSessionKeys(session);
+    if (!keys) {
+      throw new Error('远端文库已开启端到端加密，请在同步设置中开启加密并填写一致的口令与盐值');
+    }
+    const out: SequencedOp[] = [];
+    for (const op of ops) {
+      if (op.encryptionMode === 'e2ee') {
+        if (!op.nonce) {
+          throw new Error('远端加密记录缺少随机数参数，无法解密');
+        }
+        if (op.keyId && op.keyId !== keys.keyId) {
+          throw new Error(`加密盐值或口令不匹配（远端指纹 ${op.keyId}，本机 ${keys.keyId}）`);
+        }
+        try {
+          const plain = await decryptPayload(keys.encKey, op.nonce, op.payload);
+          out.push({
+            ...op,
+            encryptionMode: 'none',
+            keyId: null,
+            nonce: null,
+            payload: bytesToBase64(plain)
+          });
+        } catch {
+          throw new Error('端到端加密口令不正确，无法解密远端数据');
+        }
+      } else {
+        out.push(op);
+      }
+    }
+    return out;
   }
 
   async pullAllIncremental(
@@ -536,29 +380,35 @@ export class MobileCloudSyncClient {
     while (hasMore) {
       const { res, session: next } = await this.authedFetch(
         activeSession,
-        `/v1/vaults/${encodeURIComponent(activeSession.vaultId)}/pull?afterSeq=${cursor}&limit=400`,
+        `/v1/vaults/${encodeURIComponent(activeSession.vaultId)}/pull?sinceSeq=${cursor}&limit=400`,
         { method: 'GET' },
         onSessionUpdated
       );
       activeSession = next;
       if (!res.ok) {
-        throw new Error(`pull_failed_${res.status}`);
+        throw new Error(`拉取同步记录失败 (HTTP ${res.status})`);
       }
       const data = (await res.json()) as PullResponse;
       if (data.ops.length > 0) {
-        for (const op of data.ops) {
+        const decryptedOps = await this.decryptBatchOps(activeSession, data.ops);
+        const prevCursor = cursor;
+        for (const op of decryptedOps) {
           try {
             this.clock.receive(op.hlc);
           } catch {
             // tolerate legacy HLC format
           }
         }
-        working = materializeSyncOps(working, data.ops);
+        working = materializeSyncOps(working, decryptedOps);
         cursor = working.lastPulledSeq ?? cursor;
-        totalPulled += data.ops.length;
+        totalPulled += decryptedOps.length;
+        if (cursor <= prevCursor) {
+          break;
+        }
       } else {
         cursor = Math.max(cursor, data.latestSeq);
         working = { ...working, lastPulledSeq: cursor };
+        break;
       }
       hasMore = data.hasMore && data.ops.length > 0;
     }
@@ -572,45 +422,107 @@ export class MobileCloudSyncClient {
     mime: string,
     onSessionUpdated?: (next: CloudSyncSession) => void
   ): Promise<{ blobId: string; session: CloudSyncSession }> {
-    const blobId = await safeSha256Hex(bytes);
+    const plainBlobId = await safeSha256Hex(bytes);
+    const keys = await this.getSessionKeys(session);
+    const remoteBlobId = keys ? await computeBlobLookupId(keys.macKey, plainBlobId) : plainBlobId;
 
     const head = await this.authedFetch(
       session,
-      `/v1/vaults/${encodeURIComponent(session.vaultId)}/blobs/${encodeURIComponent(blobId)}`,
-      { method: 'HEAD' },
+      `/v1/vaults/${encodeURIComponent(session.vaultId)}/blobs/${encodeURIComponent(remoteBlobId)}`,
+      { method: 'HEAD', redirect: 'manual' },
       onSessionUpdated
     );
     let active = head.session;
-    if (head.res.ok) return { blobId, session: active };
+    if (head.res.ok) return { blobId: plainBlobId, session: active };
+
+    let bodyBytes = bytes;
+    let mimeHeader = mime || 'application/octet-stream';
+    if (keys) {
+      const enc = await encryptPayload(keys.encKey, bytes);
+      const nonceBytes = base64ToBytes(enc.nonce);
+      const ctBytes = base64ToBytes(enc.ciphertext);
+      bodyBytes = new Uint8Array(nonceBytes.byteLength + ctBytes.byteLength);
+      bodyBytes.set(nonceBytes, 0);
+      bodyBytes.set(ctBytes, nonceBytes.byteLength);
+      mimeHeader = 'application/octet-stream';
+    }
+    const bodySha256 = await safeSha256Hex(bodyBytes);
 
     const put = await this.authedFetch(
       active,
-      `/v1/vaults/${encodeURIComponent(active.vaultId)}/blobs/${encodeURIComponent(blobId)}`,
+      `/v1/vaults/${encodeURIComponent(active.vaultId)}/blobs/${encodeURIComponent(remoteBlobId)}`,
       {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/octet-stream',
-          'X-Cure-Mime': mime || 'application/octet-stream'
+          'x-cure-mime': mimeHeader,
+          'x-cure-e2ee': keys ? '1' : '0',
+          'x-cure-sha256': bodySha256
         },
-        body: bytes as BodyInit,
+        body: bodyBytes as BodyInit,
         redirect: 'manual'
       },
       onSessionUpdated
     );
     active = put.session;
-    if (put.res.status === 307 || put.res.status === 302) {
+    if (put.res.status === 307 || put.res.status === 308 || put.res.status === 302) {
       const loc = put.res.headers.get('location');
-      if (!loc) throw new Error('missing_s3_redirect');
+      if (!loc) throw new Error('附件预签名重定向地址缺失');
       const s3Res = await this.fetchImpl(loc, {
         method: 'PUT',
-        headers: { 'Content-Type': mime || 'application/octet-stream' },
-        body: bytes as BodyInit
+        headers: { 'Content-Type': mimeHeader },
+        body: bodyBytes as BodyInit
       });
-      if (!s3Res.ok) throw new Error(`s3_upload_failed_${s3Res.status}`);
-      return { blobId, session: active };
+      if (!s3Res.ok) throw new Error(`对象存储上传失败 (${s3Res.status})`);
+      return { blobId: plainBlobId, session: active };
     }
-    if (!put.res.ok) throw new Error(`blob_upload_failed_${put.res.status}`);
-    return { blobId, session: active };
+    if (!put.res.ok) throw new Error(`附件上传失败 (${put.res.status})`);
+    return { blobId: plainBlobId, session: active };
+  }
+
+  async downloadBlobVerified(
+    session: CloudSyncSession,
+    plainBlobId: string,
+    onSessionUpdated?: (next: CloudSyncSession) => void
+  ): Promise<{ bytes: Uint8Array; mime: string; session: CloudSyncSession }> {
+    const normalizedId = plainBlobId.trim().toLowerCase();
+    const keys = await this.getSessionKeys(session);
+    const remoteBlobId = keys ? await computeBlobLookupId(keys.macKey, normalizedId) : normalizedId;
+
+    const getAttempt = await this.authedFetch(
+      session,
+      `/v1/vaults/${encodeURIComponent(session.vaultId)}/blobs/${encodeURIComponent(remoteBlobId)}`,
+      { method: 'GET', redirect: 'manual' },
+      onSessionUpdated
+    );
+    const active = getAttempt.session;
+    let res = getAttempt.res;
+    if (res.status === 307 || res.status === 308 || res.status === 302) {
+      const loc = res.headers.get('location');
+      if (!loc) throw new Error('附件下载重定向地址缺失');
+      res = await this.fetchImpl(loc, { method: 'GET' });
+    }
+    if (!res.ok) {
+      throw new Error(`附件下载失败 (HTTP ${res.status})`);
+    }
+
+    let bytes = new Uint8Array(await res.arrayBuffer());
+    if (keys) {
+      if (bytes.byteLength <= 12) {
+        throw new Error('加密附件数据不完整');
+      }
+      const nonce = bytes.subarray(0, 12);
+      const ct = bytes.subarray(12);
+      bytes = await decryptPayload(keys.encKey, bytesToBase64(nonce), bytesToBase64(ct));
+    }
+
+    const actualSha = await safeSha256Hex(bytes);
+    if (/^[a-f0-9]{64}$/i.test(normalizedId) && actualSha !== normalizedId) {
+      throw new Error('附件 SHA-256 摘要校验未通过');
+    }
+
+    const mime = res.headers.get('content-type') || 'application/octet-stream';
+    return { bytes, mime, session: active };
   }
 
   connectStream(session: CloudSyncSession, onWakeup: () => void): void {
