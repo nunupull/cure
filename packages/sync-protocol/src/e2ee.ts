@@ -163,3 +163,63 @@ export async function computeBlobLookupId(macKey: CryptoKey, plainBlobId: string
   const sig = await globalThis.crypto.subtle.sign('HMAC', macKey, bytes);
   return bytesToHex(new Uint8Array(sig));
 }
+
+export async function encryptSyncOpEnvelope<
+  T extends {
+    encryptionMode: 'none' | 'e2ee';
+    keyId: string | null;
+    nonce: string | null;
+    payload: string;
+  }
+>(op: T, keys: DerivedVaultKeys): Promise<T> {
+  if (op.encryptionMode === 'e2ee') return op;
+  const enc = await encryptPayload(keys.encKey, base64ToBytes(op.payload));
+  return {
+    ...op,
+    encryptionMode: 'e2ee',
+    keyId: keys.keyId,
+    nonce: enc.nonce,
+    payload: enc.ciphertext
+  };
+}
+
+/**
+ * Atomically validate and decrypt a batch of `SyncOpEnvelope` / `SequencedOp` records.
+ * If ANY op is encrypted and `keys` is missing, `keyId` mismatches, or AES-GCM authentication
+ * fails, throws BEFORE returning any op so callers never advance cursors past undecrypted ops.
+ */
+export async function decryptSyncOpBatch<
+  T extends {
+    encryptionMode: 'none' | 'e2ee';
+    keyId: string | null;
+    nonce: string | null;
+    payload: string;
+  }
+>(ops: readonly T[], keys: DerivedVaultKeys | null): Promise<T[]> {
+  const out: T[] = [];
+  for (const op of ops) {
+    if (op.encryptionMode === 'e2ee') {
+      if (!keys || !op.nonce) {
+        throw new Error('远端包含端到端加密记录，请先输入加密口令后再同步');
+      }
+      if (op.keyId && op.keyId !== keys.keyId) {
+        throw new Error(`加密口令或盐值不匹配（远端指纹 ${op.keyId}，本机指纹 ${keys.keyId}）`);
+      }
+      try {
+        const plain = await decryptPayload(keys.encKey, op.nonce, op.payload);
+        out.push({
+          ...op,
+          encryptionMode: 'none',
+          keyId: null,
+          nonce: null,
+          payload: bytesToBase64(plain)
+        });
+      } catch {
+        throw new Error('端到端加密口令不正确或远端密文校验失败');
+      }
+    } else {
+      out.push(op);
+    }
+  }
+  return out;
+}

@@ -22,6 +22,39 @@ export const SyncOpEnvelopeSchema = z.object({
   payload: z.string() // base64
 });
 export type SyncOpEnvelope = z.infer<typeof SyncOpEnvelopeSchema>;
+export const SyncPushOpSchema = SyncOpEnvelopeSchema;
+export type SyncPushOp = SyncOpEnvelope;
+
+/**
+ * Normalize a Cure Sync Server URL and bind `(normalizedServerUrl, vaultId, userIdentity)`
+ * into a deterministic target isolation key compatible with existing `vault_meta.sync_target_key`.
+ */
+export function normalizeCureServerUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    throw new Error('同步服务器地址不能为空');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('同步服务器地址格式无效');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('同步服务器地址必须以 http:// 或 https:// 开头');
+  }
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.origin}${cleanPath}`;
+}
+
+export function buildSyncTargetKey(serverUrl: string, vaultId: string, userIdentity: string): string {
+  const base = normalizeCureServerUrl(serverUrl);
+  const cleanVaultId = vaultId.trim();
+  const cleanUser = userIdentity.trim();
+  if (!cleanVaultId) throw new Error('文库标识 vaultId 不能为空');
+  if (!cleanUser) throw new Error('用户标识不能为空');
+  return `${base}|${cleanVaultId}|${cleanUser}`;
+}
 
 export const FieldDeltaPayloadSchema = z.object({
   field: z.string().min(1).max(64),

@@ -1,21 +1,53 @@
+# Cure 自托管同步服务端容器编排配置
+# 使用步骤：
+#   1. 复制同目录下的 .env.example 为 .env，并填写随机生成的 CURE_JWT_SECRET
+#   2. 执行 docker compose up -d 启动服务（或从源码构建：docker compose up -d --build）
+
 services:
   cure-sync:
+    image: ghcr.io/nunupull/cure-sync-server:latest
     build:
       context: ../..
       dockerfile: apps/sync-server/Dockerfile
     container_name: cure-sync
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8787:8787"
+      # 若置于本机 Caddy / Nginx 反向代理之后，可将 CURE_BIND_ADDR 设为 127.0.0.1:8787
+      - "${CURE_BIND_ADDR:-8787}:8787"
     environment:
-      PORT: 8787
-      CURE_DATA_DIR: /data
-      # Generate with: openssl rand -hex 32
-      CURE_JWT_SECRET: ${CURE_JWT_SECRET:?Set CURE_JWT_SECRET in .env}
-      # Set to false after creating your own account
-      CURE_ALLOW_SIGNUP: ${CURE_ALLOW_SIGNUP:-true}
+      PORT: "8787"
+      CURE_DATA_DIR: "/data"
+      # 生成随机 32 字节密钥：openssl rand -hex 32
+      CURE_JWT_SECRET: "${CURE_JWT_SECRET:?请在 .env 中配置随机生成的 CURE_JWT_SECRET}"
+      # 完成个人账号注册后可改为 false，锁定公开新用户注册
+      CURE_ALLOW_SIGNUP: "${CURE_ALLOW_SIGNUP:-true}"
+      # 若通过公开 HTTPS 域名提供服务，可限制允许的跨域来源（留空默认自适应放行）
+      CURE_CORS_ORIGIN: "${CURE_CORS_ORIGIN:-}"
+      # 单个 PDF / 媒体附件最大字节数（默认 256 MiB = 268435456）
+      CURE_MAX_BLOB_BYTES: "${CURE_MAX_BLOB_BYTES:-268435456}"
+      # 可选：S3 兼容对象存储冷分层直传（Cloudflare R2 / MinIO / AWS S3 / Backblaze B2）
+      # 配置下方四个必填项后，附件上传下载将通过 307 预签名地址直连对象存储，不占容器本地磁盘：
+      # CURE_S3_ENDPOINT: "${CURE_S3_ENDPOINT:-}"
+      # CURE_S3_BUCKET: "${CURE_S3_BUCKET:-}"
+      # CURE_S3_REGION: "${CURE_S3_REGION:-auto}"
+      # CURE_S3_ACCESS_KEY_ID: "${CURE_S3_ACCESS_KEY_ID:-}"
+      # CURE_S3_SECRET_ACCESS_KEY: "${CURE_S3_SECRET_ACCESS_KEY:-}"
+      # CURE_S3_FORCE_PATH_STYLE: "${CURE_S3_FORCE_PATH_STYLE:-true}"
+      # CURE_S3_KEY_PREFIX: "${CURE_S3_KEY_PREFIX:-cure-blobs/}"
     volumes:
       - cure_sync_data:/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:' + (process.env.PORT || 8787) + '/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
 
 volumes:
   cure_sync_data:

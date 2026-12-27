@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { fileURLToPath } from 'node:url';
 import Fastify, { type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
@@ -27,9 +28,24 @@ export interface ServerConfig {
   allowSignup: boolean;
   corsOrigin: string | boolean;
   maxBlobBytes: number;
+  version?: string;
   s3?: S3Config | null;
   mobileDistDir?: string | null;
 }
+
+function readSyncServerPackageVersion(): string {
+  try {
+    const pkgPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../package.json');
+    const raw = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: unknown };
+    if (typeof raw.version === 'string' && raw.version.trim()) {
+      return raw.version.trim();
+    }
+  } catch {
+    // fallback when running outside package layout
+  }
+  return '0.3.0';
+}
+const DEFAULT_SERVER_VERSION = readSyncServerPackageVersion();
 
 const MOBILE_MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -164,10 +180,16 @@ export async function createSyncServer(cfg: ServerConfig) {
     return row ?? null;
   }
 
+  const serverVersion = cfg.version?.trim() || DEFAULT_SERVER_VERSION;
+
   app.get('/health', async () => ({
     ok: true,
     service: 'cure-sync-server',
+    version: serverVersion,
     s3Enabled: Boolean(cfg.s3),
+    allowSignup: Boolean(cfg.allowSignup),
+    maxBlobBytes: cfg.maxBlobBytes,
+    wsPath: '/v1/ws',
     time: Date.now()
   }));
 
@@ -539,13 +561,15 @@ export async function createSyncServer(cfg: ServerConfig) {
       .send(fs.createReadStream(filePath));
   });
 
-  // Lightweight WebSocket wakeup stream (token passed via query or Authorization header)
-  app.get('/v1/vaults/:vaultId/stream', { websocket: true }, async (socket, req) => {
-    const { vaultId } = req.params as { vaultId: string };
+  const attachVaultStreamSocket = async (
+    socket: WsLike & { on(event: string, listener: (...args: unknown[]) => void): void },
+    req: FastifyRequest,
+    vaultId: string
+  ): Promise<void> => {
     const q = req.query as { token?: string };
     const header = req.headers.authorization;
     const rawToken = header?.startsWith('Bearer ') ? header.slice(7).trim() : q.token;
-    if (!rawToken) {
+    if (!rawToken || !vaultId) {
       socket.close(4001, 'unauthorized');
       return;
     }
@@ -594,6 +618,17 @@ export async function createSyncServer(cfg: ServerConfig) {
       set?.delete(subEntry);
       if (set?.size === 0) subscribers.delete(vaultId);
     });
+  };
+
+  // Lightweight WebSocket wakeup stream (both `/v1/vaults/:vaultId/stream` and `/v1/ws?vaultId=...`)
+  app.get('/v1/vaults/:vaultId/stream', { websocket: true }, async (socket, req) => {
+    const { vaultId } = req.params as { vaultId: string };
+    await attachVaultStreamSocket(socket, req, vaultId);
+  });
+
+  app.get('/v1/ws', { websocket: true }, async (socket, req) => {
+    const q = req.query as { vaultId?: string };
+    await attachVaultStreamSocket(socket, req, q.vaultId?.trim() ?? '');
   });
 
   const resolvedMobileDir = cfg.mobileDistDir ? path.resolve(cfg.mobileDistDir) : null;

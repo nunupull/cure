@@ -65,7 +65,8 @@ export class SyncEngine {
   cancel(): void {
     this.cancelled = true;
     this.rerunRequested = false;
-    this.setState({ status: 'idle', lastError: null });
+    this.state = { ...this.state, status: 'idle', lastError: null, batchSize: this.batchSize };
+    for (const l of this.listeners) l(this.state);
   }
 
   reportWarning(message: string): void {
@@ -74,6 +75,7 @@ export class SyncEngine {
   }
 
   private setState(patch: Partial<SyncState>): void {
+    if (this.cancelled) return;
     this.state = { ...this.state, ...patch, batchSize: this.batchSize };
     for (const l of this.listeners) l(this.state);
   }
@@ -103,6 +105,7 @@ export class SyncEngine {
             .filter((id) => !retryableIds.has(id));
           if (doneIds.length > 0) {
             await this.store.removeOutbox(doneIds);
+            if (this.cancelled) return;
           }
           this.consecutiveSuccess += 1;
           if (this.consecutiveSuccess >= 20 && this.batchSize < this.defaultBatchSize) {
@@ -110,6 +113,7 @@ export class SyncEngine {
             this.consecutiveSuccess = 0;
           }
           const remaining = await this.store.countOutbox();
+          if (this.cancelled) return;
           this.setState({ pendingCount: remaining });
           if (retryableIds.size === batch.length) break;
         } catch (err) {
@@ -127,6 +131,7 @@ export class SyncEngine {
 
       // 2. Pull incremental remote deltas until caught up
       let cursor = await this.store.getLastPulledSeq();
+      if (this.cancelled) return;
       while (!this.cancelled) {
         const res = await this.transport.pull(this.vaultId, cursor, 400);
         if (this.cancelled) return;
@@ -135,29 +140,37 @@ export class SyncEngine {
           if (this.cancelled) return;
           cursor = res.ops[res.ops.length - 1]!.seq;
           await this.store.setLastPulledSeq(cursor);
+          if (this.cancelled) return;
         } else if (res.latestSeq > cursor) {
           cursor = res.latestSeq;
           await this.store.setLastPulledSeq(cursor);
+          if (this.cancelled) return;
         }
         if (!res.hasMore) break;
       }
 
       if (this.cancelled) return;
+      const finalPending = await this.store.countOutbox();
+      if (this.cancelled) return;
 
       this.setState({
         status: 'synced',
-        pendingCount: await this.store.countOutbox(),
+        pendingCount: finalPending,
         lastSyncedAt: Date.now(),
         lastError: null
       });
     } catch (err) {
       if (this.cancelled) return;
       const msg = err instanceof Error ? err.message : String(err);
-      const isOffline = /fetch failed|network|ECONNREFUSED|ENOTFOUND|abort/i.test(msg);
+      const isOffline = /fetch failed|network|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|502|503|504|abort/i.test(
+        msg
+      );
+      const pending = await this.store.countOutbox().catch(() => this.state.pendingCount);
+      if (this.cancelled) return;
       this.setState({
         status: isOffline ? 'offline' : 'error',
         lastError: msg,
-        pendingCount: await this.store.countOutbox().catch(() => this.state.pendingCount)
+        pendingCount: pending
       });
     } finally {
       this.running = false;

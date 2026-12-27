@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { diagnoseCureSyncServer } from '@cure/sync-protocol';
 import { parseS3ConfigFromEnv, presignS3Url, type S3Config } from '../s3.ts';
 import { createSyncServer } from '../server.ts';
 
@@ -37,8 +38,31 @@ describe('@cure/sync-server end-to-end HTTP', { timeout: 25_000 }, () => {
     try {
       const health = await app.inject({ method: 'GET', url: '/health' });
       expect(health.statusCode).toBe(200);
-      expect(health.json().ok).toBe(true);
-      expect(health.json().s3Enabled).toBe(false);
+      const healthBody = health.json();
+      expect(healthBody.ok).toBe(true);
+      expect(healthBody.s3Enabled).toBe(false);
+      expect(typeof healthBody.version).toBe('string');
+      expect(healthBody.version).toMatch(/^\d+\.\d+\.\d+/);
+      expect(healthBody.allowSignup).toBe(false);
+      expect(healthBody.maxBlobBytes).toBe(1024 * 1024);
+      expect(healthBody.wsPath).toBe('/v1/ws');
+
+      // Verify diagnoseCureSyncServer end-to-end against real /health response
+      const diag = await diagnoseCureSyncServer('http://127.0.0.1:8787', async (input) => {
+        const u = new URL(String(input));
+        const res = await app.inject({ method: 'GET', url: u.pathname });
+        return new Response(res.body, {
+          status: res.statusCode,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      });
+      expect(diag.ok).toBe(true);
+      expect(diag.serverVersion).toBe(healthBody.version);
+      expect(diag.allowSignup).toBe(false);
+      expect(diag.maxBlobBytes).toBe(1024 * 1024);
+      expect(diag.wsPath).toBe('/v1/ws');
+      expect(diag.humanMessage).toContain('已锁定新用户注册');
+      expect(diag.humanMessage).toContain('单附件上限 1 MB');
 
       // Register first owner
       const reg = await app.inject({
