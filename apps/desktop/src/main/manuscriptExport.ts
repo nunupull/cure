@@ -279,10 +279,22 @@ function parseInlines(src: string): InlineNode[] {
     if (ch === '[' && src[i + 1] === '[') {
       const cw = src.indexOf(']]', i + 2);
       if (cw !== -1) {
-        const p = parseWikiLinkTarget(src.slice(i + 2, cw));
+        const p = parseWikiLinkTarget(src.slice(i + 2, cw).replace(/\\\|/g, '|'));
         const label = p.alias ?? (p.title && p.section ? `${p.title} · ${p.section}` : p.title || p.section || '');
         if (label) { buf += label; i = cw + 2; continue; }
       }
+    }
+    if ((ch === 'h' || ch === 'H') && /^https?:\/\//i.test(src.slice(i, i + 8))) {
+      const um = /^https?:\/\/[^\s<>)\]]+/i.exec(src.slice(i));
+      if (um) {
+        const rawUrl = um[0].replace(/[.,;!?，。；]+$/, '');
+        const safe = sanitizeExternalHref(rawUrl);
+        if (safe) { flush(); nodes.push({ type: 'link', children: [{ type: 'text', value: rawUrl }], url: safe }); i += rawUrl.length; continue; }
+      }
+    }
+    if ((ch === 'D' || ch === 'd' || ch === '1') && /^(?:DOI:\s*)?10\.\d{4,9}\/\S+/i.test(src.slice(i))) {
+      const dm = /^(?:DOI:\s*)?10\.\d{4,9}\/[^\s<>)\]]+/i.exec(src.slice(i));
+      if (dm) { const tok = dm[0].replace(/[.,;!?，。；]+$/, ''); buf += tok; i += tok.length; continue; }
     }
     let matched = false;
     for (const d of EMPH_DELIMS) {
@@ -498,6 +510,11 @@ function buildAsideFootnoteRuns(ctx: DocxBuildContext, aside: ManuscriptExportAs
     else if (b.type === 'list') b.items.forEach((it, idx) => segs.push(`<w:r><w:t xml:space="preserve">${escapeXml(b.ordered ? `${idx + 1}. ` : '• ')}</w:t></w:r>${renderDocxInlines(ctx, it, {}, false)}`));
     else if (b.type === 'codeBlock') segs.push(`<w:r>${docxRunProps({ code: true })}<w:t xml:space="preserve">${escapeXml(b.code.replace(/\n+/g, ' '))}</w:t></w:r>`);
     else if (b.type === 'mathBlock') segs.push(`<w:r>${docxRunProps({ math: true })}<w:t xml:space="preserve">${escapeXml(b.latex)}</w:t></w:r>`);
+    else if (b.type === 'table') {
+      const pipe = '<w:r><w:t xml:space="preserve"> | </w:t></w:r>', semi = '<w:r><w:t xml:space="preserve"> ； </w:t></w:r>';
+      const tRows = [b.header.map((c) => renderDocxInlines(ctx, c, { bold: true }, false)).join(pipe), ...b.rows.map((r) => r.map((c) => renderDocxInlines(ctx, c, {}, false)).join(pipe))];
+      segs.push(tRows.join(semi));
+    }
   }
   if (segs.length > 0) runs.push(segs.join('<w:r><w:t xml:space="preserve"> </w:t></w:r>'));
   if (aside.citation) runs.push(`<w:r><w:t xml:space="preserve">（${escapeXml(formatCitationText(aside.citation))}）</w:t></w:r>`);
@@ -650,12 +667,7 @@ function buildEditorialCss(hasAnyAsides: boolean): string {
 
 export function exportManuscriptHtml(input: ManuscriptExportInput): string {
   const doc = normalizeExportInput(input);
-  const ctx: HtmlMediaContext = {
-    resolveBlob: createBlobResolver(input.blobsDir, doc.blobsMap),
-    maxSingleBytes: Math.max(1024, input.maxInlineImageBytes ?? DEFAULT_MAX_INLINE_IMAGE_BYTES),
-    maxTotalBytes: Math.max(1024, input.maxTotalInlineBytes ?? DEFAULT_MAX_TOTAL_INLINE_BYTES),
-    usedInlineBytes: 0, dataUriByBlobId: new Map()
-  };
+  const ctx: HtmlMediaContext = { resolveBlob: createBlobResolver(input.blobsDir, doc.blobsMap), maxSingleBytes: Math.max(1024, input.maxInlineImageBytes ?? DEFAULT_MAX_INLINE_IMAGE_BYTES), maxTotalBytes: Math.max(1024, input.maxTotalInlineBytes ?? DEFAULT_MAX_TOTAL_INLINE_BYTES), usedInlineBytes: 0, dataUriByBlobId: new Map() };
   const hasAnyAsides = doc.sections.some((s) => s.cards.some((c) => c.asides.length > 0));
   let asideNum = 0;
   const sectionHtml = doc.sections.map((sec) => {
@@ -670,9 +682,7 @@ export function exportManuscriptHtml(input: ManuscriptExportInput): string {
     }).join('\n');
     return `<section class="cure-section">${secHeader}\n${rows}</section>`;
   }).join('\n');
-  const bibHtml = doc.bibliography.length > 0
-    ? `\n    <section class="cure-section cure-bibliography"><h2 class="cure-sec-heading">参考文献</h2>${doc.bibliography.map((e) => `<p class="cure-bib-item">${renderHtmlInlines(ctx, parseInlines(e.formattedText))}</p>`).join('\n')}</section>`
-    : '';
+  const bibHtml = doc.bibliography.length > 0 ? `\n    <section class="cure-section cure-bibliography"><h2 class="cure-sec-heading">参考文献</h2>${doc.bibliography.map((e) => `<p class="cure-bib-item">${renderHtmlInlines(ctx, parseInlines(e.formattedText))}</p>`).join('\n')}</section>` : '';
   return `<!DOCTYPE html>\n<html lang="zh-CN">\n<head>\n  <meta charset="UTF-8"/>\n  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>\n  <title>${escapeHtml(doc.title)}</title>\n  <style>\n    ${buildEditorialCss(hasAnyAsides)}\n  </style>\n</head>\n<body>\n  <main class="cure-sheet">\n    <header class="cure-doc-header"><h1>${escapeHtml(doc.title)}</h1></header>\n    ${sectionHtml}${bibHtml}\n  </main>\n</body>\n</html>\n`;
 }
 
@@ -706,7 +716,18 @@ export function exportManuscriptPlainMarkdown(input: ManuscriptExportInput): str
 }
 
 const BIBTEX_ENTRY_TYPES: Readonly<Record<string, string>> = { article: 'article', inproceedings: 'inproceedings', book: 'book', thesis: 'phdthesis', report: 'techreport', webpage: 'online', misc: 'misc' };
-const escBibField = (v: string): string => stripInvalidXmlChars(v).replace(/[{}]/g, '').replace(/\s+/g, ' ').trim();
+function escBibField(v: string): string {
+  const s = stripInvalidXmlChars(v).replace(/\s+/g, ' ').trim();
+  if (!s.includes('{') && !s.includes('}')) return s;
+  const drop = new Set<number>(), openStack: number[] = [];
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '\\' && i + 1 < s.length) { i += 1; continue; }
+    if (s[i] === '{') openStack.push(i);
+    else if (s[i] === '}') { if (openStack.length > 0) openStack.pop(); else drop.add(i); }
+  }
+  for (const idx of openStack) drop.add(idx);
+  return drop.size === 0 ? s : [...s].filter((_, idx) => !drop.has(idx)).join('');
+}
 
 export function serializeBibTeX(sources: EntityLookupInput<Source | ManuscriptExportSourceInfo>, opts?: { onlyCitekeys?: Iterable<string> | null; onlySourceIds?: Iterable<string> | null }): string {
   const full = [...toEntityMap(sources, 'id').values()].filter((s) => !('deletedAtHlc' in s && s.deletedAtHlc !== null && s.deletedAtHlc !== undefined)).map(toFullSource);

@@ -22,7 +22,11 @@ import {
 import { BlockMathExtension, InlineMathExtension } from './mathExtensions';
 import { recordViewCompositionEnd } from './imeGuard';
 import { CureTableExtensions } from './tableExtension';
-import { navigateToCitation } from './transclusionAndCitationBridge';
+import {
+  locateCitationClusterItemSpans,
+  navigateToCitation,
+  resolveCitationTooltip
+} from './transclusionAndCitationBridge';
 import { TransclusionBlockExtension } from './transclusionExtension';
 import {
   isElectronRuntime,
@@ -280,16 +284,18 @@ function buildWikiLinkDecorations(doc: Parameters<typeof DecorationSet.create>[0
 
     if (node.text.includes('@')) {
       for (const cl of extractInlineCitations(node.text)) {
-        const first = cl.items[0]!;
-        const from = pos + cl.index;
-        const to = from + cl.length;
-        const attrs: Record<string, string> = {
-          class: 'cure-citation-chip cure-citation-chip--editable',
-          'data-citekey': first.citekey,
-          title: `按住 Ctrl 点击打开文献 @${first.citekey}`
-        };
-        if (first.locator) attrs['data-cite-locator'] = first.locator;
-        decos.push(Decoration.inline(from, to, attrs));
+        for (const sp of locateCitationClusterItemSpans(cl)) {
+          const from = pos + cl.index + sp.relStart;
+          const to = pos + cl.index + sp.relEnd;
+          if (to <= from) continue;
+          const attrs: Record<string, string> = {
+            class: 'cure-citation-chip cure-citation-chip--editable',
+            'data-citekey': sp.item.citekey,
+            title: `按住 Ctrl 点击${resolveCitationTooltip(sp.item.citekey, sp.item.locator)}`
+          };
+          if (sp.item.locator) attrs['data-cite-locator'] = sp.item.locator;
+          decos.push(Decoration.inline(from, to, attrs));
+        }
       }
     }
   });

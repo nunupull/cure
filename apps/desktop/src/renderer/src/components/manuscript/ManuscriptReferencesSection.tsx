@@ -9,6 +9,19 @@ export interface ManuscriptReferencesSectionProps {
   dimmed?: boolean;
 }
 
+function renderReferenceFormattedSpans(formattedText: string): React.ReactNode[] {
+  const parts = formattedText.split(/(\*[^*\n]+\*)/g);
+  return parts.map((seg, idx) =>
+    seg.length >= 3 && seg.startsWith('*') && seg.endsWith('*') ? (
+      <em key={idx} className="italic">
+        {seg.slice(1, -1)}
+      </em>
+    ) : (
+      <span key={idx}>{seg}</span>
+    )
+  );
+}
+
 export function ManuscriptReferencesSection({
   entries,
   citationStyle,
@@ -70,7 +83,7 @@ export function ManuscriptReferencesSection({
             className="group/bib flex items-start justify-between gap-3 rounded-[var(--radius-xs)] py-0.5"
           >
             <span className="pl-7 -indent-7" style={{ fontFamily: 'var(--font-reading)' }}>
-              {entry.formattedText.replace(/\*([^*]+)\*/g, '$1')}
+              {renderReferenceFormattedSpans(entry.formattedText)}
             </span>
             <span className="cure-no-print flex shrink-0 items-center gap-1.5">
               <span className="rounded-[var(--radius-xs)] bg-sunken px-1.5 py-0.5 font-mono text-[12px] text-ink-muted">

@@ -1,10 +1,21 @@
 import { useEffect, useMemo, useRef } from 'react';
+import { extractTransclusionTokens, parseWikiLinkTarget } from '@cure/core';
 import { useVaultStore } from '../store/vaultStore';
+import { getSyncedVaultRelationIndex } from '../store/vault/vaultRuntime';
 import './editorAcademic.css';
 import { containsMathSyntax, useKatexReady } from './katexRenderer';
 import { markdownToHtml } from './markdownCodec';
-import { navigateToCitation } from './transclusionAndCitationBridge';
-import { isElectronRuntime, navigateToWikiLink, resolveBrowserBlobUrl } from './wikiLinkUtils';
+import {
+  navigateToCitation,
+  normalizeTransclusionRaw,
+  syncCitationTooltipIndex
+} from './transclusionAndCitationBridge';
+import {
+  escapeHtmlAttr,
+  isElectronRuntime,
+  navigateToWikiLink,
+  resolveBrowserBlobUrl
+} from './wikiLinkUtils';
 
 /**
  * Zero-EditorView static preview for resting Desk cards and resting Manuscript sections/asides.
@@ -34,7 +45,12 @@ export function StaticLeafView({
     [markdown, variant]
   );
   const hasTransclusion = variant !== 'large' && markdown.includes('![[');
+  const hasCitation = variant !== 'large' && markdown.includes('@');
   const katexReady = useKatexReady(hasMath);
+  const directTransclusionTargets = useMemo(
+    () => (hasTransclusion ? extractTransclusionTokens(markdown).map((t) => t.title.trim()) : []),
+    [hasTransclusion, markdown]
+  );
 
   useEffect(() => {
     if (hasTransclusion && !useVaultStore.getState().allLeavesLoaded) {
@@ -42,14 +58,34 @@ export function StaticLeafView({
     }
   }, [hasTransclusion]);
 
-  const transclusionEpoch = useVaultStore((s) => {
-    if (!hasTransclusion) return 0;
-    let sum = s.leaves.size;
-    for (const l of s.leaves.values()) {
-      if (l.deletedAtHlc === null) sum = (sum + l.updatedAt) % 1_000_000_007;
+  // O(k) targeted revision signature over only the transcluded leaf DAG (maxDepth <= 3), never O(10,000)
+  const transclusionSig = useVaultStore((s) => {
+    if (!hasTransclusion || directTransclusionTargets.length === 0) return '';
+    const idx = getSyncedVaultRelationIndex(s.leaves);
+    const queue: Array<{ key: string; depth: number }> = directTransclusionTargets.map((key) => ({
+      key,
+      depth: 1
+    }));
+    const seen = new Set<string>();
+    const stamps: string[] = [];
+    while (queue.length > 0 && stamps.length < 16) {
+      const cur = queue.shift()!;
+      const target = !cur.key
+        ? (leafId ? s.leaves.get(leafId) : undefined)
+        : (s.leaves.get(cur.key) ?? idx.resolveTitle(cur.key));
+      if (!target || target.deletedAtHlc !== null || seen.has(target.id)) continue;
+      seen.add(target.id);
+      stamps.push(`${target.id}:${target.updatedAt}`);
+      if (cur.depth < 3 && target.contentMd.includes('![[')) {
+        for (const sub of extractTransclusionTokens(target.contentMd)) {
+          queue.push({ key: sub.title.trim(), depth: cur.depth + 1 });
+        }
+      }
     }
-    return sum;
+    return stamps.join('|');
   });
+
+  const sourcesCount = useVaultStore((s) => (hasCitation ? s.sources.size : 0));
 
   const html = useMemo(() => {
     const trimmed = markdown.trim();
@@ -57,6 +93,9 @@ export function StaticLeafView({
     if (variant === 'large') {
       const firstLine = trimmed.split(/\r?\n/).find((l) => l.trim().length > 0) ?? '';
       return firstLine.replace(/^#{1,6}\s+/, '').replace(/[*_`~]/g, '');
+    }
+    if (hasCitation) {
+      syncCitationTooltipIndex(useVaultStore.getState().sources.values());
     }
     const raw = markdownToHtml(trimmed, {
       renderStaticEnhancements: true,
@@ -73,8 +112,15 @@ export function StaticLeafView({
     return raw
       .replace(/<script[\s\S]*?<\/script>/gi, '')
       .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-      .replace(/href\s*=\s*"[^"]*"/gi, 'data-static-link="true"');
-  }, [markdown, variant, katexReady, hasTransclusion, transclusionEpoch, leafId]);
+      .replace(/href\s*=\s*"([^"]*)"/gi, (_m, rawHref: string) => {
+        const decoded = rawHref.replaceAll('&amp;', '&').trim();
+        if (/^(?:https?:|mailto:)/i.test(decoded)) {
+          const safe = escapeHtmlAttr(decoded);
+          return `data-external-href="${safe}" role="link" tabindex="0" class="cure-external-link" title="${safe}"`;
+        }
+        return 'data-static-link="true"';
+      });
+  }, [markdown, variant, katexReady, hasTransclusion, transclusionSig, hasCitation, sourcesCount, leafId]);
 
   useEffect(() => {
     if (isElectronRuntime() || !html || !containerRef.current) return;
@@ -120,8 +166,8 @@ export function StaticLeafView({
         role={isClickableStream && onActivateEdit ? 'textbox' : undefined}
         tabIndex={isClickableStream && onActivateEdit ? 0 : undefined}
         aria-label={placeholder ?? '空白段落，点击开始书写'}
-        onClick={(e) => {
-          if (onActivateEdit) onActivateEdit({ clientX: e.clientX, clientY: e.clientY });
+        onClick={() => {
+          if (onActivateEdit) onActivateEdit();
         }}
         onKeyDown={(e) => {
           if ((e.key === 'Enter' || e.key === ' ') && onActivateEdit) {
@@ -147,12 +193,22 @@ export function StaticLeafView({
       }
       onPointerDown={(e) => {
         const t = e.target as HTMLElement | null;
-        if (t?.closest('[data-wikilink]') || t?.closest('[data-citekey]')) {
+        if (
+          t?.closest('[data-wikilink]') ||
+          t?.closest('[data-citekey]') ||
+          t?.closest('[data-external-href]') ||
+          t?.closest('[data-edit-host]')
+        ) {
           e.stopPropagation();
         }
       }}
       onClick={(e) => {
         const t = e.target as HTMLElement | null;
+        if (t?.closest('[data-edit-host]')) {
+          e.stopPropagation();
+          onActivateEdit?.();
+          return;
+        }
         const citeEl = t?.closest<HTMLElement>('[data-citekey]');
         if (citeEl?.dataset.citekey) {
           e.stopPropagation();
@@ -165,9 +221,26 @@ export function StaticLeafView({
           void navigateToWikiLink(el.dataset.wikilink);
           return;
         }
+        const extEl = t?.closest<HTMLElement>('[data-external-href]');
+        if (extEl?.dataset.externalHref) {
+          e.stopPropagation();
+          window.open(extEl.dataset.externalHref, '_blank', 'noopener,noreferrer');
+          return;
+        }
+        const sel = typeof window !== 'undefined' ? window.getSelection?.() : null;
+        if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
+        const transBox = t?.closest<HTMLElement>('.cure-transclusion[data-cure-transclusion]');
+        if (transBox) {
+          const rawTrans = normalizeTransclusionRaw(transBox.dataset.cureTransclusion ?? '');
+          const parts = parseWikiLinkTarget(rawTrans);
+          const jumpTarget = parts.section ? `${parts.title}#${parts.section}` : parts.title;
+          if (jumpTarget) {
+            e.stopPropagation();
+            void navigateToWikiLink(jumpTarget);
+            return;
+          }
+        }
         if (onActivateEdit) {
-          const sel = typeof window !== 'undefined' ? window.getSelection?.() : null;
-          if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
           onActivateEdit({ clientX: e.clientX, clientY: e.clientY });
         }
       }}
@@ -186,6 +259,13 @@ export function StaticLeafView({
             e.preventDefault();
             e.stopPropagation();
             void navigateToWikiLink(el.dataset.wikilink);
+            return;
+          }
+          const extEl = t?.closest<HTMLElement>('[data-external-href]');
+          if (extEl?.dataset.externalHref) {
+            e.preventDefault();
+            e.stopPropagation();
+            window.open(extEl.dataset.externalHref, '_blank', 'noopener,noreferrer');
             return;
           }
           if (e.key === 'Enter' && onActivateEdit) {

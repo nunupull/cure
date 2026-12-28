@@ -12,7 +12,10 @@ import {
   type CitationStyle,
   type CompiledBibliographyEntry,
   type CompiledManuscriptCitations,
-  type Leaf
+  type InlineCitationItem,
+  type Leaf,
+  type ParsedCitationCluster,
+  type Source
 } from '@cure/core';
 import { escapeHtmlAttr } from './wikiLinkUtils';
 
@@ -98,7 +101,108 @@ export function renderStaticTransclusionCard(
       })
     : '<p>（源卡片暂无正文）</p>';
 
-  return `<div class="cure-transclusion" data-cure-transclusion="${escapeHtmlAttr(raw)}"><div class="cure-transclusion-header"><span class="cure-transclusion-badge">嵌入</span><span class="cure-wikilink cure-transclusion-link" data-wikilink="${safeTarget}" role="link" tabindex="0" title="跳转至源卡片：${safeTarget}">${safeLabel}</span></div><div class="cure-transclusion-body">${bodyHtml}</div></div>`;
+  return `<div class="cure-transclusion" data-cure-transclusion="${escapeHtmlAttr(raw)}"><div class="cure-transclusion-header"><span class="cure-transclusion-badge">嵌入</span><span class="cure-wikilink cure-transclusion-link" data-wikilink="${safeTarget}" role="link" tabindex="0" title="跳转至源卡片：${safeTarget}">${safeLabel}</span><button type="button" data-edit-host="true" class="cure-wash ml-auto shrink-0 rounded-[var(--radius-xs)] px-1.5 py-0.5 text-[12px] text-ink-muted">修改目标</button></div><div class="cure-transclusion-body">${bodyHtml}</div></div>`;
+}
+
+export interface CitationClusterItemSpan {
+  item: InlineCitationItem;
+  relStart: number;
+  relEnd: number;
+  text: string;
+}
+
+/**
+ * Splits a single or multi-citation cluster (`[@smith2024, p. 12; @wang2025, p. 45]`)
+ * into per-citekey sub-spans relative to `cluster.raw` so each `@citekey` is independently
+ * clickable and carries its own resolved bibliography tooltip.
+ */
+export function locateCitationClusterItemSpans(
+  cluster: ParsedCitationCluster
+): CitationClusterItemSpan[] {
+  if (cluster.items.length <= 1) {
+    const only = cluster.items[0];
+    return only
+      ? [{ item: only, relStart: 0, relEnd: cluster.raw.length, text: cluster.raw }]
+      : [];
+  }
+  const inner = cluster.raw.slice(1, -1);
+  const sepRe = /\s*[;；]\s*/g;
+  const spans: CitationClusterItemSpan[] = [];
+  let cursor = 0;
+  let idx = 0;
+  let m: RegExpExecArray | null;
+  while ((m = sepRe.exec(inner)) !== null && idx < cluster.items.length) {
+    const segText = inner.slice(cursor, m.index);
+    const leadWs = segText.length - segText.trimStart().length;
+    const trailWs = segText.length - segText.trimEnd().length;
+    const relStart = 1 + cursor + leadWs;
+    const relEnd = Math.max(relStart, 1 + m.index - trailWs);
+    spans.push({
+      item: cluster.items[idx]!,
+      relStart,
+      relEnd,
+      text: cluster.raw.slice(relStart, relEnd)
+    });
+    cursor = m.index + m[0].length;
+    idx += 1;
+  }
+  if (idx < cluster.items.length) {
+    const segText = inner.slice(cursor);
+    const leadWs = segText.length - segText.trimStart().length;
+    const trailWs = segText.length - segText.trimEnd().length;
+    const relStart = 1 + cursor + leadWs;
+    const relEnd = Math.max(relStart, 1 + inner.length - trailWs);
+    spans.push({
+      item: cluster.items[idx]!,
+      relStart,
+      relEnd,
+      text: cluster.raw.slice(relStart, relEnd)
+    });
+  }
+  return spans;
+}
+
+let cachedTooltipStamp = '';
+let cachedTooltipMap = new Map<string, BibMetadata>();
+
+export function syncCitationTooltipIndex(sources: Iterable<Source>): void {
+  const active: Source[] = [];
+  let count = 0;
+  let sum = 0;
+  for (const s of sources) {
+    if (s.deletedAtHlc !== null) continue;
+    active.push(s);
+    count += 1;
+    sum = (sum + (s.updatedAt || 0) + s.title.length * 31) % 1_000_000_007;
+  }
+  const stamp = `${count}:${sum}`;
+  if (stamp === cachedTooltipStamp) return;
+  cachedTooltipStamp = stamp;
+  const next = new Map<string, BibMetadata>();
+  for (const [key, entry] of buildSourceBibliographyIndex(active).entries()) {
+    next.set(key, entry.meta);
+  }
+  cachedTooltipMap = next;
+}
+
+export function resolveCitationTooltip(
+  citekey: string,
+  locator?: string | null,
+  sources?: Iterable<Source>
+): string {
+  if (sources) syncCitationTooltipIndex(sources);
+  const cleanKey = citekey.replace(/^@+/, '').trim();
+  const meta = cachedTooltipMap.get(cleanKey.toLowerCase());
+  const locPart = locator?.trim() ? ` · ${locator.trim()}` : '';
+  if (!meta) {
+    return `打开文献 @${cleanKey}${locPart}`;
+  }
+  const authorLead =
+    meta.authors[0]?.family ||
+    meta.authorText.split(/[,;，；]/)[0]?.trim() ||
+    '';
+  const authorYear = [authorLead, meta.year].filter(Boolean).join(', ');
+  return `打开文献：${meta.title}${authorYear ? `（${authorYear}）` : ''}${locPart} [@${cleanKey}]`;
 }
 
 export function parseCitationLocatorPage(locator: string | null | undefined): number | null {

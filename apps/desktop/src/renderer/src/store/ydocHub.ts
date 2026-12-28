@@ -40,6 +40,8 @@ interface ManagedDoc {
   hasBinaryHistory: boolean;
   seededFromMarkdown: boolean;
   pendingUpdates: Uint8Array[];
+  undoManager?: YTypes.UndoManager;
+  destroyRealUndoManager?: () => void;
   disposed?: boolean;
 }
 
@@ -85,6 +87,7 @@ class YDocHub {
   ): void {
     for (const entry of this.docs.values()) {
       entry.disposed = true;
+      entry.destroyRealUndoManager?.();
       entry.doc.destroy();
     }
     this.docs.clear();
@@ -244,11 +247,65 @@ class YDocHub {
     this.rawStates.set(leafId, { jsonList: JSON.stringify([b64]), hasNonEmptyMd: false });
   }
 
+  acquireUndoManager(
+    leafId: string,
+    create: (doc: YTypes.Doc) => YTypes.UndoManager,
+    mod?: YModule
+  ): YTypes.UndoManager {
+    const entry = this.getOrCreate(leafId, mod);
+    if (!entry.undoManager) {
+      const real = create(entry.doc);
+      entry.undoManager = real;
+      entry.destroyRealUndoManager = () => real.destroy();
+    }
+    const real = entry.undoManager;
+    const viewListeners: Array<[string, (...args: unknown[]) => void]> = [];
+    const emitter = real as unknown as {
+      on: (ev: string, fn: (...args: unknown[]) => void) => unknown;
+      off: (ev: string, fn: (...args: unknown[]) => void) => unknown;
+    };
+    return new Proxy(real, {
+      get(target, prop) {
+        if (prop === 'restore') return undefined;
+        if (prop === 'on') {
+          return (ev: string, fn: (...args: unknown[]) => void) => {
+            viewListeners.push([ev, fn]);
+            return emitter.on(ev, fn);
+          };
+        }
+        if (prop === 'off') {
+          return (ev: string, fn: (...args: unknown[]) => void) => emitter.off(ev, fn);
+        }
+        if (prop === 'destroy') {
+          return () => {
+            target.stopCapturing();
+            for (const [ev, fn] of viewListeners.splice(0)) emitter.off(ev, fn);
+          };
+        }
+        const val = Reflect.get(target, prop, target);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+      set(target, prop, value) {
+        if (prop === 'restore') return true;
+        return Reflect.set(target, prop, value, target);
+      }
+    });
+  }
+
+  clearUndoHistory(leafId: string): void {
+    const mgr = this.docs.get(leafId)?.undoManager;
+    if (mgr) {
+      mgr.clear();
+      mgr.stopCapturing();
+    }
+  }
+
   destroyLeaf(leafId: string): void {
     this.rawStates.delete(leafId);
     const entry = this.docs.get(leafId);
     if (entry) {
       entry.disposed = true;
+      entry.destroyRealUndoManager?.();
       entry.doc.destroy();
       this.docs.delete(leafId);
     }

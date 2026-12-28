@@ -31,6 +31,42 @@ export interface PreparedClientChapter {
 
 const XML_CTRL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
 const PAGE_BODY_DXA = 9026;
+const EMU_PER_PX = 9525;
+const CALLOUT_LABELS_ZH: Readonly<Record<string, string>> = {
+  NOTE: '说明', TIP: '提示', IMPORTANT: '重点', WARNING: '注意', CAUTION: '风险'
+};
+
+function inspectClientImageSize(bytes: Uint8Array, ext: ClientBlobMedia['ext']): { cx: number; cy: number } {
+  let w = 480, h = 320;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (ext === 'png' && bytes.byteLength >= 24) {
+    const pw = view.getUint32(16, false), ph = view.getUint32(20, false);
+    if (pw > 0 && pw <= 32768 && ph > 0 && ph <= 32768) { w = pw; h = ph; }
+  } else if (ext === 'gif' && bytes.byteLength >= 10) {
+    const gw = view.getUint16(6, true), gh = view.getUint16(8, true);
+    if (gw > 0 && gh > 0) { w = gw; h = gh; }
+  } else if (ext === 'jpg' && bytes.byteLength >= 4) {
+    let off = 2;
+    while (off + 4 < bytes.byteLength && bytes[off] === 0xff) {
+      while (off < bytes.byteLength && bytes[off] === 0xff) off += 1;
+      if (off >= bytes.byteLength) break;
+      const m = bytes[off++]!;
+      if (m === 0xd8 || m === 0xd9 || (m >= 0xd0 && m <= 0xd7)) continue;
+      if (off + 2 > bytes.byteLength) break;
+      const segLen = view.getUint16(off, false);
+      if (segLen < 2) break;
+      if (((m >= 0xc0 && m <= 0xc3) || (m >= 0xc5 && m <= 0xc7)) && off + 7 <= bytes.byteLength) {
+        const jh = view.getUint16(off + 3, false), jw = view.getUint16(off + 5, false);
+        if (jw > 0 && jh > 0) { w = jw; h = jh; }
+        break;
+      }
+      off += segLen;
+    }
+  }
+  if (w > 560) { h = Math.max(16, Math.round(h * (560 / w))); w = 560; }
+  if (h > 680) { w = Math.max(16, Math.round(w * (680 / h))); h = 680; }
+  return { cx: Math.max(152400, Math.round(w * EMU_PER_PX)), cy: Math.max(152400, Math.round(h * EMU_PER_PX)) };
+}
 
 export function escXml(raw: string): string {
   return raw.replace(XML_CTRL_RE, '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&apos;');
@@ -108,10 +144,10 @@ function renderInlineRunsXml(
   renderImage?: (alt: string, url: string) => string
 ): string {
   const normalized = text.replace(/\[\[([^\[\]\n]+)\]\]/g, (_m, inner: string) => {
-    const p = parseWikiLinkTarget(inner);
+    const p = parseWikiLinkTarget(inner.replace(/\\\|/g, '|'));
     return p.alias ?? (p.title && p.section ? `${p.title} · ${p.section}` : p.title || p.section || inner);
   });
-  const tokenRe = /(!\[[^\]]*\]\([^)\n]+\)|`[^`\n]+`|\$\$[^$\n]+\$\$|\$(?!\s)(?:\\.|[^$\\\n])+?(?<!\s)\$|\*\*[^*\n]+\*\*|==[^=\n]+==|~~[^~\n]+~~|\*[^*\n]+\*)/g;
+  const tokenRe = /(!\[[^\]]*\]\([^)\n]+\)|https?:\/\/[^\s<>)\]]+|(?:DOI:\s*)?10\.\d{4,9}\/[^\s<>)\]]+|`[^`\n]+`|\$\$[^$\n]+\$\$|\$(?!\s)(?:\\.|[^$\\\n])+?(?<!\s)\$|\*\*[^*\n]+\*\*|==[^=\n]+==|~~[^~\n]+~~|\*[^*\n]+\*)/gi;
   const out: string[] = [];
   let cursor = 0;
   const emitText = (str: string, st: RunStyle): void => {
@@ -204,7 +240,8 @@ export function buildClientDocxBytes(params: {
       usedMedia.set(m.blobId, rec);
     }
     const did = drawId++, nm = escXml(alt || `Picture ${did}`);
-    return `<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="4572000" cy="3048000"/><wp:docPr id="${did}" name="${nm}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${did}" name="${nm}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${rec.relId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="4572000" cy="3048000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+    const { cx, cy } = inspectClientImageSize(m.bytes, m.ext);
+    return `<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${did}" name="${nm}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${did}" name="${nm}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${rec.relId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
   };
 
   const renderMarkdownToDocxElements = (md: string): string[] => {
@@ -257,8 +294,34 @@ export function buildClientDocxBytes(params: {
       }
       if (/^\s*>\s?/.test(ln)) {
         const qLines: string[] = [];
-        while (i < lines.length && /^\s*>\s?/.test(lines[i]!)) qLines.push(lines[i++]!.replace(/^\s*>\s?/, ''));
-        out.push(`<w:p>${renderInlineRunsXml(qLines.join(' ').trim(), { italic: true }, renderImgRun)}</w:p>`);
+        let firstQ = true;
+        while (i < lines.length && /^\s*>\s?/.test(lines[i]!)) {
+          let stripped = lines[i++]!.replace(/^\s*>\s?/, '');
+          if (firstQ) {
+            firstQ = false;
+            const cm = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]+(.*))?$/i.exec(stripped.trim());
+            if (cm) stripped = `**【${CALLOUT_LABELS_ZH[cm[1]!.toUpperCase()] ?? '说明'}${cm[2]?.trim() ? ` · ${cm[2].trim()}` : ''}】**`;
+          }
+          if (stripped.trim()) qLines.push(stripped.trim());
+        }
+        if (qLines.length > 0) out.push(`<w:p>${renderInlineRunsXml(qLines.join(' '), { italic: true }, renderImgRun)}</w:p>`);
+        continue;
+      }
+      const ulMatch = /^\s*[-*+]\s+(.*)$/.exec(ln);
+      const olMatch = !ulMatch ? /^\s*(\d+)[.)]\s+(.*)$/.exec(ln) : null;
+      if (ulMatch || olMatch) {
+        const rawItem = ulMatch ? ulMatch[1]! : olMatch![2]!;
+        const taskM = /^\[([ xX])\]\s+(.*)$/.exec(rawItem);
+        const prefix = taskM
+          ? taskM[1]!.toLowerCase() === 'x'
+            ? '[已完成] '
+            : '[待办] '
+          : ulMatch
+            ? '• '
+            : `${olMatch![1]}. `;
+        const bodyText = taskM ? taskM[2]! : rawItem;
+        out.push(`<w:p><w:pPr><w:ind w:left="420" w:hanging="240"/></w:pPr>${renderInlineRunsXml(`${prefix}${bodyText.trim()}`, {}, renderImgRun)}</w:p>`);
+        i += 1;
         continue;
       }
       out.push(`<w:p>${renderInlineRunsXml(ln.trim(), {}, renderImgRun)}</w:p>`);
@@ -302,7 +365,7 @@ export function buildClientDocxBytes(params: {
   const entries: Zippable = {
     '[Content_Types].xml': enc('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpg" ContentType="image/jpeg"/><Default Extension="gif" ContentType="image/gif"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/></Types>'),
     '_rels/.rels': enc('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'),
-    'word/styles.xml': enc('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:sz w:val="24"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:rPr><w:b/><w:sz w:val="52"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:rPr><w:b/><w:sz w:val="40"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:rPr><w:b/><w:sz w:val="28"/></w:rPr></w:style></w:styles>'),
+    'word/styles.xml': enc('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia" w:eastAsia="宋体" w:cs="Georgia"/><w:sz w:val="24"/><w:szCs w:val="24"/><w:lang w:val="en-US" w:eastAsia="zh-CN"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:sz w:val="24"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:rPr><w:b/><w:sz w:val="52"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:rPr><w:b/><w:sz w:val="40"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:rPr><w:b/><w:sz w:val="28"/></w:rPr></w:style></w:styles>'),
     'word/document.xml': enc(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>${blocks.join('')}</w:body></w:document>`),
     'word/footnotes.xml': enc(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>${footnotes.join('')}</w:footnotes>`),
     'word/_rels/document.xml.rels': enc(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels}</Relationships>`)

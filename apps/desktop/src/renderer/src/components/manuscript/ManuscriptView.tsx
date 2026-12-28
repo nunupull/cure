@@ -50,6 +50,7 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
   const openSource = useUiStore((s) => s.openSource);
   const readingVoice = useUiStore((s) => s.readingVoice);
   const readingScale = useUiStore((s) => s.readingScale);
+  const scrollToPlacementRequest = useUiStore((s) => s.scrollToPlacementRequest);
 
   const [sourceLeafIds, setSourceLeafIds] = useState<Set<string>>(() => new Set());
   const [editingBridgeId, setEditingBridgeId] = useState<string | null>(null);
@@ -65,6 +66,7 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
   const gutterBodyRef = useRef<HTMLDivElement | null>(null);
   const titleRef = useRef<HTMLTextAreaElement | null>(null);
   const caretNonceRef = useRef(0);
+  const lastScrollNonceRef = useRef(0);
   const bodyElMap = useRef<Map<string, HTMLElement>>(new Map());
   const asideElMap = useRef<Map<string, HTMLElement>>(new Map());
 
@@ -161,6 +163,53 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
   );
 
   const consumePendingCaret = useCallback(() => setPendingCaretReq(null), []);
+
+  useEffect(() => {
+    if (!scrollToPlacementRequest || !projection) return;
+    if (scrollToPlacementRequest.nonce === lastScrollNonceRef.current) return;
+    const targetP = allPlacements.get(scrollToPlacementRequest.placementId);
+    if (!targetP || targetP.deskId !== deskId) return;
+    lastScrollNonceRef.current = scrollToPlacementRequest.nonce;
+
+    const bodyHit = projection.flatBody.find((b) => b.placement.id === targetP.id);
+    if (bodyHit) {
+      if (bodyHit.leaf.kind === 'note') activateBodyEdit(targetP.id);
+      else setActivePlacementId(targetP.id);
+      requestAnimationFrame(() => {
+        bodyElMap.current.get(targetP.id)?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      });
+      return;
+    }
+
+    const asideHit = allAsides.find((a) => a.aside.placement.id === targetP.id);
+    if (asideHit) {
+      if (asideHit.aside.leaf.kind === 'note') {
+        activateAsideEdit(targetP.id, asideHit.anchorId);
+      } else {
+        setActivePlacementId(asideHit.anchorId);
+      }
+      requestAnimationFrame(() => {
+        const el = asideElMap.current.get(targetP.id) ?? bodyElMap.current.get(asideHit.anchorId);
+        el?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      });
+      return;
+    }
+
+    if (useUiStore.getState().viewMode === 'manuscript') {
+      setViewMode('split');
+      requestAnimationFrame(() => requestScrollToPlacement(targetP.id));
+    }
+  }, [
+    scrollToPlacementRequest,
+    projection,
+    allPlacements,
+    deskId,
+    allAsides,
+    activateBodyEdit,
+    activateAsideEdit,
+    setViewMode,
+    requestScrollToPlacement
+  ]);
 
   const navigateAdjacentEditable = useCallback((fromIndex: number, direction: -1 | 1) => {
     if (!projection) return;
@@ -293,7 +342,10 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
                   <button
                     type="button"
                     className="mt-4 inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-seal)] px-3.5 py-1.5 text-[13px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)]"
-                    onClick={() => createLeafOnDesk(desk.id, { flowRole: 'body', focus: false })}
+                    onClick={() => {
+                      const created = createLeafOnDesk(desk.id, { flowRole: 'body', focus: false });
+                      if (created?.placement) activateBodyEdit(created.placement.id);
+                    }}
                   >
                     <Plus size={14} strokeWidth={1.65} />
                     新建第一节

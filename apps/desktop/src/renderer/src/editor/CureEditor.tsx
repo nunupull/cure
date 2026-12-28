@@ -1,6 +1,7 @@
 import { Suspense, lazy, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { EditorContent, useEditor, type Editor } from '@tiptap/react';
 import Collaboration from '@tiptap/extension-collaboration';
+import { defaultDeleteFilter, defaultProtectedNodes, ySyncPluginKey } from '@tiptap/y-tiptap';
 import Placeholder from '@tiptap/extension-placeholder';
 import Typography from '@tiptap/extension-typography';
 import * as Y from 'yjs';
@@ -28,6 +29,7 @@ import {
 import { isImeComposingEvent, recordViewCompositionEnd } from './imeGuard';
 import { markdownToHtml } from './markdownCodec';
 import { runCausalYjsCardSplit, splitEditorAtSelection } from './splitAtCursor';
+import { syncCitationTooltipIndex } from './transclusionAndCitationBridge';
 
 export type { EditorInitialCaret };
 
@@ -73,6 +75,20 @@ export function CureEditor({
     ydocHub.attachYjs(Y);
     return ydocHub.getOrCreate(leafId, Y);
   }, [leafId, hubEpoch]);
+  const undoManager = useMemo(
+    () =>
+      ydocHub.acquireUndoManager(
+        leafId,
+        (doc) =>
+          new Y.UndoManager(doc.getXmlFragment('content'), {
+            trackedOrigins: new Set([ySyncPluginKey]),
+            deleteFilter: (item) => defaultDeleteFilter(item, defaultProtectedNodes),
+            captureTransaction: (tr) => tr.meta.get('addToHistory') !== false
+          }),
+        Y
+      ),
+    [leafId, managed.doc]
+  );
 
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const editorInstanceRef = useRef<Editor | null>(null);
@@ -83,6 +99,11 @@ export function CureEditor({
   const [bubblePos, setBubblePos] = useState<{ top: number; left: number } | null>(null);
   const [sourceDraft, setSourceDraft] = useState(leaf?.contentMd ?? '');
   const leavesSize = useVaultStore((s) => (autoState ? s.leaves.size : 0));
+  const sourcesSize = useVaultStore((s) => s.sources.size);
+
+  useEffect(() => {
+    syncCitationTooltipIndex(useVaultStore.getState().sources.values());
+  }, [sourcesSize]);
 
   useEffect(() => {
     if (
@@ -169,7 +190,11 @@ export function CureEditor({
       immediatelyRender: false,
       extensions: [
         ...createCureEditorSchemaExtensions({ currentLeafId: leafId }),
-        Collaboration.configure({ document: managed.doc, field: 'content' }),
+        Collaboration.configure({
+          document: managed.doc,
+          field: 'content',
+          yUndoOptions: { undoManager }
+        }),
         Placeholder.configure({ placeholder }),
         Typography,
         WikiLinkDecorationExtension
@@ -343,6 +368,7 @@ export function CureEditor({
           editor.commands.setContent(markdownToHtml(leaf.contentMd), { emitUpdate: false });
         } finally {
           seedingRef.current = false;
+          ydocHub.clearUndoHistory(leafId);
         }
       }
     }

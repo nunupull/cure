@@ -4,9 +4,10 @@ import path from 'node:path';
 import type { App, BrowserWindow, Dialog, IpcMain, IpcMainInvokeEvent } from 'electron';
 import {
   extractTitleFromMarkdown, markdownToPlainText, projectDeskToManuscript,
-  sanitizeFilename, tokenizeForFts, type CitationStyle, type Leaf
+  sanitizeFilename, type CitationStyle, type Leaf
 } from '@cure/core';
 import type { SqlitePool } from './db/pool';
+import { buildUpsertSearchFtsStmts } from './db/searchFtsHelper';
 import {
   computeLeafRevisionHash, diffRevisionLines, listLeafRevisions,
   prepareLeafRevisionRestore, recordLeafRevision, resolveLeafHistoryPath,
@@ -230,8 +231,7 @@ export async function restoreLeafRevisionInDb(params: {
     { sql: 'INSERT OR IGNORE INTO yjs_updates(leaf_id, update_blob, client_op_id, created_at) VALUES (?, ?, ?, ?)', params: [leafId, yjsDelta, baseOpId, updatedAt] },
     { sql: "INSERT OR IGNORE INTO sync_outbox(client_op_id, hlc, entity_type, entity_id, kind, encryption_mode, payload, created_at) VALUES (?, ?, 'leaf', ?, 'yjs_update', 'none', ?, ?)", params: [baseOpId, yjsHlc, leafId, yjsDelta, updatedAt] },
     ...fieldStmts,
-    { sql: 'DELETE FROM search_fts WHERE leaf_id = ?', params: [leafId] },
-    { sql: 'INSERT INTO search_fts(leaf_id, title, body) VALUES (?, ?, ?)', params: [leafId, tokenizeForFts(nextTitle), tokenizeForFts(nextPlainText)] }
+    ...buildUpsertSearchFtsStmts(leafId, nextTitle, nextPlainText)
   ]);
   params.onVaultMutated?.();
   return {

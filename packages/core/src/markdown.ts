@@ -11,6 +11,9 @@ import {
   CURE_CONSTANTS,
   FlowModeSchema,
   FlowRoleSchema,
+  LeafActorSchema,
+  LeafKindSchema,
+  LeafStatusSchema,
   LeafTintSchema,
   ThreadKindSchema,
   ThreadRouteStyleSchema,
@@ -177,7 +180,13 @@ export function exportDeskToJsonCanvas(params: {
       height: Math.round(f.height),
       label: f.title,
       ...(TINT_TO_CANVAS_COLOR[f.tint] ? { color: TINT_TO_CANVAS_COLOR[f.tint] } : {}),
-      cure: { tint: f.tint, isCollapsed: f.isCollapsed, orderKey: f.orderKey, zIndex: f.zIndex }
+      cure: {
+        tint: f.tint,
+        isCollapsed: f.isCollapsed,
+        orderKey: f.orderKey,
+        zIndex: f.zIndex,
+        parentFolioId: f.parentFolioId
+      }
     });
   }
 
@@ -185,10 +194,11 @@ export function exportDeskToJsonCanvas(params: {
     if (p.deskId !== desk.id || p.deletedAtHlc !== null) continue;
     const leaf = leavesById.get(p.leafId);
     if (!leaf) continue;
+    const usesTitleFallback = !leaf.contentMd && Boolean(leaf.title) && leaf.kind !== 'note';
     nodes.push({
       id: p.id,
       type: 'text',
-      text: leaf.contentMd,
+      text: usesTitleFallback ? leaf.title : leaf.contentMd,
       x: Math.round(p.x),
       y: Math.round(p.y),
       width: Math.round(p.width),
@@ -201,8 +211,18 @@ export function exportDeskToJsonCanvas(params: {
         flowRole: p.flowRole,
         orderKey: p.orderKey,
         bridgeNote: p.bridgeNote,
+        headingShift: p.headingShift,
         isFolded: p.isFolded,
-        zIndex: p.zIndex
+        isAutoHeight: p.isAutoHeight,
+        zIndex: p.zIndex,
+        title: leaf.title,
+        kind: leaf.kind,
+        status: leaf.status,
+        tags: leaf.tags,
+        createdBy: leaf.createdBy,
+        ...(leaf.kind === 'widget' && leaf.widgetCode ? { widgetCode: leaf.widgetCode } : {}),
+        ...(Object.keys(leaf.widgetData).length > 0 ? { widgetData: leaf.widgetData } : {}),
+        ...(usesTitleFallback ? { rawContentMd: leaf.contentMd } : {})
       }
     });
   }
@@ -256,23 +276,40 @@ function resolveImportedTint(canvasColor: string | undefined, cureTint: unknown)
   return 'default';
 }
 
-function buildImportedLeaf(id: string, md: string, now: number): Leaf {
-  const trimmed = md.trim();
+function buildImportedLeaf(
+  id: string,
+  md: string,
+  now: number,
+  cure: Record<string, unknown> = {}
+): Leaf {
+  const rawMd = typeof cure.rawContentMd === 'string' ? cure.rawContentMd : md;
+  const trimmed = rawMd.trim();
+  const explicitTitle = typeof cure.title === 'string' ? cure.title.trim() : '';
+  const kindParsed = LeafKindSchema.safeParse(cure.kind);
+  const statusParsed = LeafStatusSchema.safeParse(cure.status);
+  const actorParsed = LeafActorSchema.safeParse(cure.createdBy);
+  const tags = Array.isArray(cure.tags)
+    ? cure.tags.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+    : [];
+  const widgetData =
+    cure.widgetData && typeof cure.widgetData === 'object' && !Array.isArray(cure.widgetData)
+      ? (cure.widgetData as Record<string, unknown>)
+      : {};
   return {
     id,
-    title: extractTitleFromMarkdown(trimmed),
-    plainText: markdownToPlainText(trimmed),
+    title: trimmed ? extractTitleFromMarkdown(trimmed, explicitTitle || '未命名卡片') : explicitTitle || '未命名卡片',
+    plainText: trimmed ? markdownToPlainText(trimmed) : explicitTitle,
     contentMd: trimmed,
-    tags: [],
-    status: 'note',
+    tags,
+    status: statusParsed.success ? statusParsed.data : 'note',
     sourceId: null,
     sourcePage: null,
     sourceAnnotationId: null,
     daybookDate: null,
-    createdBy: 'user',
-    kind: 'note',
-    widgetCode: '',
-    widgetData: {},
+    createdBy: actorParsed.success ? actorParsed.data : 'user',
+    kind: kindParsed.success ? kindParsed.data : 'note',
+    widgetCode: typeof cure.widgetCode === 'string' ? cure.widgetCode : '',
+    widgetData,
     createdAt: now,
     updatedAt: now,
     deletedAtHlc: null
@@ -374,6 +411,16 @@ export function importJsonCanvasToDesk(
     };
   });
 
+  groupNodes.forEach((n, idx) => {
+    const rawParent = n.cure?.parentFolioId;
+    if (typeof rawParent === 'string') {
+      const mappedParent = idMap.get(rawParent);
+      if (mappedParent?.type === 'folio' && mappedParent.id !== folios[idx]!.id) {
+        folios[idx]!.parentFolioId = mappedParent.id;
+      }
+    }
+  });
+
   // Sort folios by ascending area for geometric fallback containment of third-party `.canvas` files
   const foliosByArea = [...folios].sort((a, b) => a.width * a.height - b.width * b.height);
 
@@ -401,7 +448,7 @@ export function importJsonCanvasToDesk(
       md = `## ${fileRef || '外部文件'}\n\n> 导入自 JSON Canvas 文件引用：\`${ref}\``;
     }
 
-    leaves.push(buildImportedLeaf(leafId, md, now));
+    leaves.push(buildImportedLeaf(leafId, md, now, cure));
 
     let folioId: string | null = null;
     if (typeof cure.folioId === 'string') {
@@ -422,7 +469,17 @@ export function importJsonCanvasToDesk(
         ? cure.orderKey
         : placementOrderKeys[idx]!;
     const width = Math.max(CURE_CONSTANTS.LEAF_MIN_WIDTH, n.width);
-    const height = n.height > 0 ? Math.max(CURE_CONSTANTS.LEAF_MIN_HEIGHT, n.height) : -1;
+    const explicitAutoHeight = typeof cure.isAutoHeight === 'boolean' ? cure.isAutoHeight : null;
+    const height =
+      explicitAutoHeight === true
+        ? -1
+        : n.height > 0
+          ? Math.max(CURE_CONSTANTS.LEAF_MIN_HEIGHT, n.height)
+          : -1;
+    const rawHeadingShift =
+      typeof cure.headingShift === 'number' && Number.isFinite(cure.headingShift)
+        ? Math.max(-3, Math.min(3, Math.trunc(cure.headingShift)))
+        : 0;
 
     placements.push({
       id: placementId,
@@ -433,13 +490,13 @@ export function importJsonCanvasToDesk(
       y: n.y,
       width,
       height,
-      isAutoHeight: height < 0,
+      isAutoHeight: explicitAutoHeight ?? height < 0,
       isFolded: cure.isFolded === true,
       tint: resolveImportedTint(n.color, cure.tint),
       flowRole: flowRoleParsed.success ? flowRoleParsed.data : 'body',
       orderKey,
       bridgeNote: typeof cure.bridgeNote === 'string' ? cure.bridgeNote : '',
-      headingShift: 0,
+      headingShift: rawHeadingShift,
       zIndex: typeof cure.zIndex === 'number' && Number.isFinite(cure.zIndex) ? cure.zIndex : 10 + idx,
       deletedAtHlc: null
     });

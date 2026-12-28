@@ -7,8 +7,10 @@ import {
 } from '@cure/core';
 import { renderMathWithFallback } from './katexRenderer';
 import {
+  locateCitationClusterItemSpans,
   normalizeTransclusionRaw,
   renderStaticTransclusionCard,
+  resolveCitationTooltip,
   type StaticTransclusionRenderContext
 } from './transclusionAndCitationBridge';
 import {
@@ -278,9 +280,34 @@ export function markdownToHtml(md: string, options?: MarkdownToHtmlOptions): str
   });
 
   store.citations.forEach((cl, id) => {
-    const first = cl.items[0]!;
-    const locAttr = first.locator ? ` data-cite-locator="${escapeHtmlAttr(first.locator)}"` : '';
-    const replacement = `<span class="cure-citation-chip" data-citekey="${escapeHtmlAttr(first.citekey)}"${locAttr} role="link" tabindex="0" title="打开文献 @${escapeHtmlAttr(first.citekey)}">${escapeHtmlText(cl.raw)}</span>`;
+    const spans = locateCitationClusterItemSpans(cl);
+    let replacement = '';
+    if (spans.length <= 1) {
+      const first = cl.items[0]!;
+      const locAttr = first.locator ? ` data-cite-locator="${escapeHtmlAttr(first.locator)}"` : '';
+      const tip = escapeHtmlAttr(resolveCitationTooltip(first.citekey, first.locator));
+      replacement = `<span class="cure-citation-chip" data-citekey="${escapeHtmlAttr(first.citekey)}"${locAttr} role="link" tabindex="0" title="${tip}">${escapeHtmlText(cl.raw)}</span>`;
+    } else {
+      let cursor = 0;
+      const parts: string[] = [];
+      for (const sp of spans) {
+        if (sp.relStart > cursor) {
+          parts.push(escapeHtmlText(cl.raw.slice(cursor, sp.relStart)));
+        }
+        const locAttr = sp.item.locator
+          ? ` data-cite-locator="${escapeHtmlAttr(sp.item.locator)}"`
+          : '';
+        const tip = escapeHtmlAttr(resolveCitationTooltip(sp.item.citekey, sp.item.locator));
+        parts.push(
+          `<span class="cure-citation-chip" data-citekey="${escapeHtmlAttr(sp.item.citekey)}"${locAttr} role="link" tabindex="0" title="${tip}">${escapeHtmlText(sp.text)}</span>`
+        );
+        cursor = sp.relEnd;
+      }
+      if (cursor < cl.raw.length) {
+        parts.push(escapeHtmlText(cl.raw.slice(cursor)));
+      }
+      replacement = parts.join('');
+    }
     html = html.replace(new RegExp(`CURECITATION${id}END`, 'g'), () => replacement);
   });
 

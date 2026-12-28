@@ -99,7 +99,9 @@ function scrollHeadingIntoViewIfPresent(section: string): void {
     return false;
   };
   if (!tryScroll()) {
-    window.setTimeout(tryScroll, 90);
+    window.setTimeout(() => {
+      if (!tryScroll()) window.setTimeout(tryScroll, 150);
+    }, 80);
   }
 }
 
