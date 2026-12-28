@@ -32,6 +32,7 @@
     "@tiptap/starter-kit": "3.35.2",
     "@use-gesture/react": "^10.3.1",
     "dompurify": "^3.5.1",
+    "katex": "^0.19.1",
     "lucide-react": "^1.94.0",
     "marked": "^18.4.2",
     "motion": "^12.23.24",
