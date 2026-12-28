@@ -35,7 +35,7 @@ export type ThreadEndpointType = z.infer<typeof ThreadEndpointTypeSchema>;
 export const EncryptionModeSchema = z.enum(['none', 'e2ee']);
 export type EncryptionMode = z.infer<typeof EncryptionModeSchema>;
 
-export const ViewModeSchema = z.enum(['desk', 'split', 'manuscript', 'mindmap']);
+export const ViewModeSchema = z.enum(['desk', 'split', 'manuscript', 'mindmap', 'graph']);
 export type ViewMode = z.infer<typeof ViewModeSchema>;
 
 export const LeafStatusSchema = z.enum(['inbox', 'note', 'draft', 'done']);
