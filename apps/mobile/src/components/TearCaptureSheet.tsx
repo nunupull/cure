@@ -2,9 +2,22 @@ import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useDrag } from '@use-gesture/react';
 import type { Editor } from '@tiptap/react';
-import { ArrowUp, Camera, Link2, Mic, MicOff, Paperclip, Sparkles, Type, X } from 'lucide-react';
+import {
+  ArrowUp,
+  Camera,
+  Check,
+  Link2,
+  Mic,
+  MicOff,
+  Paperclip,
+  Sparkles,
+  Type,
+  X
+} from 'lucide-react';
 import { useMobileStore } from '../store/mobileStore';
 import { haptic } from '../utils/haptic';
+import { isNativeMobileRuntime } from '../utils/mobileHttp';
+import { formatVoiceDuration, useVoiceMemoRecorder } from '../utils/useVoiceMemoRecorder';
 import { htmlToMarkdown } from '../editor/markdownCodec';
 import { MobileFormatBar, RichMobileEditor } from '../editor/RichMobileEditor';
 
@@ -26,6 +39,7 @@ export function TearCaptureSheet() {
   const closeCapture = useMobileStore((s) => s.closeCapture);
   const captureCard = useMobileStore((s) => s.captureCard);
   const uploadFileCard = useMobileStore((s) => s.uploadFileCard);
+  const uploadBinaryCard = useMobileStore((s) => s.uploadBinaryCard);
   const placements = useMobileStore((s) => s.placements);
   const leaves = useMobileStore((s) => s.leaves);
 
@@ -38,6 +52,14 @@ export function TearCaptureSheet() {
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [sessionId, setSessionId] = useState(0);
+
+  const {
+    recording: recordingMemo,
+    elapsedSec,
+    startVoiceMemo,
+    stopAndCollectVoiceMemo,
+    cancelVoiceMemo
+  } = useVoiceMemoRecorder();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
@@ -58,11 +80,12 @@ export function TearCaptureSheet() {
         recRef.current = null;
       }
       setListening(false);
+      cancelVoiceMemo();
       return;
     }
     setText(initialMarkdown);
     setSessionId((n) => n + 1);
-  }, [open, initialMarkdown]);
+  }, [open, initialMarkdown, cancelVoiceMemo]);
 
   const anchorTitle = attachToId
     ? (() => {
@@ -91,7 +114,38 @@ export function TearCaptureSheet() {
     }, 200);
   };
 
-  // Flick upward on the handle/card header to fling the card into the whiteboard!
+  const handleSaveVoiceMemo = async (): Promise<void> => {
+    if (uploading) return;
+    haptic(12);
+    setUploading(true);
+    try {
+      const memo = await stopAndCollectVoiceMemo();
+      if (!memo) {
+        setVoiceNotice('录音时长过短或未采集到音频');
+        return;
+      }
+      const caption = getLatestMarkdown() || `语音速记（${formatVoiceDuration(memo.durationSec)}）`;
+      const ok = await uploadBinaryCard({
+        bytes: memo.bytes,
+        filename: memo.filename,
+        mime: memo.mime,
+        caption
+      });
+      if (ok) closeCapture();
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const beginOfflineVoiceMemo = async (): Promise<void> => {
+    setVoiceNotice(null);
+    haptic(10);
+    const res = await startVoiceMemo();
+    if (!res.ok) {
+      setVoiceNotice(res.error || '无法启动录音，请检查麦克风权限');
+    }
+  };
+
   const bindFlick = useDrag(
     ({ movement: [, my], velocity: [, vy], last }) => {
       const hasContent = Boolean(getLatestMarkdown());
@@ -117,6 +171,10 @@ export function TearCaptureSheet() {
   );
 
   const toggleVoice = (): void => {
+    if (recordingMemo) {
+      void handleSaveVoiceMemo();
+      return;
+    }
     if (listening) {
       try {
         recRef.current?.stop();
@@ -129,8 +187,8 @@ export function TearCaptureSheet() {
       webkitSpeechRecognition?: new () => SpeechRecognitionLike;
     };
     const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
-    if (!Ctor) {
-      setVoiceNotice('当前浏览器暂不支持网页语音识别，可直接调用手机键盘语音输入');
+    if (isNativeMobileRuntime() || !Ctor) {
+      void beginOfflineVoiceMemo();
       return;
     }
     try {
@@ -157,8 +215,8 @@ export function TearCaptureSheet() {
         }
       };
       rec.onerror = () => {
-        setVoiceNotice('局域网 HTTP 下部分浏览器限制麦克风权限，可直接使用手机输入法语音键');
         setListening(false);
+        void beginOfflineVoiceMemo();
       };
       rec.onend = () => setListening(false);
       recRef.current = rec;
@@ -167,8 +225,8 @@ export function TearCaptureSheet() {
       haptic(10);
       rec.start();
     } catch {
-      setVoiceNotice('无法启动语音识别，可直接使用手机输入法语音键');
       setListening(false);
+      void beginOfflineVoiceMemo();
     }
   };
 
@@ -188,11 +246,8 @@ export function TearCaptureSheet() {
     try {
       const clip = (await navigator.clipboard.readText()).trim();
       if (clip) {
-        if (editor) {
-          editor.chain().focus().insertContent(clip).run();
-        } else {
-          setText((prev) => (prev ? `${prev}\n${clip}` : clip));
-        }
+        if (editor) editor.chain().focus().insertContent(clip).run();
+        else setText((prev) => (prev ? `${prev}\n${clip}` : clip));
       }
     } catch {
       setVoiceNotice('请直接在输入框中长按粘贴链接');
@@ -219,7 +274,6 @@ export function TearCaptureSheet() {
             style={{ backgroundColor: 'var(--surface-paper)' }}
             className="cure-safe-bottom cure-paper-card mx-2.5 mb-2.5 flex flex-col overflow-hidden rounded-[22px]"
           >
-            {/* Tear-off paper perforated top drag strip */}
             <div
               {...bindFlick()}
               style={{ touchAction: 'none' }}
@@ -238,13 +292,12 @@ export function TearCaptureSheet() {
                 type="button"
                 aria-label="收起"
                 onClick={closeCapture}
-                className="flex h-7 w-7 items-center justify-center rounded-full bg-sunken text-ink-muted"
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-sunken text-ink-muted"
               >
-                <X size={14.5} />
+                <X size={15} />
               </button>
             </div>
 
-            {/* WYSIWYG Paper writing area — zero raw Markdown syntax */}
             <div className="cure-no-scrollbar relative max-h-[240px] overflow-y-auto px-4 pt-3 pb-2">
               <RichMobileEditor
                 initialMarkdown={initialMarkdown}
@@ -254,27 +307,57 @@ export function TearCaptureSheet() {
                 placeholder={
                   anchorTitle
                     ? '直接写批注、出处或灵感…'
-                    : '直接写想法、粘贴链接，或点话筒口述…'
+                    : '直接写想法、粘贴链接，或点话筒录语音速记…'
                 }
                 onChangeMarkdown={setText}
                 onEditorReady={setEditor}
               />
 
-              {/* Ambient subtle waveform bars while speaking */}
-              {listening && (
-                <div className="mt-2 mb-1 flex items-center gap-1.5 rounded-full bg-[var(--accent-seal-soft)] px-3 py-1.5 text-[12px] font-medium text-[var(--accent-seal)]">
-                  <span className="inline-flex items-end gap-0.5">
-                    {[10, 16, 12, 18, 9].map((h, i) => (
-                      <motion.span
-                        key={i}
-                        animate={{ scaleY: [0.4, 1.15, 0.5] }}
-                        transition={{ repeat: Infinity, duration: 0.7, delay: i * 0.1 }}
-                        style={{ height: h }}
-                        className="w-[2.5px] origin-bottom rounded-full bg-[var(--accent-seal)]"
-                      />
-                    ))}
-                  </span>
-                  <span>正在听你口述… 点击话筒结束</span>
+              {recordingMemo && (
+                <div className="mt-2 mb-1 flex items-center justify-between gap-2 rounded-[12px] bg-[var(--accent-seal-soft)] px-3 py-2 text-[12.5px] font-medium text-[var(--accent-seal)]">
+                  <div className="flex items-center gap-2">
+                    <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--accent-seal)]" />
+                    <span className="cure-tabular font-semibold">
+                      录音中 {formatVoiceDuration(elapsedSec)}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={cancelVoiceMemo}
+                      className="min-h-[34px] rounded-full bg-paper px-2.5 text-[12px] font-medium text-ink-secondary"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      disabled={uploading}
+                      onClick={() => void handleSaveVoiceMemo()}
+                      className="inline-flex min-h-[34px] items-center gap-1 rounded-full bg-[var(--accent-seal)] px-3 text-[12px] font-semibold text-[var(--ink-on-seal)]"
+                    >
+                      <Check size={13} />
+                      <span>保存语音卡</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {listening && !recordingMemo && (
+                <div className="mt-2 mb-1 flex items-center justify-between gap-2 rounded-full bg-[var(--accent-seal-soft)] px-3 py-1.5 text-[12px] font-medium text-[var(--accent-seal)]">
+                  <span>正在听写… 点击话筒结束</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      try {
+                        recRef.current?.stop();
+                      } catch {}
+                      setListening(false);
+                      void beginOfflineVoiceMemo();
+                    }}
+                    className="rounded-full bg-paper px-2.5 py-0.5 text-[12px] font-semibold text-[var(--accent-seal)]"
+                  >
+                    改录原声卡
+                  </button>
                 </div>
               )}
 
@@ -285,7 +368,6 @@ export function TearCaptureSheet() {
               )}
             </div>
 
-            {/* On-demand compact formatting strip (tap Aa only when needed) */}
             <AnimatePresence>
               {showFormat && (
                 <motion.div
@@ -300,7 +382,6 @@ export function TearCaptureSheet() {
               )}
             </AnimatePresence>
 
-            {/* Minimal bottom action row */}
             <div
               style={{ backgroundColor: 'var(--surface-shell)' }}
               className="flex items-center justify-between border-t border-[var(--hairline)] px-3 py-2.5"
@@ -311,7 +392,7 @@ export function TearCaptureSheet() {
                   aria-label="拍照入板"
                   disabled={uploading}
                   onClick={() => cameraInputRef.current?.click()}
-                  className="flex h-9 w-9 items-center justify-center rounded-full text-ink-secondary active:bg-sunken"
+                  className="flex h-10 w-10 items-center justify-center rounded-full text-ink-secondary active:bg-sunken"
                 >
                   <Camera size={18} />
                 </button>
@@ -320,7 +401,7 @@ export function TearCaptureSheet() {
                   aria-label="上传图片或文件"
                   disabled={uploading}
                   onClick={() => fileInputRef.current?.click()}
-                  className="flex h-9 w-9 items-center justify-center rounded-full text-ink-secondary active:bg-sunken"
+                  className="flex h-10 w-10 items-center justify-center rounded-full text-ink-secondary active:bg-sunken"
                 >
                   <Paperclip size={18} />
                 </button>
@@ -328,21 +409,25 @@ export function TearCaptureSheet() {
                   type="button"
                   aria-label="粘贴链接"
                   onClick={() => void handlePasteLink()}
-                  className="flex h-9 w-9 items-center justify-center rounded-full text-ink-secondary active:bg-sunken"
+                  className="flex h-10 w-10 items-center justify-center rounded-full text-ink-secondary active:bg-sunken"
                 >
                   <Link2 size={18} />
                 </button>
                 <button
                   type="button"
-                  aria-label={listening ? '停止语音输入' : '语音口述'}
+                  aria-label={
+                    recordingMemo ? '完成并保存语音卡' : listening ? '停止语音输入' : '录制语音速记'
+                  }
                   onClick={toggleVoice}
-                  className="flex h-9 w-9 items-center justify-center rounded-full transition-colors"
+                  className="flex h-10 w-10 items-center justify-center rounded-full transition-colors"
                   style={{
-                    backgroundColor: listening ? 'var(--accent-seal-soft)' : 'transparent',
-                    color: listening ? 'var(--accent-seal)' : 'var(--ink-secondary)'
+                    backgroundColor:
+                      listening || recordingMemo ? 'var(--accent-seal-soft)' : 'transparent',
+                    color:
+                      listening || recordingMemo ? 'var(--accent-seal)' : 'var(--ink-secondary)'
                   }}
                 >
-                  {listening ? <MicOff size={18} /> : <Mic size={18} />}
+                  {listening || recordingMemo ? <MicOff size={18} /> : <Mic size={18} />}
                 </button>
                 <button
                   type="button"
@@ -353,7 +438,7 @@ export function TearCaptureSheet() {
                     haptic(6);
                     setShowFormat((v) => !v);
                   }}
-                  className="flex h-9 w-9 items-center justify-center rounded-full transition-colors"
+                  className="flex h-10 w-10 items-center justify-center rounded-full transition-colors"
                   style={{
                     backgroundColor: showFormat ? 'var(--accent-seal-soft)' : 'transparent',
                     color: showFormat ? 'var(--accent-seal)' : 'var(--ink-secondary)'
@@ -365,12 +450,12 @@ export function TearCaptureSheet() {
 
               <button
                 type="button"
-                disabled={!text.trim() || flyingOut || uploading}
+                disabled={!text.trim() || flyingOut || uploading || recordingMemo}
                 onClick={() => void submitFlyUp()}
-                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-seal)] px-4 py-2 text-[13.5px] font-semibold text-[var(--ink-on-seal)] shadow-sm active:scale-95 disabled:opacity-35"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-[var(--accent-seal)] px-4 py-2 text-[13.5px] font-semibold text-[var(--ink-on-seal)] shadow-sm active:scale-95 disabled:opacity-35"
               >
                 {uploading ? (
-                  <span>上传中…</span>
+                  <span>保存中…</span>
                 ) : (
                   <>
                     <Sparkles size={13.5} />

@@ -36,7 +36,12 @@ export function useOfflineBlobUrl(
           setObjectUrl(revocableUrl);
           return;
         }
-        if (connectionMode === 'lan' || connectionMode === 'cloud' || connectionMode === 'webdav') {
+        if (
+          connectionMode === 'lan' ||
+          connectionMode === 'cloud' ||
+          connectionMode === 'webdav' ||
+          connectionMode === 's3'
+        ) {
           const fetched = await ensureBlobCachedOffline(cleanId, meta);
           if (fetched && !cancelled) {
             const copy = new Uint8Array(fetched.bytes.byteLength);

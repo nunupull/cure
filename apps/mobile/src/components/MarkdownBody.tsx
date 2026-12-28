@@ -1,29 +1,68 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import { BookOpen, ExternalLink, FileText, Film, Music, Paperclip } from 'lucide-react';
 import {
+  extractSubDeskTargetId,
   formatFileSize,
   parseLeafAssetData,
   parseVideoEmbedUrl,
   type Leaf
 } from '@cure/core';
+import { offlineVaultCache } from '../sync/offlineVaultCache';
 import { useMobileStore } from '../store/mobileStore';
-import { useOfflineBlobUrl } from '../utils/useOfflineBlobUrl';
-
 import { haptic } from '../utils/haptic';
+import {
+  ensureKatexLoaded,
+  getLoadedKatex,
+  hasMathDelimiters,
+  replaceMathWithKatexHtml,
+  subscribeKatexReady
+} from '../utils/lazyKatex';
+import { useOfflineBlobUrl } from '../utils/useOfflineBlobUrl';
+import { MobileSubDeskCard } from './MobileSubDeskCard';
 
-function renderMarkdownHtml(md: string): string {
-  const withMark = md.replace(/==([^=\n]+)==/g, '<mark>$1</mark>');
-  const withWiki = withMark.replace(/\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]/g, (_m, target: string, alias?: string) => {
-    const cleanTarget = target.trim();
-    const label = (alias ?? cleanTarget).trim();
-    const escAttr = cleanTarget.replaceAll('"', '&quot;').replaceAll('<', '&lt;');
-    const escLabel = label.replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-    return `<span class="cure-wikilink" data-wikilink="${escAttr}">${escLabel}</span>`;
-  });
+const CALLOUT_LABELS: Record<string, string> = {
+  note: '提示',
+  tip: '建议',
+  important: '要点',
+  warning: '注意',
+  caution: '警示'
+};
+
+export function renderMobileMarkdownHtml(
+  md: string,
+  katexMod = getLoadedKatex()
+): string {
+  const withInlineBlobs = md.replace(
+    /!\[([^\]]*)\]\(cure-blob:\/\/vault\/([a-f0-9]{64})\)/gi,
+    (_m, alt: string, sha: string) => {
+      const escAlt = alt.replaceAll('"', '&quot;').replaceAll('<', '&lt;');
+      return `<img data-cure-blob="${sha.toLowerCase()}" alt="${escAlt}" class="my-2 max-h-[280px] w-full rounded-[10px] object-cover ring-1 ring-[var(--hairline)]" />`;
+    }
+  );
+  const withMath = replaceMathWithKatexHtml(withInlineBlobs, katexMod);
+  const withMark = withMath.replace(/==([^=\n]+)==/g, '<mark>$1</mark>');
+  const withWiki = withMark.replace(
+    /\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]/g,
+    (_m, target: string, alias?: string) => {
+      const cleanTarget = target.trim();
+      const label = (alias ?? cleanTarget).trim();
+      const escAttr = cleanTarget.replaceAll('"', '&quot;').replaceAll('<', '&lt;');
+      const escLabel = label.replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+      return `<span class="cure-wikilink" data-wikilink="${escAttr}">${escLabel}</span>`;
+    }
+  );
   let taskIdx = 0;
   const raw = (marked.parse(withWiki, { async: false, breaks: true, gfm: true }) as string)
+    .replace(
+      /<blockquote>\s*<p>\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:<br\s*\/?>|\s*)([\s\S]*?)<\/blockquote>/gi,
+      (_m, kindRaw: string, bodyHtml: string) => {
+        const kind = kindRaw.toLowerCase();
+        const label = CALLOUT_LABELS[kind] ?? '提示';
+        return `<div class="cure-callout" data-callout="${kind}"><div class="cure-callout-title">${label}</div><p>${bodyHtml}</div>`;
+      }
+    )
     .replace(/<ul>(\s*<li>\s*<input[^>]*type="checkbox")/g, '<ul class="cure-task-list">$1')
     .replace(
       /<li>\s*<input([^>]*)type="checkbox"([^>]*)>\s*([\s\S]*?)<\/li>/g,
@@ -36,7 +75,21 @@ function renderMarkdownHtml(md: string): string {
       }
     );
   return DOMPurify.sanitize(raw, {
-    ADD_ATTR: ['data-wikilink', 'data-task-index', 'data-checked', 'target', 'rel']
+    ADD_TAGS: ['span', 'div', 'svg', 'path', 'line', 'rect', 'g'],
+    ADD_ATTR: [
+      'data-wikilink',
+      'data-task-index',
+      'data-checked',
+      'data-cure-blob',
+      'data-callout',
+      'target',
+      'rel',
+      'style',
+      'aria-hidden',
+      'viewBox',
+      'd',
+      'preserveAspectRatio'
+    ]
   });
 }
 
@@ -52,23 +105,89 @@ export function MarkdownBody({
   onToggleTask?: (taskIndex: number) => void;
 }) {
   const resolveBlobUrl = useMobileStore((s) => s.resolveBlobUrl);
+  const ensureBlobCachedOffline = useMobileStore((s) => s.ensureBlobCachedOffline);
   const connectionMode = useMobileStore((s) => s.connectionMode);
   const setLightboxImage = useMobileStore((s) => s.setLightboxImage);
   const setReadingLeafId = useMobileStore((s) => s.setReadingLeafId);
 
+  const proseRef = useRef<HTMLDivElement | null>(null);
+  const [katexTick, setKatexTick] = useState(0);
+
+  const subDeskTargetId = useMemo(() => extractSubDeskTargetId(leaf), [leaf]);
   const asset = useMemo(
-    () => (leaf.kind === 'asset' ? parseLeafAssetData(leaf.widgetData) : null),
-    [leaf.kind, leaf.widgetData]
+    () => (leaf.kind === 'asset' && !subDeskTargetId ? parseLeafAssetData(leaf.widgetData) : null),
+    [leaf.kind, leaf.widgetData, subDeskTargetId]
   );
-  const offlineImageUrl = useOfflineBlobUrl(
-    asset?.assetType === 'image' && asset.blobId ? asset.blobId : '',
-    {
-      mime: asset?.mime,
-      filename: asset?.filename,
-      enabled: asset?.assetType === 'image' && Boolean(asset?.blobId)
+
+  const needsOfflineMediaUrl = Boolean(
+    asset?.blobId &&
+      (asset.assetType === 'image' || asset.assetType === 'audio' || asset.assetType === 'video')
+  );
+  const offlineMediaUrl = useOfflineBlobUrl(needsOfflineMediaUrl ? asset?.blobId ?? '' : '', {
+    mime: asset?.mime,
+    filename: asset?.filename,
+    enabled: needsOfflineMediaUrl
+  });
+
+  const mdNeedsMath = useMemo(() => hasMathDelimiters(leaf.contentMd || ''), [leaf.contentMd]);
+  useEffect(() => {
+    if (!mdNeedsMath || getLoadedKatex()) return;
+    const unsub = subscribeKatexReady(() => setKatexTick((n) => n + 1));
+    void ensureKatexLoaded();
+    return unsub;
+  }, [mdNeedsMath]);
+
+  const html = useMemo(
+    () => renderMobileMarkdownHtml(leaf.contentMd || '', getLoadedKatex()),
+    [leaf.contentMd, katexTick]
+  );
+
+  // Hydrate inline `![alt](cure-blob://vault/<sha256>)` images via IndexedDB CAS Object URLs
+  useEffect(() => {
+    const root = proseRef.current;
+    if (!root || !leaf.contentMd?.includes('cure-blob://vault/')) return;
+    const imgs = [...root.querySelectorAll<HTMLImageElement>('img[data-cure-blob]')];
+    if (imgs.length === 0) return;
+
+    let cancelled = false;
+    const allocatedUrls: string[] = [];
+
+    for (const img of imgs) {
+      const blobId = (img.dataset.cureBlob ?? '').trim().toLowerCase();
+      if (!blobId) continue;
+      void (async () => {
+        try {
+          const local = await offlineVaultCache.getBlob(blobId);
+          const rec = local ?? (await ensureBlobCachedOffline(blobId, { mime: 'image/png' }));
+          if (!rec || cancelled) return;
+          const copy = new Uint8Array(rec.bytes.byteLength);
+          copy.set(rec.bytes);
+          const objUrl = URL.createObjectURL(new Blob([copy], { type: rec.mime || 'image/png' }));
+          allocatedUrls.push(objUrl);
+          img.src = objUrl;
+        } catch {
+          // leave unloaded placeholder cleanly if offline & uncached
+        }
+      })();
     }
-  );
-  const html = useMemo(() => renderMarkdownHtml(leaf.contentMd || ''), [leaf.contentMd]);
+
+    return () => {
+      cancelled = true;
+      for (const u of allocatedUrls) URL.revokeObjectURL(u);
+    };
+  }, [html, leaf.contentMd, connectionMode, ensureBlobCachedOffline]);
+
+  if (subDeskTargetId) {
+    const caption =
+      typeof leaf.widgetData?.caption === 'string' ? leaf.widgetData.caption : undefined;
+    return (
+      <MobileSubDeskCard
+        targetDeskId={subDeskTargetId}
+        fallbackTitle={leaf.title}
+        caption={caption}
+      />
+    );
+  }
 
   if (leaf.kind === 'asset' && asset) {
     const category = asset.assetType;
@@ -78,20 +197,21 @@ export function MarkdownBody({
     const url = asset.url ?? '';
     const formatLabel = asset.formatLabel ?? '';
     const embed = url ? parseVideoEmbedUrl(url) : null;
+    const canStreamUnencryptedLanOrCloud = Boolean(
+      blobId && connectionMode === 'lan'
+    );
+    const mediaSrc = offlineMediaUrl ?? (canStreamUnencryptedLanOrCloud ? resolveBlobUrl(blobId) : null);
 
-    const canStreamBlob = Boolean(blobId && (connectionMode === 'lan' || connectionMode === 'cloud'));
-
-    if (category === 'image' && (offlineImageUrl || canStreamBlob)) {
-      const src = offlineImageUrl ?? resolveBlobUrl(blobId);
+    if (category === 'image' && mediaSrc) {
       return (
         <div className="space-y-2">
           <img
-            src={src}
+            src={mediaSrc}
             alt={leaf.title || filename}
             loading="lazy"
             onClick={(e) => {
               e.stopPropagation();
-              setLightboxImage({ src, title: leaf.title || filename, leafId: leaf.id });
+              setLightboxImage({ src: mediaSrc, title: leaf.title || filename, leafId: leaf.id });
             }}
             className="max-h-[300px] w-full cursor-zoom-in rounded-[10px] object-cover ring-1 ring-[var(--hairline)]"
           />
@@ -102,14 +222,17 @@ export function MarkdownBody({
       );
     }
 
-    if (category === 'audio' && canStreamBlob) {
+    if (category === 'audio' && mediaSrc) {
       return (
-        <div className="space-y-2 rounded-[10px] border border-[var(--hairline)] bg-sunken/60 p-3" onClick={(e) => e.stopPropagation()}>
+        <div
+          className="space-y-2 rounded-[10px] border border-[var(--hairline)] bg-sunken/60 p-3"
+          onClick={(e) => e.stopPropagation()}
+        >
           <div className="flex items-center gap-2 text-[13.5px] font-semibold text-ink">
             <Music size={15} style={{ color: 'var(--accent-seal)' }} />
             <span className="truncate">{leaf.title || filename}</span>
           </div>
-          <audio controls preload="metadata" src={resolveBlobUrl(blobId)} className="w-full" />
+          <audio controls preload="metadata" src={mediaSrc} className="w-full" />
         </div>
       );
     }
@@ -131,14 +254,14 @@ export function MarkdownBody({
       );
     }
 
-    if (category === 'video' && canStreamBlob) {
+    if (category === 'video' && mediaSrc) {
       return (
         <div className="space-y-2" onClick={(e) => e.stopPropagation()}>
           <video
             controls
             playsInline
             preload="metadata"
-            src={resolveBlobUrl(blobId)}
+            src={mediaSrc}
             className="max-h-[260px] w-full rounded-[10px] bg-black ring-1 ring-[var(--hairline)]"
           />
           <div className="truncate text-[13px] font-medium text-ink">{leaf.title || filename}</div>
@@ -155,7 +278,12 @@ export function MarkdownBody({
             ? FileText
             : Paperclip;
 
-    const canRead = category === 'pdf' || category === 'document' || category === 'bookmark' || category === 'code' || Boolean(leaf.sourceId);
+    const canRead =
+      category === 'pdf' ||
+      category === 'document' ||
+      category === 'bookmark' ||
+      category === 'code' ||
+      Boolean(leaf.sourceId);
 
     return (
       <div
@@ -189,7 +317,7 @@ export function MarkdownBody({
             target="_blank"
             rel="noopener noreferrer"
             onClick={(e) => e.stopPropagation()}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-paper text-ink-secondary ring-1 ring-[var(--hairline)]"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-paper text-ink-secondary ring-1 ring-[var(--hairline)]"
           >
             <ExternalLink size={14} />
           </a>
@@ -200,9 +328,20 @@ export function MarkdownBody({
 
   return (
     <div
+      ref={proseRef}
       className={`cure-mobile-prose ${variant === 'aside' ? 'cure-mobile-prose--aside' : ''}`}
       onClick={(e) => {
         const el = e.target as HTMLElement | null;
+        const inlineImg = el?.closest<HTMLImageElement>('img[data-cure-blob]');
+        if (inlineImg?.src) {
+          e.stopPropagation();
+          setLightboxImage({
+            src: inlineImg.src,
+            title: inlineImg.alt || leaf.title || '图片',
+            leafId: leaf.id
+          });
+          return;
+        }
         const checkbox = el?.closest<HTMLInputElement>('input[data-task-index]');
         if (checkbox && onToggleTask) {
           e.stopPropagation();

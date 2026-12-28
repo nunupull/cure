@@ -7,12 +7,11 @@ import {
   type CachedVaultRecord,
   type QueuedLanRequest
 } from '../sync/offlineVaultCache';
+import { installMobileProtocolS3Runner } from '../sync/mobileS3Runner';
+import { installMobileProtocolWebDavRunner } from '../sync/mobileWebDavRunner';
 import { isNativeMobileRuntime, mobileFetch, resolveLanEndpointUrl } from '../utils/mobileHttp';
 import { createMobileCardActions } from './mobileCardActions';
 import { createMobileSyncActions } from './mobileSyncActions';
-import { installMobileProtocolWebDavRunner } from '../sync/mobileWebDavRunner';
-
-installMobileProtocolWebDavRunner();
 import {
   THEME_STORAGE_KEY,
   applyMobileTheme,
@@ -36,6 +35,9 @@ import {
   type ViewDepth
 } from './mobileTransport';
 
+installMobileProtocolWebDavRunner();
+installMobileProtocolS3Runner();
+
 export {
   applyMobileTheme,
   type AutoFileBanner,
@@ -51,8 +53,8 @@ export {
 
 const cloudClient = new MobileCloudSyncClient(getOrCreateDeviceId());
 let eventSource: EventSource | null = null;
-let lanPollTimer: number | null = null;
-let bannerTimer: number | null = null;
+let lanPollTimer: ReturnType<typeof setInterval> | null = null;
+let bannerTimer: ReturnType<typeof setTimeout> | null = null;
 let onlineListenerBound = false;
 
 let cachedMeta: MobileCachedSyncMeta = {
@@ -67,24 +69,20 @@ export const useMobileStore = create<MobileState>((set, get) => {
       eventSource.close();
       eventSource = null;
     }
-    if (lanPollTimer !== null && typeof window !== 'undefined') {
-      window.clearInterval(lanPollTimer);
+    if (lanPollTimer !== null) {
+      clearInterval(lanPollTimer);
       lanPollTimer = null;
     }
   };
 
   const connectLanLiveUpdates = (lanBaseUrl: string, token: string): void => {
     disconnectLanLiveUpdates();
-    // Native Android APK crosses origin (https://localhost -> http://192.168.x.x), so use quiet native polling;
-    // same-origin LAN PWA uses zero-overhead Server-Sent Events.
     if (isNativeMobileRuntime() && lanBaseUrl) {
-      if (typeof window !== 'undefined') {
-        lanPollTimer = window.setInterval(() => {
-          if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-            void get().refreshSnapshot();
-          }
-        }, 8000);
-      }
+      lanPollTimer = setInterval(() => {
+        if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+          void get().refreshSnapshot();
+        }
+      }, 8000);
       return;
     }
     if (typeof EventSource === 'undefined') return;
@@ -97,9 +95,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
       es.addEventListener('vault-change', () => {
         void get().refreshSnapshot();
       });
-      es.onerror = () => {
-        // EventSource retries automatically over Wi-Fi
-      };
+      es.onerror = () => {};
       eventSource = es;
     } catch {
       // ignore if EventSource blocked
@@ -108,8 +104,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
 
   const apiFetch = async (path: string, init?: RequestInit): Promise<Response> => {
     const tok = get().token;
-    const lanUrl = get().lanServerUrl;
-    const fullUrl = resolveLanEndpointUrl(lanUrl, path);
+    const fullUrl = resolveLanEndpointUrl(get().lanServerUrl, path);
     return mobileFetch(fullUrl, {
       ...init,
       headers: {
@@ -133,12 +128,13 @@ export const useMobileStore = create<MobileState>((set, get) => {
       yjsByLeaf: rec.yjsByLeaf ?? {},
       lastPulledSeq: rec.lastPulledSeq ?? 0,
       webdavCursor: rec.webdavCursor,
+      s3Cursor: rec.s3Cursor,
       syncTargetKey: rec.syncTargetKey ?? null
     };
     const curDesk = get().activeDeskId;
     const nextDeskId =
       curDesk && rec.desks.some((d) => d.id === curDesk) ? curDesk : rec.desks[0]?.id ?? null;
-    set({
+    set((s) => ({
       desks: rec.desks,
       folios: rec.folios,
       placements: rec.placements,
@@ -146,8 +142,9 @@ export const useMobileStore = create<MobileState>((set, get) => {
       leaves: rec.leaves,
       sources: rec.sources,
       blobs: rec.blobs,
-      activeDeskId: nextDeskId
-    });
+      activeDeskId: nextDeskId,
+      deskTrailIds: s.deskTrailIds.length > 0 ? s.deskTrailIds : nextDeskId ? [nextDeskId] : []
+    }));
   };
 
   const enqueueCloudOps = async (ops: SyncOpEnvelope[]) => {
@@ -205,6 +202,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
     lanServerUrl: readStoredLanUrl(),
     cloudSession: null,
     webdavSession: null,
+    s3Session: null,
     activeSyncTab: 'cloud',
     pendingSyncPrefill: null,
     offlineBlobStats: { count: 0, totalBytes: 0, blobIds: [] },
@@ -219,6 +217,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
     blobs: [],
 
     activeDeskId: null,
+    deskTrailIds: [],
     viewDepth: 'stream',
     walletOpen: false,
     journalOpen: false,
@@ -232,6 +231,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
     asideDrawerPlacementId: null,
     refilePlacementId: null,
     searchOpen: false,
+    initialSearchTag: null,
     focusPlacementId: null,
     banner: null,
     theme: readStoredTheme(),
@@ -244,18 +244,22 @@ export const useMobileStore = create<MobileState>((set, get) => {
         cachedVault,
         savedCloud,
         savedWebDav,
+        savedS3,
         savedLan,
         cloudOutbox,
         webdavOutbox,
+        s3Outbox,
         lanOutbox,
         blobStats
       ] = await Promise.all([
         offlineVaultCache.loadVault(),
         offlineVaultCache.loadCloudSession(),
         offlineVaultCache.loadWebDavSession(),
+        offlineVaultCache.loadS3Session(),
         offlineVaultCache.loadLanSession(),
         offlineVaultCache.loadCloudOutbox(),
         offlineVaultCache.loadWebDavOutbox(),
+        offlineVaultCache.loadS3Outbox(),
         offlineVaultCache.loadLanOutbox(),
         offlineVaultCache.getBlobStats()
       ]);
@@ -271,7 +275,8 @@ export const useMobileStore = create<MobileState>((set, get) => {
       }
       set({
         offlineBlobStats: blobStats,
-        pendingOutboxCount: cloudOutbox.length + webdavOutbox.length + lanOutbox.length
+        pendingOutboxCount:
+          cloudOutbox.length + webdavOutbox.length + s3Outbox.length + lanOutbox.length
       });
 
       if (savedCloud) {
@@ -288,19 +293,20 @@ export const useMobileStore = create<MobileState>((set, get) => {
       }
 
       if (savedWebDav) {
-        set({
-          webdavSession: savedWebDav,
-          activeSyncTab: 'webdav',
-          connectionMode: 'webdav'
-        });
+        set({ webdavSession: savedWebDav, activeSyncTab: 'webdav', connectionMode: 'webdav' });
         await syncActions.runWebDavSync();
+        return;
+      }
+
+      if (savedS3) {
+        set({ s3Session: savedS3, activeSyncTab: 's3', connectionMode: 's3' });
+        await syncActions.runS3Sync();
         return;
       }
 
       const token = get().token;
       const lanBase = get().lanServerUrl;
-      const shouldProbeLan = Boolean(lanBase) || !isNativeMobileRuntime();
-      if (shouldProbeLan) {
+      if (Boolean(lanBase) || !isNativeMobileRuntime()) {
         try {
           const pingRes = await mobileFetch(
             resolveLanEndpointUrl(
@@ -319,9 +325,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
               const { flushed, remaining } = await flushLanOutboxQueue(apiFetch);
               set({ pendingOutboxCount: remaining });
               await get().refreshSnapshot();
-              if (flushed > 0) {
-                get().showBanner({ message: `已自动同步 ${flushed} 条离线修改` });
-              }
+              if (flushed > 0) get().showBanner({ message: `已自动同步 ${flushed} 条离线修改` });
               connectLanLiveUpdates(lanBase, token);
               return;
             }
@@ -359,12 +363,12 @@ export const useMobileStore = create<MobileState>((set, get) => {
         set({ connectionMode: 'offline', syncStatus: 'offline' });
         return;
       }
-
       get().enterDemoMode();
     },
 
     enterDemoMode: () => {
       const seed = createWelcomeSeed(Date.now());
+      const deskId = get().activeDeskId ?? seed.desk.id;
       set({
         connectionMode: 'demo',
         desks: [seed.desk],
@@ -374,7 +378,8 @@ export const useMobileStore = create<MobileState>((set, get) => {
         leaves: seed.leaves,
         sources: [],
         blobs: [],
-        activeDeskId: get().activeDeskId ?? seed.desk.id,
+        activeDeskId: deskId,
+        deskTrailIds: [deskId],
         lastSyncedAt: Date.now()
       });
     },
@@ -389,7 +394,6 @@ export const useMobileStore = create<MobileState>((set, get) => {
         }
         if (!res.ok) return;
         const data = await res.json();
-        const lanKey = `lan|${get().lanServerUrl || 'same-origin'}`;
         const rec: CachedVaultRecord = {
           desks: data.desks ?? [],
           folios: data.folios ?? [],
@@ -400,21 +404,37 @@ export const useMobileStore = create<MobileState>((set, get) => {
           blobs: data.blobs ?? [],
           yjsByLeaf: cachedMeta.yjsByLeaf,
           lastPulledSeq: cachedMeta.lastPulledSeq,
-          syncTargetKey: lanKey,
+          syncTargetKey: `lan|${get().lanServerUrl || 'same-origin'}`,
           updatedAt: Date.now()
         };
         applyVaultRecord(rec);
         await offlineVaultCache.saveVault(rec);
         set({ connectionMode: 'lan', syncStatus: 'synced', lastSyncedAt: Date.now() });
       } catch {
-        if (get().desks.length > 0) {
-          set({ connectionMode: 'offline', syncStatus: 'offline' });
-        }
+        if (get().desks.length > 0) set({ connectionMode: 'offline', syncStatus: 'offline' });
       }
     },
 
     setActiveDesk: (deskId) =>
-      set({ activeDeskId: deskId, walletOpen: false, asideDrawerPlacementId: null }),
+      set({
+        activeDeskId: deskId,
+        deskTrailIds: [deskId],
+        walletOpen: false,
+        asideDrawerPlacementId: null
+      }),
+    enterSubDesk: (deskId) =>
+      set((s) => {
+        const base = s.deskTrailIds.length > 0 ? s.deskTrailIds : s.activeDeskId ? [s.activeDeskId] : [];
+        const existingIdx = base.indexOf(deskId);
+        const nextTrail = existingIdx >= 0 ? base.slice(0, existingIdx + 1) : [...base, deskId];
+        return { activeDeskId: deskId, deskTrailIds: nextTrail, asideDrawerPlacementId: null };
+      }),
+    navigateBreadcrumbDesk: (deskId) =>
+      set((s) => {
+        const idx = s.deskTrailIds.indexOf(deskId);
+        const nextTrail = idx >= 0 ? s.deskTrailIds.slice(0, idx + 1) : [deskId];
+        return { activeDeskId: deskId, deskTrailIds: nextTrail, asideDrawerPlacementId: null };
+      }),
     setViewDepth: (depth) => set({ viewDepth: depth, asideDrawerPlacementId: null }),
     setWalletOpen: (open) => set({ walletOpen: open }),
     setJournalOpen: (open) => set({ journalOpen: open, walletOpen: false }),
@@ -437,7 +457,9 @@ export const useMobileStore = create<MobileState>((set, get) => {
     setEditingLeafId: (leafId) => set({ editingLeafId: leafId }),
     setAsideDrawerPlacementId: (placementId) => set({ asideDrawerPlacementId: placementId }),
     setRefilePlacementId: (placementId) => set({ refilePlacementId: placementId }),
-    setSearchOpen: (open) => set({ searchOpen: open }),
+    setSearchOpen: (open) =>
+      set((s) => ({ searchOpen: open, initialSearchTag: open ? s.initialSearchTag : null })),
+    openSearchWithTag: (tag) => set({ searchOpen: true, initialSearchTag: tag }),
     jumpToPlacement: (placementId) => {
       const p = get().placements.find((x) => x.id === placementId);
       set({
@@ -445,34 +467,36 @@ export const useMobileStore = create<MobileState>((set, get) => {
         viewDepth: 'stream',
         walletOpen: false,
         searchOpen: false,
+        initialSearchTag: null,
         focusPlacementId: placementId
       });
-      window.setTimeout(() => {
-        const el = document.querySelector(`[data-mobile-placement="${placementId}"]`);
-        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setTimeout(() => {
+        if (typeof document !== 'undefined') {
+          document
+            .querySelector(`[data-mobile-placement="${placementId}"]`)
+            ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
       }, 120);
-      window.setTimeout(() => {
+      setTimeout(() => {
         if (get().focusPlacementId === placementId) set({ focusPlacementId: null });
       }, 1800);
     },
 
     clearBanner: () => {
       if (bannerTimer !== null) {
-        window.clearTimeout(bannerTimer);
+        clearTimeout(bannerTimer);
         bannerTimer = null;
       }
       set({ banner: null });
     },
-
     showBanner: (b) => {
-      if (bannerTimer !== null) window.clearTimeout(bannerTimer);
+      if (bannerTimer !== null) clearTimeout(bannerTimer);
       const id = Date.now();
       set({ banner: { ...b, id } });
-      bannerTimer = window.setTimeout(() => {
+      bannerTimer = setTimeout(() => {
         if (get().banner?.id === id) set({ banner: null });
       }, 3600);
     },
-
     setTheme: (pref) => {
       try {
         localStorage.setItem(THEME_STORAGE_KEY, pref);

@@ -12,6 +12,7 @@ import {
   Minus,
   Plus
 } from 'lucide-react';
+import { extractSmartPdfQuoteFromPage } from '../utils/mobilePdfSelection';
 
 let workerConfigured = false;
 function ensurePdfWorkerConfigured(): void {
@@ -400,10 +401,16 @@ function MobilePdfPageSlot({
   }, [pdfDoc, pageNum, targetWidth, shouldRender]);
 
   const checkSelection = () => {
+    const pageEl = wrapRef.current;
+    const smart = pageEl ? extractSmartPdfQuoteFromPage(pageEl) : null;
+    if (smart && smart.length >= 2) {
+      onQuoteSelected({ text: smart.slice(0, 1200), page: pageNum });
+      return;
+    }
     const sel = window.getSelection();
     const raw = sel?.toString().replace(/\s+/g, ' ').trim() ?? '';
     if (raw.length >= 2) {
-      onQuoteSelected({ text: raw.slice(0, 800), page: pageNum });
+      onQuoteSelected({ text: raw.slice(0, 1200), page: pageNum });
     }
   };
 

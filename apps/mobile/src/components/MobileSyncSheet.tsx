@@ -1,16 +1,18 @@
 import { useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ClipboardPaste, Cloud, FolderSync, Wifi, X } from 'lucide-react';
+import { ClipboardPaste, Cloud, FolderSync, HardDrive, Wifi, X } from 'lucide-react';
 import { useMobileStore, type MobileSyncTab } from '../store/mobileStore';
 import type { ParsedMobilePairing } from '../sync/pairingCodec';
 import { CloudServerSyncTab } from './sync/CloudServerSyncTab';
 import { WebDavSyncTab } from './sync/WebDavSyncTab';
+import { S3SyncTab } from './sync/S3SyncTab';
 import { LanBridgeSyncTab } from './sync/LanBridgeSyncTab';
 
 const SYNC_TABS: Array<{ id: MobileSyncTab; label: string; icon: typeof Cloud }> = [
-  { id: 'cloud', label: '自建同步服', icon: Cloud },
+  { id: 'cloud', label: '同步服务', icon: Cloud },
   { id: 'webdav', label: 'WebDAV', icon: FolderSync },
-  { id: 'lan', label: '局域网直连', icon: Wifi }
+  { id: 's3', label: 'S3', icon: HardDrive },
+  { id: 'lan', label: '局域网', icon: Wifi }
 ];
 
 export function MobileSyncSheet() {
@@ -86,7 +88,7 @@ export function MobileSyncSheet() {
             transition={{ type: 'spring', stiffness: 360, damping: 34 }}
             onClick={(e) => e.stopPropagation()}
             style={{ backgroundColor: 'var(--surface-elevated)' }}
-            className="cure-safe-bottom flex max-h-[90vh] flex-col rounded-t-[24px] border-t border-[var(--hairline-strong)] px-5 pt-4 pb-6 shadow-[var(--shadow-modal)]"
+            className="cure-safe-bottom flex max-h-[90vh] flex-col rounded-t-[24px] border-t border-[var(--hairline-strong)] px-4 pt-4 pb-6 shadow-[var(--shadow-modal)]"
           >
             {/* Header */}
             <div className="flex shrink-0 items-center justify-between pb-3">
@@ -141,8 +143,8 @@ export function MobileSyncSheet() {
               </div>
             )}
 
-            {/* 3-Mode Touch Segment Bar (>= 44px hit targets) */}
-            <div className="mb-3.5 grid shrink-0 grid-cols-3 gap-1 rounded-[14px] bg-sunken p-1">
+            {/* 4-Mode Touch Segment Bar (>= 44px hit targets, 0 truncation down to 360px) */}
+            <div className="mb-3.5 grid shrink-0 grid-cols-4 gap-1 rounded-[14px] bg-sunken p-1">
               {SYNC_TABS.map((tab) => {
                 const Icon = tab.icon;
                 const active = activeTab === tab.id;
@@ -151,14 +153,14 @@ export function MobileSyncSheet() {
                     key={tab.id}
                     type="button"
                     onClick={() => setActiveTab(tab.id)}
-                    className="flex min-h-[44px] items-center justify-center gap-1 rounded-[11px] px-1.5 text-[13px] font-semibold whitespace-nowrap transition-colors"
+                    className="flex min-h-[44px] items-center justify-center gap-1 rounded-[11px] px-1 text-[12px] font-semibold whitespace-nowrap transition-colors"
                     style={{
                       backgroundColor: active ? 'var(--surface-paper)' : 'transparent',
                       color: active ? 'var(--ink-primary)' : 'var(--ink-muted)'
                     }}
                   >
                     <Icon
-                      size={13.5}
+                      size={12.5}
                       className="shrink-0"
                       style={{ color: active ? 'var(--accent-seal)' : 'currentColor' }}
                     />
@@ -174,6 +176,8 @@ export function MobileSyncSheet() {
                 <CloudServerSyncTab prefill={prefill} />
               ) : activeTab === 'webdav' ? (
                 <WebDavSyncTab prefill={prefill} />
+              ) : activeTab === 's3' ? (
+                <S3SyncTab prefill={prefill} />
               ) : (
                 <LanBridgeSyncTab
                   prefill={prefill}

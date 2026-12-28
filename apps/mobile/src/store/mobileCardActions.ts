@@ -1,18 +1,13 @@
 /**
- * Card, journal, upload, and spatial topology mutation actions for `@cure/mobile`.
- * Supports instant local optimistic updates with seamless LAN Bridge + Cloud Sync outbox fallback.
+ * Card, journal, binary CAS attachment upload, and spatial topology mutation actions for `@cure/mobile`.
+ * Supports instant local-CAS-first optimistic updates with unified Cloud, WebDAV, S3 & LAN outbox routing.
  */
 
-import {
-  classifyFile,
-  formatFileSize,
-  generateKeyBetween,
-  type LeafAssetData,
-  type Placement
-} from '@cure/core';
-import type { SyncOpEnvelope } from '@cure/sync-protocol';
+import { generateKeyBetween, type Placement } from '@cure/core';
+import { bytesToBase64, type SyncOpEnvelope } from '@cure/sync-protocol';
 import type { MobileCloudSyncClient } from '../sync/cloudSyncEngine';
 import {
+  buildBinaryAssetCardMutation,
   buildCaptureCardMutation,
   buildCreateDeskMutation,
   buildDailyJournalLeafMutation,
@@ -23,8 +18,8 @@ import { offlineVaultCache, type QueuedLanRequest } from '../sync/offlineVaultCa
 import { safeRandomUUID, safeSha256Hex } from '../utils/ids';
 import { resolveLanEndpointUrl } from '../utils/mobileHttp';
 import {
+  enqueueS3OutboxOps,
   enqueueWebDavOutboxOps,
-  readFileAsBase64,
   type MobileCachedSyncMeta,
   type MobileSearchHit,
   type MobileState
@@ -52,6 +47,7 @@ export function createMobileCardActions(
   | 'ensureDailyJournal'
   | 'createDesk'
   | 'captureCard'
+  | 'uploadBinaryCard'
   | 'uploadFileCard'
   | 'updateLeaf'
   | 'attachAside'
@@ -71,6 +67,27 @@ export function createMobileCardActions(
     enqueueCloudOps,
     enqueueLanMutation
   } = ctx;
+
+  const enqueueRemoteOps = async (ops: SyncOpEnvelope[]): Promise<boolean> => {
+    if (ops.length === 0) return false;
+    if (get().cloudSession) {
+      await enqueueCloudOps(ops);
+      return true;
+    }
+    if (get().webdavSession) {
+      const count = await enqueueWebDavOutboxOps(ops);
+      set({ pendingOutboxCount: count });
+      void get().syncNow();
+      return true;
+    }
+    if (get().s3Session) {
+      const count = await enqueueS3OutboxOps(ops);
+      set({ pendingOutboxCount: count });
+      void get().syncNow();
+      return true;
+    }
+    return false;
+  };
 
   return {
     ensureDailyJournal: async (dateIso = todayIsoDate()) => {
@@ -97,13 +114,7 @@ export function createMobileCardActions(
       getCachedMeta().yjsByLeaf[leaf.id] = [yjsB64];
       set((s) => ({ leaves: [leaf, ...s.leaves] }));
       await persistCurrentVault();
-      if (get().cloudSession) {
-        await enqueueCloudOps(ops);
-      } else if (get().webdavSession) {
-        const count = await enqueueWebDavOutboxOps(ops);
-        set({ pendingOutboxCount: count });
-        void get().syncNow();
-      } else if (get().token) {
+      if (!(await enqueueRemoteOps(ops)) && get().token) {
         await enqueueLanMutation({ method: 'POST', path: '/api/mobile/journal', body: { date: dateIso } });
       }
       return leaf;
@@ -120,7 +131,7 @@ export function createMobileCardActions(
           if (res.ok) {
             const data = (await res.json()) as { deskId: string };
             await get().refreshSnapshot();
-            set({ activeDeskId: data.deskId, walletOpen: false });
+            set({ activeDeskId: data.deskId, deskTrailIds: [data.deskId], walletOpen: false });
             return data.deskId;
           }
         } catch {
@@ -128,14 +139,14 @@ export function createMobileCardActions(
         }
       }
       const { desk, ops } = buildCreateDeskMutation(cloudClient, clean);
-      set((s) => ({ desks: [...s.desks, desk], activeDeskId: desk.id, walletOpen: false }));
+      set((s) => ({
+        desks: [...s.desks, desk],
+        activeDeskId: desk.id,
+        deskTrailIds: [desk.id],
+        walletOpen: false
+      }));
       await persistCurrentVault();
-      if (get().cloudSession) await enqueueCloudOps(ops);
-      else if (get().webdavSession) {
-        const count = await enqueueWebDavOutboxOps(ops);
-        set({ pendingOutboxCount: count });
-        void get().syncNow();
-      } else if (get().token) {
+      if (!(await enqueueRemoteOps(ops)) && get().token) {
         await enqueueLanMutation({ method: 'POST', path: '/api/mobile/desks', body: { title: clean } });
       }
       return desk.id;
@@ -203,13 +214,7 @@ export function createMobileCardActions(
         threads: built.thread ? [...s.threads, built.thread] : s.threads
       }));
       await persistCurrentVault();
-      if (get().cloudSession) {
-        await enqueueCloudOps(built.ops);
-      } else if (get().webdavSession) {
-        const count = await enqueueWebDavOutboxOps(built.ops);
-        set({ pendingOutboxCount: count });
-        void get().syncNow();
-      } else if (get().token) {
+      if (!(await enqueueRemoteOps(built.ops)) && get().token) {
         await enqueueLanMutation({
           method: 'POST',
           path: '/api/mobile/capture',
@@ -239,84 +244,112 @@ export function createMobileCardActions(
       return true;
     },
 
-    uploadFileCard: async (file, caption) => {
+    uploadBinaryCard: async ({ bytes, filename, mime, caption }) => {
       const deskId = get().activeDeskId ?? get().desks[0]?.id ?? null;
-      if (!deskId) return false;
-      const buf = new Uint8Array(await file.arrayBuffer());
-      const mime = file.type || 'application/octet-stream';
-      const localSha = await safeSha256Hex(buf);
-      await offlineVaultCache
-        .saveBlob({ blobId: localSha, bytes: buf, mime, filename: file.name })
-        .catch(() => {});
+      if (!deskId || bytes.byteLength === 0) return false;
+      const safeName = filename.trim() || '附件';
+      const safeMime = mime || 'application/octet-stream';
+      const blobId = await safeSha256Hex(bytes);
+
+      // 1. Always persist binary attachment immediately in local SHA-256 CAS IndexedDB
+      await offlineVaultCache.saveBlob({
+        blobId,
+        bytes,
+        mime: safeMime,
+        filename: safeName
+      });
       void get().refreshOfflineBlobStats();
 
+      // 2. When actively connected to Desktop LAN Bridge, stream directly to desktop
       if (get().connectionMode === 'lan') {
-        const base64 = await readFileAsBase64(file);
-        const res = await apiFetch('/api/mobile/upload', {
-          method: 'POST',
-          body: JSON.stringify({ deskId, filename: file.name, mime, base64, caption: caption ?? '' })
-        });
-        if (!res.ok) return false;
-        const result = (await res.json()) as { placementId: string; folioTitle?: string | null };
-        await get().refreshSnapshot();
-        get().showBanner({
-          message: result.folioTitle ? `已上传并归入「${result.folioTitle}」` : '已上传至白板',
-          placementId: result.placementId,
-          canRefile: true
-        });
-        return true;
-      }
-
-      const session = get().cloudSession;
-      if (session) {
         try {
-          const uploaded = await cloudClient.uploadBlob(session, buf, mime, (next) => {
-            set({ cloudSession: next });
-            void offlineVaultCache.saveCloudSession(next);
+          const base64 = bytesToBase64(bytes);
+          const res = await apiFetch('/api/mobile/upload', {
+            method: 'POST',
+            body: JSON.stringify({
+              deskId,
+              filename: safeName,
+              mime: safeMime,
+              base64,
+              caption: caption ?? ''
+            })
           });
-          const info = classifyFile(file.name, mime);
-          const title = caption?.trim() || file.name.replace(/\.[^.]+$/, '') || file.name;
-          const contentMd = `## ${title}\n\n${caption?.trim() ? `${caption.trim()}\n\n` : ''}${info.formatLabel} · ${formatFileSize(buf.byteLength)}`;
-          const widgetData: LeafAssetData = {
-            assetType: info.assetType,
-            blobId: uploaded.blobId,
-            filename: file.name,
-            mime,
-            size: buf.byteLength,
-            ext: info.ext,
-            caption: caption?.trim() || undefined,
-            formatLabel: info.formatLabel
-          };
-          const built = buildCaptureCardMutation(cloudClient, get(), {
-            deskId,
-            contentMd,
-            kind: 'asset',
-            widgetData: widgetData as unknown as Record<string, unknown>,
-            titleOverride: title
-          });
-          set((s) => ({
-            leaves: [...s.leaves, built.leaf],
-            placements: [...s.placements, built.placement],
-            blobs: [
-              ...s.blobs.filter((b) => b.id !== uploaded.blobId),
-              { id: uploaded.blobId, mime, size: buf.byteLength, filename: file.name, localPresent: true }
-            ]
-          }));
-          await persistCurrentVault();
-          await enqueueCloudOps(built.ops);
-          get().showBanner({
-            message: built.folioTitle ? `已上传并归入「${built.folioTitle}」` : '已上传至云端白板',
-            placementId: built.placement.id,
-            canRefile: true
-          });
-          return true;
+          if (res.ok) {
+            const result = (await res.json()) as {
+              placementId: string;
+              folioTitle?: string | null;
+            };
+            await get().refreshSnapshot();
+            get().showBanner({
+              message: result.folioTitle ? `已上传并归入「${result.folioTitle}」` : '已上传至白板',
+              placementId: result.placementId,
+              canRefile: true
+            });
+            return true;
+          }
         } catch {
-          return false;
+          // Fall through to local-CAS-first asset card materialization when LAN drops
         }
       }
 
-      return get().captureCard({
-        contentMd: `## ${caption || file.name}\n\n（连接桌面端或同步服后可直接上传原文件：\`${file.name}\`）`
+      // 3. Local-CAS-first materialization across Cloud, WebDAV, S3, Offline & Demo
+      const built = buildBinaryAssetCardMutation(cloudClient, get(), {
+        deskId,
+        blobId,
+        filename: safeName,
+        mime: safeMime,
+        size: bytes.byteLength,
+        caption
+      });
+      getCachedMeta().yjsByLeaf[built.leaf.id] = [built.yjsB64];
+
+      set((s) => ({
+        leaves: [...s.leaves, built.leaf],
+        placements: [...s.placements, built.placement],
+        sources: built.source
+          ? [...s.sources.filter((src) => src.id !== built.source!.id), built.source]
+          : s.sources,
+        blobs: [
+          ...s.blobs.filter((b) => b.id !== blobId),
+          {
+            id: blobId,
+            mime: safeMime,
+            size: bytes.byteLength,
+            filename: safeName,
+            localPresent: true
+          }
+        ]
+      }));
+      await persistCurrentVault();
+      await enqueueRemoteOps(built.ops);
+
+      const isOffline =
+        get().connectionMode === 'offline' ||
+        (!get().cloudSession && !get().webdavSession && !get().s3Session);
+      const suffix =
+        get().connectionMode === 'offline'
+          ? '（离线已暂存，联网自动同步）'
+          : isOffline
+            ? ''
+            : '';
+      get().showBanner({
+        message: built.folioTitle
+          ? `已归入「${built.folioTitle}」${suffix}`
+          : `已加入白板${suffix}`,
+        placementId: built.placement.id,
+        folioTitle: built.folioTitle,
+        canRefile: true
+      });
+      return true;
+    },
+
+    uploadFileCard: async (file, caption) => {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      return get().uploadBinaryCard({
+        bytes,
+        filename: file.name || '附件',
+        mime: file.type || 'application/octet-stream',
+        caption
       });
     },
 
@@ -353,13 +386,7 @@ export function createMobileCardActions(
           return;
         }
       }
-      if (get().cloudSession) {
-        await enqueueCloudOps(built.ops);
-      } else if (get().webdavSession) {
-        const count = await enqueueWebDavOutboxOps(built.ops);
-        set({ pendingOutboxCount: count });
-        void get().syncNow();
-      }
+      await enqueueRemoteOps(built.ops);
     },
 
     attachAside: async (placementId, targetPlacementId) => {
@@ -414,7 +441,7 @@ export function createMobileCardActions(
             body: { targetPlacementId }
           });
         }
-      } else if (get().cloudSession) {
+      } else {
         const delHlc = cloudClient.tickHlc();
         const ops: SyncOpEnvelope[] = [
           ...cloudClient.makeFieldOps('placement', placementId, {
@@ -442,7 +469,7 @@ export function createMobileCardActions(
             controlPoints: []
           })
         ];
-        await enqueueCloudOps(ops);
+        await enqueueRemoteOps(ops);
       }
       get().showBanner({ message: '已吸附为旁注并同步' });
     },
@@ -482,8 +509,8 @@ export function createMobileCardActions(
             body: { afterPlacementId, beforePlacementId, folioId }
           });
         }
-      } else if (get().cloudSession) {
-        await enqueueCloudOps([
+      } else {
+        await enqueueRemoteOps([
           ...cloudClient.makeFieldOps('desk', cur.deskId, { flowMode: 'curated' }),
           ...cloudClient.makeFieldOps('placement', placementId, {
             flowRole: 'body',
@@ -524,8 +551,8 @@ export function createMobileCardActions(
             body: patch
           });
         }
-      } else if (get().cloudSession) {
-        await enqueueCloudOps(cloudClient.makeFieldOps('placement', placementId, patch));
+      } else {
+        await enqueueRemoteOps(cloudClient.makeFieldOps('placement', placementId, patch));
       }
     },
 
@@ -547,9 +574,9 @@ export function createMobileCardActions(
             path: `/api/mobile/placements/${encodeURIComponent(placementId)}`
           });
         }
-      } else if (get().cloudSession) {
+      } else {
         const delHlc = cloudClient.tickHlc();
-        await enqueueCloudOps(
+        await enqueueRemoteOps(
           cloudClient.makeFieldOps('placement', placementId, { deletedAtHlc: delHlc })
         );
       }

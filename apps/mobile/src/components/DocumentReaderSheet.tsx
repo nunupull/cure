@@ -14,6 +14,7 @@ import {
 import { parseLeafAssetData } from '@cure/core';
 import { useMobileStore } from '../store/mobileStore';
 import { mobileFetch, resolveLanEndpointUrl } from '../utils/mobileHttp';
+import { extractSmartPdfQuoteFromPage } from '../utils/mobilePdfSelection';
 import { haptic } from '../utils/haptic';
 
 const LazyMobilePdfViewer = lazy(() => import('./MobilePdfViewer'));
@@ -91,7 +92,7 @@ export function DocumentReaderSheet() {
             });
             return;
           }
-          setPdfFetchError('该 PDF 附件尚未离线缓存到手机，连接同步服或电脑局域网后可拉取保存');
+          setPdfFetchError('该 PDF 附件尚未离线缓存到手机，连接同步服务或电脑局域网后可拉取保存');
         } catch (err) {
           setPdfFetchError(
             err instanceof Error ? err.message : 'PDF 附件拉取或 SHA-256 校验未完成'
@@ -166,7 +167,8 @@ export function DocumentReaderSheet() {
       const pageEl = anchorEl?.closest<HTMLElement>('[data-reader-page]');
       if (!pageEl) return;
       const page = Number(pageEl.dataset.readerPage ?? 1) || 1;
-      setSelectedQuote({ text: text.slice(0, 800), page });
+      const smart = extractSmartPdfQuoteFromPage(pageEl);
+      setSelectedQuote({ text: (smart ?? text).slice(0, 1200), page });
     };
     document.addEventListener('selectionchange', onSel);
     return () => document.removeEventListener('selectionchange', onSel);

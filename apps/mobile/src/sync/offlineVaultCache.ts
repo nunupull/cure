@@ -1,8 +1,8 @@
 /**
  * Offline-first IndexedDB storage for Cure Mobile (v2):
- * - Store `kv`: full vault snapshot, Cloud/WebDAV/LAN sync sessions & offline mutation outboxes
- * - Store `blobs`: content-addressed binary PDF & image attachments verified by SHA-256 digest
- *   with automatic LRU byte-budget eviction so offline reading works in airplane mode without OOM
+ * - Store `kv`: full vault snapshot, Cloud/WebDAV/S3/LAN sync sessions & offline mutation outboxes
+ * - Store `blobs`: content-addressed binary PDF, image & voice-memo attachments verified by SHA-256
+ *   with per-target `uploadedTargets` tracking and automatic LRU byte-budget eviction
  */
 
 import type { Desk, Folio, Leaf, Placement, Thread } from '@cure/core';
@@ -40,6 +40,20 @@ export interface WebDavSyncSession {
   e2ee?: MobileE2eeSessionConfig;
 }
 
+export interface S3SyncSession {
+  endpoint: string;
+  region: string;
+  bucket: string;
+  prefix: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  forcePathStyle?: boolean;
+  deviceId: string;
+  syncTargetKey: string;
+  cursor?: string;
+  e2ee?: MobileE2eeSessionConfig;
+}
+
 export interface LanBridgeSession {
   serverUrl: string;
   token: string;
@@ -66,6 +80,7 @@ export interface CachedVaultRecord {
   yjsByLeaf?: Record<string, string[]>;
   lastPulledSeq?: number;
   webdavCursor?: string;
+  s3Cursor?: string;
   syncTargetKey?: string | null;
   updatedAt: number;
 }
@@ -77,6 +92,7 @@ export interface OfflineCachedBlobRecord {
   bytes: Uint8Array;
   sha256: string;
   filename?: string;
+  uploadedTargets?: string[];
   cachedAt: number;
   lastAccessedAt: number;
 }
@@ -98,9 +114,11 @@ const STORE_BLOBS = 'blobs';
 const KEY_VAULT = 'vault_snapshot';
 const KEY_CLOUD_SESSION = 'cloud_session';
 const KEY_WEBDAV_SESSION = 'webdav_session';
+const KEY_S3_SESSION = 's3_session';
 const KEY_LAN_SESSION = 'lan_session';
 const KEY_CLOUD_OUTBOX = 'cloud_outbox';
 const KEY_WEBDAV_OUTBOX = 'webdav_outbox';
+const KEY_S3_OUTBOX = 's3_outbox';
 const KEY_LAN_OUTBOX = 'lan_outbox';
 
 const memoryKvFallback = new Map<string, unknown>();
@@ -223,6 +241,7 @@ export async function saveOfflineBlobVerified(params: {
   bytes: Uint8Array;
   mime?: string;
   filename?: string;
+  uploadedTargetKey?: string | null;
   maxCacheBytes?: number;
 }): Promise<OfflineCachedBlobRecord> {
   const normalizedId = params.blobId.trim().toLowerCase();
@@ -241,15 +260,20 @@ export async function saveOfflineBlobVerified(params: {
     throw new Error('单个附件体积超出离线缓存预算');
   }
 
+  const prev = await getOfflineBlobRecord(normalizedId);
+  const mergedTargets = new Set<string>(prev?.uploadedTargets ?? []);
+  if (params.uploadedTargetKey) mergedTargets.add(params.uploadedTargetKey);
+
   const now = Date.now();
   const record: OfflineCachedBlobRecord = {
     blobId: normalizedId,
-    mime: params.mime || 'application/octet-stream',
+    mime: params.mime || prev?.mime || 'application/octet-stream',
     size: ownedBytes.byteLength,
     bytes: ownedBytes,
     sha256: actualSha,
-    filename: params.filename,
-    cachedAt: now,
+    filename: params.filename ?? prev?.filename,
+    uploadedTargets: [...mergedTargets],
+    cachedAt: prev?.cachedAt ?? now,
     lastAccessedAt: now
   };
 
@@ -323,6 +347,42 @@ export async function getOfflineBlobRecord(blobId: string): Promise<OfflineCache
   return touched;
 }
 
+export async function markOfflineBlobUploadedForTarget(
+  blobId: string,
+  targetKey: string
+): Promise<void> {
+  if (!targetKey) return;
+  const rec = await getOfflineBlobRecord(blobId);
+  if (!rec) return;
+  const targets = new Set<string>(rec.uploadedTargets ?? []);
+  if (targets.has(targetKey)) return;
+  targets.add(targetKey);
+  const updated: OfflineCachedBlobRecord = { ...rec, uploadedTargets: [...targets] };
+  const db = await openDb();
+  if (!db || !db.objectStoreNames.contains(STORE_BLOBS)) {
+    memoryBlobFallback.set(rec.blobId, updated);
+    return;
+  }
+  await idbPutBlob(db, updated);
+}
+
+export async function listUnuploadedOfflineBlobsForTarget(
+  targetKey: string
+): Promise<OfflineCachedBlobRecord[]> {
+  if (!targetKey) return [];
+  const db = await openDb();
+  const list =
+    !db || !db.objectStoreNames.contains(STORE_BLOBS)
+      ? [...memoryBlobFallback.values()]
+      : await idbListAllBlobs(db);
+  return list
+    .filter((b) => !(b.uploadedTargets ?? []).includes(targetKey))
+    .map((b) => ({
+      ...b,
+      bytes: b.bytes instanceof Uint8Array ? b.bytes : new Uint8Array(b.bytes as unknown as ArrayBuffer)
+    }));
+}
+
 export async function hasOfflineBlobRecord(blobId: string): Promise<boolean> {
   const rec = await getOfflineBlobRecord(blobId);
   return Boolean(rec && rec.bytes.byteLength >= 0);
@@ -380,6 +440,10 @@ export const offlineVaultCache = {
   saveWebDavSession: (session: WebDavSyncSession) => kvSet(KEY_WEBDAV_SESSION, session),
   clearWebDavSession: () => kvDelete(KEY_WEBDAV_SESSION),
 
+  loadS3Session: () => kvGet<S3SyncSession>(KEY_S3_SESSION),
+  saveS3Session: (session: S3SyncSession) => kvSet(KEY_S3_SESSION, session),
+  clearS3Session: () => kvDelete(KEY_S3_SESSION),
+
   loadLanSession: () => kvGet<LanBridgeSession>(KEY_LAN_SESSION),
   saveLanSession: (session: LanBridgeSession) => kvSet(KEY_LAN_SESSION, session),
   clearLanSession: () => kvDelete(KEY_LAN_SESSION),
@@ -391,12 +455,18 @@ export const offlineVaultCache = {
     (await kvGet<SyncOpEnvelope[]>(KEY_WEBDAV_OUTBOX)) ?? [],
   saveWebDavOutbox: (ops: SyncOpEnvelope[]) => kvSet(KEY_WEBDAV_OUTBOX, ops),
 
+  loadS3Outbox: async (): Promise<SyncOpEnvelope[]> =>
+    (await kvGet<SyncOpEnvelope[]>(KEY_S3_OUTBOX)) ?? [],
+  saveS3Outbox: (ops: SyncOpEnvelope[]) => kvSet(KEY_S3_OUTBOX, ops),
+
   loadLanOutbox: async (): Promise<QueuedLanRequest[]> => (await kvGet<QueuedLanRequest[]>(KEY_LAN_OUTBOX)) ?? [],
   saveLanOutbox: (reqs: QueuedLanRequest[]) => kvSet(KEY_LAN_OUTBOX, reqs),
 
   saveBlob: saveOfflineBlobVerified,
   getBlob: getOfflineBlobRecord,
   hasBlob: hasOfflineBlobRecord,
+  markBlobUploaded: markOfflineBlobUploadedForTarget,
+  listUnuploadedBlobs: listUnuploadedOfflineBlobsForTarget,
   deleteBlob: deleteOfflineBlobRecord,
   clearBlobs: clearAllOfflineBlobs,
   getBlobStats: getOfflineBlobCacheStats

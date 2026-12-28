@@ -36,6 +36,18 @@ export type ParsedMobilePairing =
     }
   | {
       ok: true;
+      profile: 's3';
+      endpoint: string;
+      bucket: string;
+      region: string;
+      accessKeyId: string;
+      secretAccessKey?: string;
+      keyPrefix: string;
+      forcePathStyle?: boolean;
+      e2ee?: ParsedE2eeBundle;
+    }
+  | {
+      ok: true;
       profile: 'lan-bridge';
       serverUrl: string;
       token: string;
@@ -149,6 +161,22 @@ export function parseMobilePairingInput(rawInput: string): ParsedMobilePairing {
             : undefined
         };
       }
+      if (p.kind === 's3') {
+        return {
+          ok: true,
+          profile: 's3',
+          endpoint: cleanHttpUrl(p.endpoint),
+          bucket: p.bucket.trim(),
+          region: (p.region ?? 'auto').trim() || 'auto',
+          accessKeyId: p.accessKeyId.trim(),
+          secretAccessKey: p.secretAccessKey,
+          keyPrefix: (p.keyPrefix ?? '').trim(),
+          forcePathStyle: p.forcePathStyle,
+          e2ee: p.e2ee
+            ? { enabled: p.e2ee.enabled, passphrase: p.e2ee.passphrase, salt: p.e2ee.salt }
+            : undefined
+        };
+      }
       return {
         ok: true,
         profile: 'cure-server',
@@ -189,6 +217,28 @@ export function parseMobilePairingInput(rawInput: string): ParsedMobilePairing {
         );
         if (!token) return { ok: false, error: '局域网配置码缺少配对密钥' };
         return { ok: true, profile: 'lan-bridge', serverUrl: originUrl, token };
+      }
+
+      if (rawProfile === 's3' || rawProfile.includes('s3') || typeof obj.bucket === 'string') {
+        const bucket = String(obj.bucket ?? '').trim();
+        const accessKeyId = String(obj.accessKeyId ?? obj.accessKey ?? '').trim();
+        if (!bucket || !accessKeyId) {
+          return { ok: false, error: 'S3 配置码缺少 Bucket 或 Access Key ID' };
+        }
+        return {
+          ok: true,
+          profile: 's3',
+          endpoint: rawUrl,
+          bucket,
+          region: String(obj.region ?? 'auto').trim() || 'auto',
+          accessKeyId,
+          secretAccessKey:
+            typeof obj.secretAccessKey === 'string' ? obj.secretAccessKey : undefined,
+          keyPrefix: String(obj.keyPrefix ?? obj.prefix ?? '').trim(),
+          forcePathStyle:
+            typeof obj.forcePathStyle === 'boolean' ? obj.forcePathStyle : undefined,
+          e2ee: extractE2ee(obj)
+        };
       }
 
       if (rawProfile.includes('webdav') || rawProfile === 'dav') {

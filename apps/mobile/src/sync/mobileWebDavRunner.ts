@@ -65,6 +65,15 @@ export const mobileProtocolWebDavRunner: MobileWebDavSyncRunner = {
         ? currentVault
         : createEmptyCachedVault(session.syncTargetKey);
 
+    if (outbox.length > 0) {
+      const baseSeq = working.lastPulledSeq ?? 0;
+      const now = Date.now();
+      working = materializeSyncOps(
+        working,
+        outbox.map((op, idx) => ({ ...op, seq: baseSeq + idx + 1, serverTime: now }))
+      );
+    }
+
     let cursor = working.webdavCursor ?? session.cursor ?? '';
     let hasMore = true;
     while (hasMore) {
@@ -83,7 +92,7 @@ export const mobileProtocolWebDavRunner: MobileWebDavSyncRunner = {
       hasMore = pullRes.hasMore && pullRes.fetchedBatches > 0;
     }
 
-    // Upload local cached blobs not yet on WebDAV & download missing referenced blobs
+    // Upload local cached blobs not yet pushed to this WebDAV target & download missing referenced blobs
     let failedBlobs = 0;
     const referenced = collectVaultReferencedBlobs(working);
     for (const [blobId, info] of referenced) {
@@ -91,7 +100,10 @@ export const mobileProtocolWebDavRunner: MobileWebDavSyncRunner = {
       try {
         const localRec = await offlineVaultCache.getBlob(blobId);
         if (localRec) {
-          await client.uploadBlob(blobId, localRec.bytes);
+          if (!(localRec.uploadedTargets ?? []).includes(session.syncTargetKey)) {
+            await client.uploadBlob(blobId, localRec.bytes);
+            await offlineVaultCache.markBlobUploaded(blobId, session.syncTargetKey);
+          }
         } else {
           const remoteBytes = await client.downloadBlob(blobId);
           if (remoteBytes) {
@@ -99,7 +111,8 @@ export const mobileProtocolWebDavRunner: MobileWebDavSyncRunner = {
               blobId,
               bytes: remoteBytes,
               mime: info.mime,
-              filename: info.filename
+              filename: info.filename,
+              uploadedTargetKey: session.syncTargetKey
             });
           } else {
             failedBlobs += 1;

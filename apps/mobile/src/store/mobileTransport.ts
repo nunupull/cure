@@ -12,13 +12,14 @@ import type {
   ThemePreference,
   Thread
 } from '@cure/core';
-import type { SyncOpEnvelope } from '@cure/sync-protocol';
+import { buildS3SyncTargetKey, type SyncOpEnvelope } from '@cure/sync-protocol';
 import {
   offlineVaultCache,
   type CachedVaultRecord,
   type CloudSyncSession,
   type OfflineBlobCacheStats,
   type QueuedLanRequest,
+  type S3SyncSession,
   type WebDavSyncSession
 } from '../sync/offlineVaultCache';
 import type { ParsedMobilePairing } from '../sync/pairingCodec';
@@ -69,13 +70,14 @@ export type ConnectionMode =
   | 'lan'
   | 'cloud'
   | 'webdav'
+  | 's3'
   | 'offline'
   | 'demo'
   | 'auth-required';
 
 export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'warning' | 'offline' | 'error';
 export type ViewDepth = 'stream' | 'spatial';
-export type MobileSyncTab = 'cloud' | 'webdav' | 'lan';
+export type MobileSyncTab = 'cloud' | 'webdav' | 's3' | 'lan';
 
 export const TOKEN_STORAGE_KEY = 'cure:mobile:pair-token';
 export const LAN_URL_STORAGE_KEY = 'cure:mobile:lan-url';
@@ -114,6 +116,48 @@ export function getMobileWebDavSyncRunner(): MobileWebDavSyncRunner | null {
   return registeredWebDavRunner;
 }
 
+export interface MobileS3SyncRunner {
+  sync(params: {
+    session: S3SyncSession;
+    outbox: SyncOpEnvelope[];
+    currentVault: CachedVaultRecord;
+    transport: WebDavHttpTransport;
+  }): Promise<{
+    vault: CachedVaultRecord;
+    nextCursor?: string;
+    failedBlobs?: number;
+  }>;
+  downloadBlob?(params: {
+    session: S3SyncSession;
+    blobId: string;
+    transport: WebDavHttpTransport;
+  }): Promise<{ bytes: Uint8Array; mime: string }>;
+}
+
+let registeredS3Runner: MobileS3SyncRunner | null = null;
+
+export function registerMobileS3SyncRunner(runner: MobileS3SyncRunner | null): void {
+  registeredS3Runner = runner;
+}
+
+export function getMobileS3SyncRunner(): MobileS3SyncRunner | null {
+  return registeredS3Runner;
+}
+
+export function buildMobileS3TargetKey(params: {
+  endpoint: string;
+  bucket: string;
+  prefix?: string;
+  accessKeyId: string;
+}): string {
+  return buildS3SyncTargetKey({
+    endpoint: params.endpoint,
+    bucket: params.bucket,
+    keyPrefix: params.prefix,
+    accessKeyId: params.accessKeyId
+  });
+}
+
 export function buildMobileWebDavTargetKey(
   serverUrl: string,
   remotePath: string,
@@ -148,6 +192,7 @@ export interface MobileState {
   lanServerUrl: string;
   cloudSession: CloudSyncSession | null;
   webdavSession: WebDavSyncSession | null;
+  s3Session: S3SyncSession | null;
   activeSyncTab: MobileSyncTab;
   pendingSyncPrefill: ParsedMobilePairing | null;
   offlineBlobStats: OfflineBlobCacheStats;
@@ -162,6 +207,7 @@ export interface MobileState {
   blobs: MobileBlob[];
 
   activeDeskId: string | null;
+  deskTrailIds: string[];
   viewDepth: ViewDepth;
   walletOpen: boolean;
   journalOpen: boolean;
@@ -175,6 +221,7 @@ export interface MobileState {
   asideDrawerPlacementId: string | null;
   refilePlacementId: string | null;
   searchOpen: boolean;
+  initialSearchTag: string | null;
   focusPlacementId: string | null;
   banner: AutoFileBanner | null;
   theme: ThemePreference;
@@ -218,6 +265,27 @@ export interface MobileState {
   }) => Promise<{ ok: boolean; error?: string }>;
   disconnectWebDavSync: () => Promise<void>;
 
+  testS3Server: (params: {
+    endpoint: string;
+    region?: string;
+    bucket: string;
+    prefix?: string;
+    accessKeyId: string;
+    secretAccessKey: string;
+    forcePathStyle?: boolean;
+  }) => Promise<{ ok: boolean; latencyMs: number; humanMessage: string }>;
+  connectS3Sync: (params: {
+    endpoint: string;
+    region?: string;
+    bucket: string;
+    prefix?: string;
+    accessKeyId: string;
+    secretAccessKey: string;
+    forcePathStyle?: boolean;
+    e2ee?: { enabled: boolean; passphrase?: string; salt?: string };
+  }) => Promise<{ ok: boolean; error?: string }>;
+  disconnectS3Sync: () => Promise<void>;
+
   applyPairingCode: (rawInput: string) => Promise<MobilePairingApplyResult>;
   ensureBlobCachedOffline: (
     blobId: string,
@@ -231,6 +299,8 @@ export interface MobileState {
   refreshSnapshot: () => Promise<void>;
 
   setActiveDesk: (deskId: string) => void;
+  enterSubDesk: (deskId: string) => void;
+  navigateBreadcrumbDesk: (deskId: string) => void;
   setViewDepth: (depth: ViewDepth) => void;
   setWalletOpen: (open: boolean) => void;
   setJournalOpen: (open: boolean) => void;
@@ -244,6 +314,7 @@ export interface MobileState {
   setAsideDrawerPlacementId: (placementId: string | null) => void;
   setRefilePlacementId: (placementId: string | null) => void;
   setSearchOpen: (open: boolean) => void;
+  openSearchWithTag: (tag: string | null) => void;
   jumpToPlacement: (placementId: string) => void;
   clearBanner: () => void;
   showBanner: (banner: Omit<AutoFileBanner, 'id'>) => void;
@@ -258,6 +329,12 @@ export interface MobileState {
     attachToPlacementId?: string | null;
     sourceId?: string | null;
     sourcePage?: number | null;
+  }) => Promise<boolean>;
+  uploadBinaryCard: (params: {
+    bytes: Uint8Array;
+    filename: string;
+    mime: string;
+    caption?: string;
   }) => Promise<boolean>;
   uploadFileCard: (file: File, caption?: string) => Promise<boolean>;
   updateLeaf: (leafId: string, contentMd: string) => Promise<void>;
@@ -283,6 +360,7 @@ export interface MobileCachedSyncMeta {
   yjsByLeaf: Record<string, string[]>;
   lastPulledSeq: number;
   webdavCursor?: string;
+  s3Cursor?: string;
   syncTargetKey: string | null;
 }
 
@@ -381,6 +459,7 @@ export function buildVaultRecord(s: MobileState, meta: MobileCachedSyncMeta): Ca
     yjsByLeaf: meta.yjsByLeaf,
     lastPulledSeq: meta.lastPulledSeq,
     webdavCursor: meta.webdavCursor,
+    s3Cursor: meta.s3Cursor,
     syncTargetKey: meta.syncTargetKey,
     updatedAt: Date.now()
   };
@@ -397,6 +476,13 @@ export async function enqueueWebDavOutboxOps(ops: SyncOpEnvelope[]): Promise<num
   const existing = await offlineVaultCache.loadWebDavOutbox();
   const next = [...existing, ...ops];
   await offlineVaultCache.saveWebDavOutbox(next);
+  return next.length;
+}
+
+export async function enqueueS3OutboxOps(ops: SyncOpEnvelope[]): Promise<number> {
+  const existing = await offlineVaultCache.loadS3Outbox();
+  const next = [...existing, ...ops];
+  await offlineVaultCache.saveS3Outbox(next);
   return next.length;
 }
 

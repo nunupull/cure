@@ -34,7 +34,8 @@ export type BackButtonClosableState = Pick<
   | 'setWalletOpen'
   | 'viewDepth'
   | 'setViewDepth'
->;
+> &
+  Partial<Pick<MobileState, 'deskTrailIds' | 'activeDeskId' | 'navigateBreadcrumbDesk'>>;
 
 /**
  * Deterministically closes the topmost open mobile overlay or returns from
@@ -85,6 +86,17 @@ export function popTopMobileOverlay(state: BackButtonClosableState): boolean {
   if (state.viewDepth === 'spatial') {
     state.setViewDepth('stream');
     return true;
+  }
+  if (
+    state.deskTrailIds &&
+    state.deskTrailIds.length > 1 &&
+    state.navigateBreadcrumbDesk
+  ) {
+    const parentId = state.deskTrailIds[state.deskTrailIds.length - 2];
+    if (parentId && parentId !== state.activeDeskId) {
+      state.navigateBreadcrumbDesk(parentId);
+      return true;
+    }
   }
   return false;
 }

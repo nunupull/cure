@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import { useDrag } from '@use-gesture/react';
 import {
@@ -9,10 +9,20 @@ import {
   Link2,
   MessageSquarePlus,
   MessageSquareQuote,
+  Plus,
   RotateCw,
   Trash2
 } from 'lucide-react';
-import type { FlowRole, Folio, Leaf, Placement } from '@cure/core';
+import {
+  findUnlinkedMentions,
+  getMergedLeafTags,
+  linkUnlinkedMentionInMarkdown,
+  resolveWikiLinkLeaf,
+  type FlowRole,
+  type Folio,
+  type Leaf,
+  type Placement
+} from '@cure/core';
 import { useMobileStore, type MobileSource } from '../store/mobileStore';
 import { haptic } from '../utils/haptic';
 import { MarkdownBody } from './MarkdownBody';
@@ -62,6 +72,16 @@ export function PaperCard({
 }: PaperCardProps) {
   const [flipped, setFlipped] = useState(false);
   const [tabPull, setTabPull] = useState(0);
+  const openSearchWithTag = useMobileStore((s) => s.openSearchWithTag);
+  const updateLeaf = useMobileStore((s) => s.updateLeaf);
+  const showBanner = useMobileStore((s) => s.showBanner);
+  const allLeaves = useMobileStore((s) => s.leaves);
+
+  const mergedTags = useMemo(() => getMergedLeafTags(leaf), [leaf]);
+  const unlinkedMentions = useMemo(
+    () => (flipped ? findUnlinkedMentions(leaf, allLeaves).slice(0, 5) : []),
+    [flipped, leaf, allLeaves]
+  );
 
   // Pull right-edge physical bookmark tab inward with thumb to slide out marginalia drawer
   const bindTabDrag = useDrag(
@@ -176,7 +196,12 @@ export function PaperCard({
                   onToggleTask={onToggleTask}
                   onWikilinkClick={(targetTitle) => {
                     const hit = outgoingLinks.find((o) => o.targetTitle === targetTitle && o.resolvedLeafId);
-                    if (hit?.resolvedLeafId) onJumpLeaf(hit.resolvedLeafId);
+                    if (hit?.resolvedLeafId) {
+                      onJumpLeaf(hit.resolvedLeafId);
+                      return;
+                    }
+                    const resolved = resolveWikiLinkLeaf(allLeaves, targetTitle);
+                    if (resolved?.leaf) onJumpLeaf(resolved.leaf.id);
                   }}
                 />
               ) : (
@@ -184,15 +209,21 @@ export function PaperCard({
               )}
             </div>
 
-            {leaf.tags.length > 0 && (
+            {mergedTags.length > 0 && (
               <div className="mt-2.5 flex flex-wrap gap-1.5">
-                {leaf.tags.map((t) => (
-                  <span
+                {mergedTags.map((t) => (
+                  <button
                     key={t}
-                    className="rounded-full bg-sunken/80 px-2 py-0.5 text-[12px] text-ink-muted ring-1 ring-[var(--hairline)]"
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      haptic(6);
+                      openSearchWithTag(t);
+                    }}
+                    className="rounded-full bg-sunken/80 px-2.5 py-0.5 text-[12px] text-ink-muted ring-1 ring-[var(--hairline)] active:bg-sunken"
                   >
                     #{t}
-                  </span>
+                  </button>
                 ))}
               </div>
             )}
@@ -280,6 +311,53 @@ export function PaperCard({
                           → {o.targetTitle}
                         </button>
                       ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Unlinked Mentions with 1-tap `[[标题]]` conversion */}
+              {unlinkedMentions.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[12px] font-medium text-ink-muted">潜在提及</div>
+                  <div className="space-y-1.5">
+                    {unlinkedMentions.map((m) => (
+                      <div
+                        key={m.sourceLeafId}
+                        className="flex items-center justify-between gap-2 rounded-[10px] bg-sunken/75 px-2.5 py-1.5 ring-1 ring-[var(--hairline)]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFlipped(false);
+                            onJumpLeaf(m.sourceLeafId);
+                          }}
+                          className="min-w-0 flex-1 truncate text-left text-[12px] font-medium text-ink-secondary"
+                        >
+                          {m.sourceTitle}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const srcLeaf = allLeaves.find((x) => x.id === m.sourceLeafId);
+                            if (!srcLeaf) return;
+                            const linked = linkUnlinkedMentionInMarkdown(
+                              srcLeaf.contentMd,
+                              leaf.title,
+                              { allOccurrences: true }
+                            );
+                            if (linked.replacedCount > 0) {
+                              haptic(8);
+                              void updateLeaf(srcLeaf.id, linked.contentMd);
+                              showBanner({ message: `已在「${m.sourceTitle}」中关联双链` });
+                            }
+                          }}
+                          className="inline-flex min-h-[28px] shrink-0 items-center gap-0.5 rounded-full bg-[var(--accent-indigo-soft)] px-2.5 text-[12px] font-semibold text-[var(--accent-indigo)]"
+                        >
+                          <Plus size={11.5} />
+                          <span>关联双链</span>
+                        </button>
+                      </div>
+                    ))}
                   </div>
                 </div>
               )}

@@ -1,28 +1,34 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { usePinch } from '@use-gesture/react';
-import { CalendarDays, ChevronDown, Layers, Maximize2, Plus, Search, Sparkles, Wifi } from 'lucide-react';
+import {
+  CalendarDays,
+  ChevronDown,
+  Layers,
+  Maximize2,
+  Plus,
+  Search,
+  Sparkles,
+  Wifi
+} from 'lucide-react';
 import { buildBacklinksIndex, projectDeskToManuscript } from '@cure/core';
 import { useMobileStore } from './store/mobileStore';
 import { CureLogo } from './components/CureLogo';
-import { WalletDeck } from './components/WalletDeck';
+import { MobileBreadcrumbBar } from './components/MobileBreadcrumbBar';
+import { MobileLazyOverlays } from './components/MobileLazyOverlays';
 import { PaperCard } from './components/PaperCard';
-import { MarginAsideDrawer } from './components/MarginAsideDrawer';
-import { SpatialOverview } from './components/SpatialOverview';
-import { TearCaptureSheet } from './components/TearCaptureSheet';
 import { SpineScrubber, type SpineTickItem } from './components/SpineScrubber';
-import { CardEditorSheet } from './components/CardEditorSheet';
-import { DocumentReaderSheet } from './components/DocumentReaderSheet';
-import { ImageLightbox } from './components/ImageLightbox';
-import { JournalSheet } from './components/JournalSheet';
-import { MobileSyncSheet } from './components/MobileSyncSheet';
-import { RefileFolioSheet } from './components/RefileFolioSheet';
-import { LanPairingScreen } from './components/sync/LanPairingScreen';
-import { SearchSheet } from './components/SearchSheet';
-import { toggleNthTaskCheckbox } from './editor/markdownCodec';
 import { haptic } from './utils/haptic';
-import { useAndroidBackButton } from './utils/useAndroidBackButton';
 import { useNativeIntentBridge } from './utils/nativeIntents';
+import { toggleNthTaskCheckbox } from './utils/taskCheckbox';
+import { useAndroidBackButton } from './utils/useAndroidBackButton';
+
+const LazySpatialOverview = lazy(() =>
+  import('./components/SpatialOverview').then((m) => ({ default: m.SpatialOverview }))
+);
+const LazyLanPairingScreen = lazy(() =>
+  import('./components/sync/LanPairingScreen').then((m) => ({ default: m.LanPairingScreen }))
+);
 
 export function App() {
   useAndroidBackButton();
@@ -48,7 +54,6 @@ export function App() {
   const setEditingLeafId = useMobileStore((s) => s.setEditingLeafId);
   const asideDrawerPlacementId = useMobileStore((s) => s.asideDrawerPlacementId);
   const setAsideDrawerPlacementId = useMobileStore((s) => s.setAsideDrawerPlacementId);
-  const refilePlacementId = useMobileStore((s) => s.refilePlacementId);
   const setRefilePlacementId = useMobileStore((s) => s.setRefilePlacementId);
   const setSearchOpen = useMobileStore((s) => s.setSearchOpen);
   const focusPlacementId = useMobileStore((s) => s.focusPlacementId);
@@ -56,7 +61,6 @@ export function App() {
   const banner = useMobileStore((s) => s.banner);
   const clearBanner = useMobileStore((s) => s.clearBanner);
 
-  const captureCard = useMobileStore((s) => s.captureCard);
   const updateLeaf = useMobileStore((s) => s.updateLeaf);
   const attachAside = useMobileStore((s) => s.attachAside);
   const reorderCard = useMobileStore((s) => s.reorderCard);
@@ -77,7 +81,6 @@ export function App() {
     () => desks.find((d) => d.id === activeDeskId) ?? desks[0] ?? null,
     [desks, activeDeskId]
   );
-
   const deskFolios = useMemo(
     () => (activeDesk ? folios.filter((f) => f.deskId === activeDesk.id) : []),
     [folios, activeDesk]
@@ -94,7 +97,6 @@ export function App() {
   const sourcesById = useMemo(() => new Map(sources.map((s) => [s.id, s])), [sources]);
   const backlinks = useMemo(() => buildBacklinksIndex(leaves), [leaves]);
 
-  // Project spatial desk -> continuous chapters + aligned marginalia using @cure/core
   const projection = useMemo(() => {
     if (!activeDesk) return null;
     return projectDeskToManuscript({
@@ -121,7 +123,6 @@ export function App() {
     return out;
   }, [projection]);
 
-  // Optical depth pinch gesture on Continuous Stream -> zoom out into Spatial Whiteboard Overview!
   const bindPinch = usePinch(
     ({ offset: [s], last }) => {
       if (viewDepth !== 'stream') return;
@@ -133,7 +134,6 @@ export function App() {
     { scaleBounds: { min: 0.5, max: 1.2 }, rubberband: true }
   );
 
-  // Pull down at top of scroll to tear off a fresh blank paper card!
   const handleTouchStart = (e: React.TouchEvent): void => {
     if (viewDepth !== 'stream' || !scrollRef.current) return;
     if (scrollRef.current.scrollTop <= 2 && e.touches.length === 1) {
@@ -146,11 +146,7 @@ export function App() {
   const handleTouchMove = (e: React.TouchEvent): void => {
     if (pullStartYRef.current === null || e.touches.length !== 1) return;
     const dy = e.touches[0]!.clientY - pullStartYRef.current;
-    if (dy > 6) {
-      setPullOffset(Math.min(96, dy * 0.55));
-    } else {
-      setPullOffset(0);
-    }
+    setPullOffset(dy > 6 ? Math.min(96, dy * 0.55) : 0);
   };
 
   const handleTouchEnd = (): void => {
@@ -162,7 +158,6 @@ export function App() {
     setPullOffset(0);
   };
 
-  // Resolve active aside drawer data
   const asideDrawerData = useMemo(() => {
     if (!asideDrawerPlacementId || !projection) return null;
     const entry = projection.flatBody.find((b) => b.placement.id === asideDrawerPlacementId);
@@ -173,14 +168,23 @@ export function App() {
     };
   }, [asideDrawerPlacementId, projection]);
 
-  // Auth / Pairing screen (only shown if LAN bridge requires pairing token)
   if (connectionMode === 'auth-required') {
-    return <LanPairingScreen />;
+    return (
+      <Suspense fallback={null}>
+        <LazyLanPairingScreen />
+      </Suspense>
+    );
   }
+
+  const showSyncDot =
+    connectionMode === 'lan' ||
+    connectionMode === 'cloud' ||
+    connectionMode === 'webdav' ||
+    connectionMode === 's3' ||
+    connectionMode === 'offline';
 
   return (
     <div className="cure-mobile-surface relative flex h-full w-full flex-col overflow-hidden">
-      {/* Ultra-minimal top bar: Desk Wallet Trigger | Search + Depth Zoom */}
       <header
         style={{ backgroundColor: 'var(--surface-shell)' }}
         className="cure-safe-top relative z-30 flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline)] px-3.5 py-2"
@@ -198,17 +202,24 @@ export function App() {
             {activeDesk?.title || 'Cure'}
           </span>
           <ChevronDown size={14} className="shrink-0 text-ink-muted" />
-          {(connectionMode === 'lan' || connectionMode === 'cloud' || connectionMode === 'webdav' || connectionMode === 'offline') && (
+          {showSyncDot && (
             <span
               title={
                 connectionMode === 'offline'
                   ? `离线缓存${pendingOutboxCount ? `（待同步 ${pendingOutboxCount} 条）` : ''}`
-                  : syncStatus === 'syncing' ? '正在同步' : syncStatus === 'warning' ? '附件待校验' : '实时已同步'
+                  : syncStatus === 'syncing'
+                    ? '正在同步'
+                    : syncStatus === 'warning'
+                      ? '附件待校验'
+                      : '实时已同步'
               }
               className="h-1.5 w-1.5 shrink-0 rounded-full"
               style={{
                 backgroundColor:
-                  connectionMode === 'offline' || pendingOutboxCount > 0 || syncStatus === 'warning' || syncStatus === 'error'
+                  connectionMode === 'offline' ||
+                  pendingOutboxCount > 0 ||
+                  syncStatus === 'warning' ||
+                  syncStatus === 'error'
                     ? 'var(--sem-warning)'
                     : 'var(--sem-success)'
               }}
@@ -224,7 +235,7 @@ export function App() {
               haptic(8);
               setJournalOpen(true);
             }}
-            className="flex h-9 w-9 items-center justify-center rounded-full text-ink-secondary active:bg-sunken"
+            className="flex h-10 w-10 items-center justify-center rounded-full text-ink-secondary active:bg-sunken"
           >
             <CalendarDays size={17} strokeWidth={1.75} />
           </button>
@@ -232,7 +243,7 @@ export function App() {
             type="button"
             aria-label="全局搜索"
             onClick={() => setSearchOpen(true)}
-            className="flex h-9 w-9 items-center justify-center rounded-full text-ink-secondary active:bg-sunken"
+            className="flex h-10 w-10 items-center justify-center rounded-full text-ink-secondary active:bg-sunken"
           >
             <Search size={17} strokeWidth={1.75} />
           </button>
@@ -243,7 +254,7 @@ export function App() {
               haptic(10);
               setViewDepth(viewDepth === 'stream' ? 'spatial' : 'stream');
             }}
-            className="flex h-9 items-center gap-1.5 rounded-full px-2.5 text-[12.5px] font-medium transition-colors"
+            className="flex h-10 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium transition-colors"
             style={{
               backgroundColor:
                 viewDepth === 'spatial' ? 'var(--accent-seal-soft)' : 'var(--surface-sunken)',
@@ -256,24 +267,26 @@ export function App() {
         </div>
       </header>
 
-      {/* Main Optical Depth Stage: Continuous Stream <-> Spatial Whiteboard */}
+      <MobileBreadcrumbBar />
+
       <main className="relative min-h-0 flex-1 overflow-hidden">
         <AnimatePresence mode="sync">
           {viewDepth === 'spatial' ? (
-            <SpatialOverview
-              key="spatial"
-              folios={deskFolios}
-              placements={deskPlacements}
-              threads={deskThreads}
-              leavesById={leavesById}
-              onZoomIntoPlacement={(pid) => jumpToPlacement(pid)}
-              onZoomBackToStream={() => setViewDepth('stream')}
-              onAttachAside={attachAside}
-              onReorderAfter={(pid, afterId, fId) =>
-                reorderCard({ placementId: pid, afterPlacementId: afterId, folioId: fId })
-              }
-              onMoveToFolio={(pid, fId) => updatePlacement(pid, { folioId: fId })}
-            />
+            <Suspense key="spatial-suspense" fallback={null}>
+              <LazySpatialOverview
+                folios={deskFolios}
+                placements={deskPlacements}
+                threads={deskThreads}
+                leavesById={leavesById}
+                onZoomIntoPlacement={(pid) => jumpToPlacement(pid)}
+                onZoomBackToStream={() => setViewDepth('stream')}
+                onAttachAside={attachAside}
+                onReorderAfter={(pid, afterId, fId) =>
+                  reorderCard({ placementId: pid, afterPlacementId: afterId, folioId: fId })
+                }
+                onMoveToFolio={(pid, fId) => updatePlacement(pid, { folioId: fId })}
+              />
+            </Suspense>
           ) : (
             <motion.div
               key="stream"
@@ -292,129 +305,139 @@ export function App() {
                 className="cure-no-scrollbar h-full w-full overflow-y-auto px-4 pt-3 pb-28"
                 style={{ touchAction: 'pan-y' }}
               >
-              {/* Pull-down tear-off elastic indicator */}
-              {pullOffset > 4 && (
-                <div
-                  style={{ height: pullOffset }}
-                  className="flex items-center justify-center overflow-hidden transition-[height] duration-75"
-                >
+                {pullOffset > 4 && (
                   <div
-                    className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-medium"
-                    style={{
-                      backgroundColor:
-                        pullOffset >= 56 ? 'var(--accent-seal-soft)' : 'var(--surface-sunken)',
-                      color: pullOffset >= 56 ? 'var(--accent-seal)' : 'var(--ink-muted)'
-                    }}
+                    style={{ height: pullOffset }}
+                    className="flex items-center justify-center overflow-hidden transition-[height] duration-75"
                   >
-                    <Sparkles size={12.5} />
-                    <span>{pullOffset >= 56 ? '松手撕出一张新纸卡' : '继续下拉撕出新纸卡'}</span>
-                  </div>
-                </div>
-              )}
-
-              <div className="mx-auto max-w-[540px] space-y-6">
-                {projection && projection.chapters.length > 0 ? (
-                  projection.chapters.map((chapter) => (
-                    <section key={chapter.id} className="space-y-3.5">
-                      {chapter.folioId && (
-                        <div className="flex items-center gap-2 px-1 pt-1">
-                          <span
-                            className="h-2 w-2 rounded-full"
-                            style={{ backgroundColor: 'var(--accent-seal)' }}
-                          />
-                          <h2 className="text-[13px] font-semibold tracking-tight text-ink-secondary">
-                            {chapter.title}
-                          </h2>
-                          <span className="cure-tabular rounded-full bg-sunken px-1.5 py-0.2 text-[12px] text-ink-muted">
-                            {chapter.items.length}
-                          </span>
-                        </div>
-                      )}
-
-                      {chapter.items.map((item) => {
-                        const incoming = backlinks.incoming.get(item.leaf.id) ?? [];
-                        const outgoing = backlinks.outgoing.get(item.leaf.id) ?? [];
-                        const src = item.leaf.sourceId ? sourcesById.get(item.leaf.sourceId) ?? null : null;
-
-                        return (
-                          <PaperCard
-                            key={item.placement.id}
-                            placement={item.placement}
-                            leaf={item.leaf}
-                            asides={item.asides.map((a) => ({ placement: a.placement, leaf: a.leaf }))}
-                            source={src}
-                            folios={deskFolios}
-                            incomingLinks={incoming.map((b) => ({
-                              sourceLeafId: b.sourceLeafId,
-                              sourceTitle: b.sourceTitle
-                            }))}
-                            outgoingLinks={outgoing.map((o) => ({
-                              targetTitle: o.target,
-                              resolvedLeafId: o.resolvedLeafId
-                            }))}
-                            highlighted={focusPlacementId === item.placement.id}
-                            onEdit={() => setEditingLeafId(item.leaf.id)}
-                            onOpenAsideDrawer={() => setAsideDrawerPlacementId(item.placement.id)}
-                            onAddAside={() => openCapture(item.placement.id)}
-                            onJumpLeaf={(lid) => {
-                              const p = placements.find((x) => x.leafId === lid);
-                              if (p) jumpToPlacement(p.id);
-                              else setEditingLeafId(lid);
-                            }}
-                            onUpdateRole={(role) =>
-                              void updatePlacement(item.placement.id, { flowRole: role })
-                            }
-                            onMoveFolio={(fid) =>
-                              void updatePlacement(item.placement.id, { folioId: fid })
-                            }
-                            onToggleTask={(idx) =>
-                              void updateLeaf(item.leaf.id, toggleNthTaskCheckbox(item.leaf.contentMd, idx))
-                            }
-                            onDelete={() => void deletePlacement(item.placement.id)}
-                          />
-                        );
-                      })}
-                    </section>
-                  ))
-                ) : connectionMode === 'connecting' ? (
-                  <div className="space-y-3.5 pt-4">
-                    {[160, 190, 140].map((h, i) => (
-                      <div
-                        key={i}
-                        style={{ height: h }}
-                        className="animate-pulse rounded-[16px] bg-sunken/70 ring-1 ring-[var(--hairline)]"
-                      />
-                    ))}
-                  </div>
-                ) : (
-                  <div className="flex flex-col items-center justify-center py-24 text-center">
-                    <div className="text-[15px] font-medium text-ink-secondary">这张白板还是空的</div>
-                    <div className="mt-1.5 text-[13px] text-ink-muted">
-                      下拉屏幕或点右下角按钮，撕出第一张纸卡
+                    <div
+                      className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-medium"
+                      style={{
+                        backgroundColor:
+                          pullOffset >= 56 ? 'var(--accent-seal-soft)' : 'var(--surface-sunken)',
+                        color: pullOffset >= 56 ? 'var(--accent-seal)' : 'var(--ink-muted)'
+                      }}
+                    >
+                      <Sparkles size={12.5} />
+                      <span>{pullOffset >= 56 ? '松手撕出一张新纸卡' : '继续下拉撕出新纸卡'}</span>
                     </div>
                   </div>
                 )}
-              </div>
+
+                <div className="mx-auto max-w-[540px] space-y-6">
+                  {projection && projection.chapters.length > 0 ? (
+                    projection.chapters.map((chapter) => (
+                      <section key={chapter.id} className="space-y-3.5">
+                        {chapter.folioId && (
+                          <div className="flex items-center gap-2 px-1 pt-1">
+                            <span
+                              className="h-2 w-2 rounded-full"
+                              style={{ backgroundColor: 'var(--accent-seal)' }}
+                            />
+                            <h2 className="text-[13px] font-semibold tracking-tight text-ink-secondary">
+                              {chapter.title}
+                            </h2>
+                            <span className="cure-tabular rounded-full bg-sunken px-1.5 py-0.2 text-[12px] text-ink-muted">
+                              {chapter.items.length}
+                            </span>
+                          </div>
+                        )}
+
+                        {chapter.items.map((item) => {
+                          const incoming = backlinks.incoming.get(item.leaf.id) ?? [];
+                          const outgoing = backlinks.outgoing.get(item.leaf.id) ?? [];
+                          const src = item.leaf.sourceId
+                            ? sourcesById.get(item.leaf.sourceId) ?? null
+                            : null;
+
+                          return (
+                            <PaperCard
+                              key={item.placement.id}
+                              placement={item.placement}
+                              leaf={item.leaf}
+                              asides={item.asides.map((a) => ({
+                                placement: a.placement,
+                                leaf: a.leaf
+                              }))}
+                              source={src}
+                              folios={deskFolios}
+                              incomingLinks={incoming.map((b) => ({
+                                sourceLeafId: b.sourceLeafId,
+                                sourceTitle: b.sourceTitle
+                              }))}
+                              outgoingLinks={outgoing.map((o) => ({
+                                targetTitle: o.target,
+                                resolvedLeafId: o.resolvedLeafId
+                              }))}
+                              highlighted={focusPlacementId === item.placement.id}
+                              onEdit={() => setEditingLeafId(item.leaf.id)}
+                              onOpenAsideDrawer={() =>
+                                setAsideDrawerPlacementId(item.placement.id)
+                              }
+                              onAddAside={() => openCapture(item.placement.id)}
+                              onJumpLeaf={(lid) => {
+                                const p = placements.find((x) => x.leafId === lid);
+                                if (p) jumpToPlacement(p.id);
+                                else setEditingLeafId(lid);
+                              }}
+                              onUpdateRole={(role) =>
+                                void updatePlacement(item.placement.id, { flowRole: role })
+                              }
+                              onMoveFolio={(fid) =>
+                                void updatePlacement(item.placement.id, { folioId: fid })
+                              }
+                              onToggleTask={(idx) =>
+                                void updateLeaf(
+                                  item.leaf.id,
+                                  toggleNthTaskCheckbox(item.leaf.contentMd, idx)
+                                )
+                              }
+                              onDelete={() => void deletePlacement(item.placement.id)}
+                            />
+                          );
+                        })}
+                      </section>
+                    ))
+                  ) : connectionMode === 'connecting' ? (
+                    <div className="space-y-3.5 pt-4">
+                      {[160, 190, 140].map((h, i) => (
+                        <div
+                          key={i}
+                          style={{ height: h }}
+                          className="animate-pulse rounded-[16px] bg-sunken/70 ring-1 ring-[var(--hairline)]"
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="flex flex-col items-center justify-center py-24 text-center">
+                      <div className="text-[15px] font-medium text-ink-secondary">
+                        这张白板还是空的
+                      </div>
+                      <div className="mt-1.5 text-[13px] text-ink-muted">
+                        下拉屏幕或点右下角按钮，撕出第一张纸卡
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
             </motion.div>
           )}
         </AnimatePresence>
 
-        {/* Right-edge tactile spine scrubber (only in Continuous Stream) */}
         {viewDepth === 'stream' && (
           <SpineScrubber
             items={spineItems}
             activeId={activeTickId ?? focusPlacementId}
             onSelect={(pid) => {
               setActiveTickId(pid);
-              const el = document.querySelector(`[data-mobile-placement="${pid}"]`);
-              el?.scrollIntoView({ behavior: 'auto', block: 'center' });
+              document
+                .querySelector(`[data-mobile-placement="${pid}"]`)
+                ?.scrollIntoView({ behavior: 'auto', block: 'center' });
             }}
           />
         )}
       </main>
 
-      {/* Quiet auto-filing toast pill with 1-tap "改分组" */}
       <AnimatePresence>
         {banner && (
           <motion.div
@@ -422,7 +445,7 @@ export function App() {
             initial={{ y: 24, opacity: 0 }}
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: 24, opacity: 0 }}
-            className="cure-safe-bottom fixed right-4 bottom-20 left-4 z-40 flex justify-center pointer-events-none"
+            className="cure-safe-bottom pointer-events-none fixed right-4 bottom-20 left-4 z-40 flex justify-center"
           >
             <div className="cure-elevated pointer-events-auto inline-flex max-w-full items-center gap-2.5 rounded-full px-4 py-2 text-[12.5px] font-medium text-ink">
               <Wifi size={12.5} className="shrink-0 text-[var(--sem-success)]" />
@@ -444,7 +467,6 @@ export function App() {
         )}
       </AnimatePresence>
 
-      {/* Single quiet thumb FAB for 1-tap tear-off card */}
       <motion.button
         type="button"
         aria-label="撕出一张新纸卡"
@@ -461,36 +483,7 @@ export function App() {
         <Plus size={24} strokeWidth={2.2} />
       </motion.button>
 
-      <RefileFolioSheet
-        placementId={refilePlacementId}
-        folios={deskFolios}
-        onSelectFolio={(pid, fid) => updatePlacement(pid, { folioId: fid })}
-        onClose={() => setRefilePlacementId(null)}
-      />
-
-      {/* Overlays */}
-      <WalletDeck />
-      <JournalSheet />
-      <MobileSyncSheet />
-      <DocumentReaderSheet />
-      <ImageLightbox />
-      <TearCaptureSheet />
-      <CardEditorSheet />
-      <SearchSheet />
-      <MarginAsideDrawer
-        open={Boolean(asideDrawerData)}
-        anchorTitle={asideDrawerData?.anchorTitle ?? ''}
-        asides={asideDrawerData?.asides ?? []}
-        onClose={() => setAsideDrawerPlacementId(null)}
-        onEditAside={(lid) => {
-          setAsideDrawerPlacementId(null);
-          setEditingLeafId(lid);
-        }}
-        onQuickAddAside={async (text) => {
-          if (!asideDrawerPlacementId) return;
-          await captureCard({ contentMd: text, attachToPlacementId: asideDrawerPlacementId });
-        }}
-      />
+      <MobileLazyOverlays deskFolios={deskFolios} asideDrawerData={asideDrawerData} />
     </div>
   );
 }

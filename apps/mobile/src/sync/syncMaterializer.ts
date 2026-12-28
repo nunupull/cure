@@ -287,10 +287,14 @@ export function materializeSyncOps(
     stagedFields: staged,
     yjsByLeaf,
     lastPulledSeq: maxSeq,
+    webdavCursor: base.webdavCursor,
+    s3Cursor: base.s3Cursor,
     syncTargetKey: base.syncTargetKey ?? null,
     updatedAt: Date.now()
   };
 }
+
+const INLINE_CURE_BLOB_RE = /cure-blob:\/\/vault\/([a-f0-9]{64})/gi;
 
 export function collectVaultReferencedBlobs(
   vault: Pick<CachedVaultRecord, 'sources' | 'leaves' | 'blobs'>
@@ -309,7 +313,21 @@ export function collectVaultReferencedBlobs(
     }
   }
   for (const leaf of vault.leaves) {
-    if (leaf.kind !== 'asset' || leaf.deletedAtHlc) continue;
+    if (leaf.deletedAtHlc) continue;
+    if (leaf.contentMd && leaf.contentMd.includes('cure-blob://vault/')) {
+      INLINE_CURE_BLOB_RE.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = INLINE_CURE_BLOB_RE.exec(leaf.contentMd)) !== null) {
+        const inlineId = m[1]!.toLowerCase();
+        if (!needed.has(inlineId)) {
+          needed.set(inlineId, {
+            filename: `${inlineId.slice(0, 12)}.png`,
+            mime: 'image/png'
+          });
+        }
+      }
+    }
+    if (leaf.kind !== 'asset') continue;
     const bid = typeof leaf.widgetData?.blobId === 'string' ? leaf.widgetData.blobId.toLowerCase() : null;
     if (!bid || needed.has(bid)) continue;
     const fname =

@@ -1,7 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { useGesture } from '@use-gesture/react';
-import { routeThread, type Folio, type Leaf, type Placement, type Thread } from '@cure/core';
+import {
+  collapsedFolioWidth,
+  routeThread,
+  type Folio,
+  type Leaf,
+  type Placement,
+  type Thread
+} from '@cure/core';
 import { Layers, Move, Sparkles } from 'lucide-react';
 import { haptic } from '../utils/haptic';
 
@@ -36,11 +43,42 @@ export function SpatialOverview({
 }: SpatialOverviewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
 
+  const collapsedFoliosById = useMemo(() => {
+    const map = new Map<string, Folio>();
+    for (const f of folios) {
+      if (f.isCollapsed) map.set(f.id, f);
+    }
+    return map;
+  }, [folios]);
+
+  const memberCountByFolio = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of placements) {
+      if (p.folioId) counts.set(p.folioId, (counts.get(p.folioId) ?? 0) + 1);
+    }
+    return counts;
+  }, [placements]);
+
+  const visiblePlacements = useMemo(
+    () => placements.filter((p) => !p.folioId || !collapsedFoliosById.has(p.folioId)),
+    [placements, collapsedFoliosById]
+  );
+
   // Compute world bounds so the spatial board fits cleanly on mobile screen
   const bounds = useMemo(() => {
     const rects = [
-      ...folios.map((f) => ({ x: f.x, y: f.y, w: f.width, h: f.height })),
-      ...placements.map((p) => ({ x: p.x, y: p.y, w: p.width, h: p.height > 0 ? p.height : 220 }))
+      ...folios.map((f) => ({
+        x: f.x,
+        y: f.y,
+        w: collapsedFolioWidth(f),
+        h: f.isCollapsed ? 68 : f.height
+      })),
+      ...visiblePlacements.map((p) => ({
+        x: p.x,
+        y: p.y,
+        w: p.width,
+        h: p.height > 0 ? p.height : 220
+      }))
     ];
     if (rects.length === 0) return { minX: 0, minY: 0, width: 1000, height: 700 };
     let minX = Infinity;
@@ -59,7 +97,7 @@ export function SpatialOverview({
       width: Math.max(480, maxX - minX + 96),
       height: Math.max(420, maxY - minY + 96)
     };
-  }, [folios, placements]);
+  }, [folios, visiblePlacements]);
 
   const initialScale = useMemo(() => {
     const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
@@ -87,19 +125,65 @@ export function SpatialOverview({
   const dragOriginRef = useRef<{ clientX: number; clientY: number } | null>(null);
 
   const placementMap = useMemo(() => new Map(placements.map((p) => [p.id, p])), [placements]);
+  const folioMap = useMemo(() => new Map(folios.map((f) => [f.id, f])), [folios]);
 
   const routedThreads = useMemo(() => {
+    const resolveEndpointRect = (
+      type: Thread['fromType'],
+      id: string
+    ): { key: string; rect: { x: number; y: number; width: number; height: number } } | null => {
+      if (type === 'folio') {
+        const f = folioMap.get(id);
+        if (!f) return null;
+        return {
+          key: `folio:${f.id}`,
+          rect: {
+            x: f.x - bounds.minX,
+            y: f.y - bounds.minY,
+            width: collapsedFolioWidth(f),
+            height: f.isCollapsed ? 68 : f.height
+          }
+        };
+      }
+      const p = placementMap.get(id);
+      if (!p) return null;
+      if (p.folioId) {
+        const cf = collapsedFoliosById.get(p.folioId);
+        if (cf) {
+          return {
+            key: `folio:${cf.id}`,
+            rect: {
+              x: cf.x - bounds.minX,
+              y: cf.y - bounds.minY,
+              width: collapsedFolioWidth(cf),
+              height: 68
+            }
+          };
+        }
+      }
+      return {
+        key: `place:${p.id}`,
+        rect: {
+          x: p.x - bounds.minX,
+          y: p.y - bounds.minY,
+          width: p.width,
+          height: p.height > 0 ? p.height : 220
+        }
+      };
+    };
+
     return threads
       .map((t) => {
-        const a = placementMap.get(t.fromId);
-        const b = placementMap.get(t.toId);
-        if (!a || !b) return null;
-        const ra = { x: a.x - bounds.minX, y: a.y - bounds.minY, width: a.width, height: a.height > 0 ? a.height : 220 };
-        const rb = { x: b.x - bounds.minX, y: b.y - bounds.minY, width: b.width, height: b.height > 0 ? b.height : 220 };
-        return { thread: t, routed: routeThread(ra, rb, t.fromSide, t.toSide, t.routeStyle) };
+        const a = resolveEndpointRect(t.fromType, t.fromId);
+        const b = resolveEndpointRect(t.toType, t.toId);
+        if (!a || !b || a.key === b.key) return null;
+        return {
+          thread: t,
+          routed: routeThread(a.rect, b.rect, t.fromSide, t.toSide, t.routeStyle)
+        };
       })
       .filter((x): x is NonNullable<typeof x> => Boolean(x));
-  }, [threads, placementMap, bounds]);
+  }, [threads, placementMap, folioMap, collapsedFoliosById, bounds]);
 
   // Pan & pinch on the spatial canvas; pinching out past 1.35× smoothly zooms back to Continuous Stream
   const bindCanvas = useGesture(
@@ -124,12 +208,11 @@ export function SpatialOverview({
   );
 
   const evaluateDropIntent = (draggedId: string, worldX: number, worldY: number): DropIntent => {
-    for (const p of placements) {
+    for (const p of visiblePlacements) {
       if (p.id === draggedId) continue;
       const h = p.height > 0 ? p.height : 220;
       if (worldX >= p.x - 16 && worldX <= p.x + p.width + 36 && worldY >= p.y - 16 && worldY <= p.y + h + 16) {
         const title = leavesById.get(p.leafId)?.title || '目标卡片';
-        // Dropping onto the right 42% of another card snaps it as an ASIDE ("旁注")
         if (worldX >= p.x + p.width * 0.58) {
           return { kind: 'aside', targetId: p.id, label: `吸附为「${title.slice(0, 10)}」的旁注` };
         }
@@ -142,7 +225,9 @@ export function SpatialOverview({
       }
     }
     for (const f of folios) {
-      if (worldX >= f.x && worldX <= f.x + f.width && worldY >= f.y && worldY <= f.y + f.height) {
+      const fw = collapsedFolioWidth(f);
+      const fh = f.isCollapsed ? 68 : f.height;
+      if (worldX >= f.x && worldX <= f.x + fw && worldY >= f.y && worldY <= f.y + fh) {
         return { kind: 'folio', folioId: f.id, label: `归入分组「${f.title}」` };
       }
     }
@@ -267,6 +352,9 @@ export function SpatialOverview({
         {/* Folios */}
         {folios.map((f) => {
           const isDropFolio = dropIntent?.kind === 'folio' && dropIntent.folioId === f.id;
+          const fw = collapsedFolioWidth(f);
+          const fh = f.isCollapsed ? 68 : f.height;
+          const memberCount = memberCountByFolio.get(f.id) ?? 0;
           return (
             <div
               key={f.id}
@@ -275,15 +363,22 @@ export function SpatialOverview({
               style={{
                 left: f.x - bounds.minX,
                 top: f.y - bounds.minY,
-                width: f.width,
-                height: f.height,
+                width: fw,
+                height: fh,
                 backgroundColor: 'var(--folio-bg)',
                 boxShadow: isDropFolio
                   ? '0 0 0 4px var(--accent-seal)'
                   : 'inset 0 0 0 2px color-mix(in oklch, var(--folio-border) 58%, transparent)'
               }}
             >
-              <div className="px-5 pt-3 text-[20px] font-semibold text-ink/90">{f.title}</div>
+              <div className="flex items-center justify-between gap-2 px-5 pt-3">
+                <span className="truncate text-[20px] font-semibold text-ink/90">{f.title}</span>
+                {f.isCollapsed && (
+                  <span className="cure-tabular shrink-0 rounded-full bg-paper/85 px-2.5 py-0.5 text-[14px] font-semibold text-ink-secondary">
+                    {memberCount} 张已折叠
+                  </span>
+                )}
+              </div>
             </div>
           );
         })}
@@ -321,7 +416,7 @@ export function SpatialOverview({
         </svg>
 
         {/* Cards */}
-        {placements.map((p) => {
+        {visiblePlacements.map((p) => {
           const leaf = leavesById.get(p.leafId);
           if (!leaf) return null;
           const isLifted = liftedId === p.id;

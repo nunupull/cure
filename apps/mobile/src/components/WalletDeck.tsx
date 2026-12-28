@@ -185,13 +185,19 @@ export function WalletDeck() {
                 className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] font-medium active:scale-95"
                 style={{
                   backgroundColor:
-                    connectionMode === 'lan' || connectionMode === 'cloud' || connectionMode === 'webdav'
+                    connectionMode === 'lan' ||
+                    connectionMode === 'cloud' ||
+                    connectionMode === 'webdav' ||
+                    connectionMode === 's3'
                       ? 'var(--sem-success-soft)'
                       : connectionMode === 'offline'
                         ? 'var(--sem-warning-soft)'
                         : 'var(--wash-subtle)',
                   color:
-                    connectionMode === 'lan' || connectionMode === 'cloud' || connectionMode === 'webdav'
+                    connectionMode === 'lan' ||
+                    connectionMode === 'cloud' ||
+                    connectionMode === 'webdav' ||
+                    connectionMode === 's3'
                       ? 'var(--sem-success)'
                       : connectionMode === 'offline'
                         ? 'var(--sem-warning)'
@@ -200,7 +206,9 @@ export function WalletDeck() {
               >
                 {connectionMode === 'lan' ? (
                   <Wifi size={10.5} />
-                ) : connectionMode === 'cloud' || connectionMode === 'webdav' ? (
+                ) : connectionMode === 'cloud' ||
+                  connectionMode === 'webdav' ||
+                  connectionMode === 's3' ? (
                   <Cloud size={10.5} />
                 ) : (
                   <CloudOff size={10.5} />
@@ -216,7 +224,11 @@ export function WalletDeck() {
                         ? pendingOutboxCount > 0
                           ? `WebDAV · ${pendingOutboxCount}`
                           : 'WebDAV 就绪'
-                        : connectionMode === 'offline'
+                        : connectionMode === 's3'
+                          ? pendingOutboxCount > 0
+                            ? `S3 · ${pendingOutboxCount}`
+                            : 'S3 就绪'
+                          : connectionMode === 'offline'
                           ? pendingOutboxCount > 0
                             ? `离线 · ${pendingOutboxCount} 待同步`
                             : '离线缓存'

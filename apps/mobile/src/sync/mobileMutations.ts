@@ -1,5 +1,7 @@
 import {
+  classifyFile,
   extractTitleFromMarkdown,
+  formatFileSize,
   generateKeyBetween,
   markdownToPlainText,
   tokenizeForFts,
@@ -7,10 +9,12 @@ import {
   type FlowRole,
   type Folio,
   type Leaf,
+  type LeafAssetData,
   type Placement,
   type Thread
 } from '@cure/core';
 import type { SyncOpEnvelope } from '@cure/sync-protocol';
+import type { MobileSource } from '../store/mobileTransport';
 import type { CachedVaultRecord } from './offlineVaultCache';
 import { buildBase64YjsUpdateFromMarkdown, type MobileCloudSyncClient } from './cloudSyncEngine';
 import { safeRandomUUID } from '../utils/ids';
@@ -353,4 +357,104 @@ export function buildDailyJournalLeafMutation(
     client.makeYjsOp(id, yjsB64)
   ];
   return { leaf, yjsB64, ops };
+}
+
+/**
+ * Local-CAS-first binary attachment card mutation (photos, PDFs, audio voice notes, documents):
+ * - Materializes a real `kind: 'asset'` Leaf (`widgetData.blobId = sha256`) across all sync modes
+ * - For PDF attachments, also materializes a companion `source` record (`kind: 'pdf', blobId`)
+ *   and links `leaf.sourceId = source.id` so Windows Desktop `ReadingHub` opens it natively.
+ */
+export function buildBinaryAssetCardMutation(
+  client: MobileCloudSyncClient,
+  vault: Pick<CachedVaultRecord, 'folios' | 'placements' | 'leaves'>,
+  params: {
+    deskId: string;
+    blobId: string;
+    filename: string;
+    mime: string;
+    size: number;
+    caption?: string;
+  }
+): {
+  leaf: Leaf;
+  placement: Placement;
+  source: MobileSource | null;
+  folioTitle: string | null;
+  autoFiled: boolean;
+  yjsB64: string;
+  ops: SyncOpEnvelope[];
+} {
+  const now = Date.now();
+  const normalizedBlobId = params.blobId.trim().toLowerCase();
+  const info = classifyFile(params.filename, params.mime);
+  const resolvedMime = params.mime || info.mime || 'application/octet-stream';
+  const stem = params.filename.replace(/\.[^.]+$/, '').trim() || params.filename || '附件';
+  const captionClean = (params.caption ?? '').trim();
+  const title = captionClean ? extractTitleFromMarkdown(captionClean, stem) : stem;
+  const sizeLabel = formatFileSize(params.size);
+  const contentMd = `## ${title}\n\n${
+    captionClean ? `${captionClean}\n\n` : ''
+  }> ${info.formatLabel}：${params.filename}（${sizeLabel}）`;
+
+  const widgetData: LeafAssetData = {
+    assetType: info.assetType,
+    blobId: normalizedBlobId,
+    filename: params.filename,
+    mime: resolvedMime,
+    size: params.size,
+    ext: info.ext,
+    ...(captionClean ? { caption: captionClean } : {}),
+    formatLabel: info.formatLabel
+  };
+
+  let source: MobileSource | null = null;
+  const sourceOps: SyncOpEnvelope[] = [];
+  if (info.assetType === 'pdf') {
+    const sourceId = `source-${safeRandomUUID()}`;
+    source = {
+      id: sourceId,
+      kind: 'pdf',
+      title: stem,
+      url: null,
+      blobId: normalizedBlobId,
+      excerpt: sizeLabel,
+      pageCount: 0,
+      author: '',
+      siteName: params.filename
+    };
+    sourceOps.push(
+      ...client.makeFieldOps('source', sourceId, {
+        kind: 'pdf',
+        title: stem,
+        url: null,
+        blobId: normalizedBlobId,
+        excerpt: sizeLabel,
+        pageCount: 0,
+        author: '',
+        siteName: params.filename,
+        createdAt: now,
+        updatedAt: now
+      })
+    );
+  }
+
+  const built = buildCaptureCardMutation(client, vault, {
+    deskId: params.deskId,
+    contentMd,
+    kind: 'asset',
+    sourceId: source?.id ?? null,
+    widgetData: widgetData as unknown as Record<string, unknown>,
+    titleOverride: title
+  });
+
+  return {
+    leaf: built.leaf,
+    placement: built.placement,
+    source,
+    folioTitle: built.folioTitle,
+    autoFiled: built.autoFiled,
+    yjsB64: built.yjsB64,
+    ops: [...sourceOps, ...built.ops]
+  };
 }

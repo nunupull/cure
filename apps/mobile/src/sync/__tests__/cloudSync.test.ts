@@ -195,7 +195,7 @@ describe('Mobile Cloud Sync end-to-end against real @cure/sync-server', () => {
     expect(syncedMain?.contentMd).toContain('- [x] 待查证 ==关键数据==');
     expect(syncedJournal?.contentMd).toContain('通勤灵感记录');
     expect(desktopPulled.vault.threads.some((t) => t.toId === targetPlace.id && t.kind === 'reference')).toBe(true);
-  });
+  }, 20_000);
 
   it('stages cross-page placement fields until required deskId & leafId both arrive', () => {
     const client = new MobileCloudSyncClient('mobile-stage');

@@ -8,21 +8,8 @@ import TaskList from '@tiptap/extension-task-list';
 import Typography from '@tiptap/extension-typography';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  Bold,
-  CheckSquare,
-  ChevronDown,
-  Code,
-  Hash,
-  Heading2,
-  Heading3,
-  Highlighter,
-  Link2,
-  List,
-  ListOrdered,
-  Quote,
-  Redo2,
-  Search,
-  Undo2
+  Bold, CheckSquare, ChevronDown, Code, Hash, Heading2, Heading3,
+  Highlighter, Link2, List, ListOrdered, Quote, Redo2, Search, Undo2
 } from 'lucide-react';
 import type { Leaf } from '@cure/core';
 import { haptic } from '../utils/haptic';

@@ -1,15 +1,26 @@
 /**
- * Android System Share Sheet (`ACTION_SEND` `text/plain`), `cure-sync://v1/` deep-link,
- * and home-screen static app shortcut (`新建纸卡` / `今日日记`) dispatcher for Cure Mobile.
+ * Android System Share Sheet (`ACTION_SEND` / `ACTION_SEND_MULTIPLE` for text, PDFs, images & audio),
+ * `cure-sync://v1/` deep-link, and home-screen static app shortcut (`新建纸卡` / `今日日记`) dispatcher.
  * Guarantees each `intentId` is consumed at most once across cold boot, warm `onNewIntent`,
  * screen rotation, and task-switcher resume.
  */
 
 import { useEffect } from 'react';
-import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
+import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
+import { base64ToBytes } from '@cure/sync-protocol';
 import type { MobileState } from '../store/mobileTransport';
 import { useMobileStore } from '../store/mobileStore';
+import { CureIntentBridge } from './cureIntentPlugin';
 import { isNativeMobileRuntime } from './mobileHttp';
+
+export interface SharedNativeFileMeta {
+  tempName?: string;
+  filename?: string;
+  mime?: string;
+  size?: number;
+  sha256?: string;
+  error?: string;
+}
 
 export type IncomingNativeIntentPayload =
   | {
@@ -17,6 +28,13 @@ export type IncomingNativeIntentPayload =
       kind: 'share-text';
       text?: string;
       subject?: string;
+    }
+  | {
+      intentId: string;
+      kind: 'share-files';
+      text?: string;
+      subject?: string;
+      files: SharedNativeFileMeta[];
     }
   | {
       intentId: string;
@@ -30,16 +48,6 @@ export type IncomingNativeIntentPayload =
       target?: string;
     };
 
-interface CureIntentBridgePlugin {
-  consumePendingIntent(): Promise<{ intent: IncomingNativeIntentPayload | null }>;
-  addListener(
-    eventName: 'incomingIntent',
-    listenerFunc: (payload: IncomingNativeIntentPayload) => void
-  ): Promise<PluginListenerHandle>;
-}
-
-const CureIntentBridge = registerPlugin<CureIntentBridgePlugin>('CureIntentBridge');
-
 export function formatSharedTextToMarkdown(input: {
   subject?: string | null;
   text?: string | null;
@@ -48,7 +56,11 @@ export function formatSharedTextToMarkdown(input: {
   const text = (input.text ?? '').trim();
   if (!subject) return text;
   if (!text) return `## ${subject}`;
-  if (text.startsWith(subject) || text.startsWith(`# ${subject}`) || text.startsWith(`## ${subject}`)) {
+  if (
+    text.startsWith(subject) ||
+    text.startsWith(`# ${subject}`) ||
+    text.startsWith(`## ${subject}`)
+  ) {
     return text;
   }
   return `## ${subject}\n\n${text}`;
@@ -56,16 +68,33 @@ export function formatSharedTextToMarkdown(input: {
 
 export type IntentDispatchActions = Pick<
   MobileState,
-  'openCapture' | 'setJournalOpen' | 'setSyncSettingsOpen' | 'applyPairingCode' | 'showBanner'
->;
+  | 'openCapture'
+  | 'setJournalOpen'
+  | 'setSyncSettingsOpen'
+  | 'applyPairingCode'
+  | 'showBanner'
+> &
+  Partial<Pick<MobileState, 'uploadBinaryCard'>>;
+
+export type SharedTempFileReader = (
+  tempName: string
+) => Promise<{ base64: string; size: number }>;
+
+const defaultTempFileReader: SharedTempFileReader = (tempName) =>
+  CureIntentBridge.readSharedTempFile({ tempName });
 
 export async function dispatchIncomingNativeIntent(
   payload: IncomingNativeIntentPayload | null | undefined,
   actions: IntentDispatchActions,
-  consumedIds: Set<string>
+  consumedIds: Set<string>,
+  readTempFile: SharedTempFileReader = defaultTempFileReader
 ): Promise<
   | { handled: false }
-  | { handled: true; action: 'capture' | 'sync-uri' | 'journal' }
+  | {
+      handled: true;
+      action: 'capture' | 'share-files' | 'sync-uri' | 'journal';
+      importedCount?: number;
+    }
 > {
   if (!payload || !payload.intentId) {
     return { handled: false };
@@ -74,6 +103,48 @@ export async function dispatchIncomingNativeIntent(
     return { handled: false };
   }
   consumedIds.add(payload.intentId);
+
+  if (payload.kind === 'share-files') {
+    const items = Array.isArray(payload.files) ? payload.files : [];
+    if (items.length === 0 || !actions.uploadBinaryCard) {
+      return { handled: false };
+    }
+    const sharedCaption = formatSharedTextToMarkdown({
+      subject: payload.subject,
+      text: payload.text
+    });
+    let importedCount = 0;
+    let sawTooLarge = false;
+    for (const item of items) {
+      if (item.error === 'FILE_TOO_LARGE') {
+        sawTooLarge = true;
+        continue;
+      }
+      if (!item.tempName) continue;
+      try {
+        const raw = await readTempFile(item.tempName);
+        if (!raw.base64) continue;
+        const bytes = base64ToBytes(raw.base64);
+        const ok = await actions.uploadBinaryCard({
+          bytes,
+          filename: item.filename || '分享附件',
+          mime: item.mime || 'application/octet-stream',
+          caption: importedCount === 0 && sharedCaption ? sharedCaption : undefined
+        });
+        if (ok) importedCount += 1;
+      } catch {
+        // continue importing remaining files
+      }
+    }
+    if (sawTooLarge) {
+      actions.showBanner({ message: '单个分享附件超过 64 MB 上限，已跳过超大文件' });
+    } else if (importedCount > 1) {
+      actions.showBanner({ message: `已从系统分享导入 ${importedCount} 个附件到白板` });
+    }
+    return importedCount > 0 || sawTooLarge
+      ? { handled: true, action: 'share-files', importedCount }
+      : { handled: false };
+  }
 
   if (payload.kind === 'share-text') {
     const rawText = (payload.text ?? '').trim();
@@ -102,7 +173,7 @@ export async function dispatchIncomingNativeIntent(
     actions.setSyncSettingsOpen(true);
     const res = await actions.applyPairingCode(uri);
     if (res.ok && !res.connected) {
-      actions.showBanner({ message: '已填入同步服务器配置，请补充密码完成连接' });
+      actions.showBanner({ message: '已填入同步服务器配置，请补充密钥或密码完成连接' });
     } else if (!res.ok && res.error) {
       actions.showBanner({ message: res.error });
     }

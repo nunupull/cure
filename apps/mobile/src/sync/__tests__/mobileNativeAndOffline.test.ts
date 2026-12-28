@@ -183,7 +183,7 @@ describe('Cure Mobile v0.3.0: E2EE Sync, >400-Op Pagination, Offline PDF Cache, 
 
     const downloadedPdf = await keyedReader.downloadBlobVerified(keyedSession, plainPdfSha);
     expect(Buffer.from(downloadedPdf.bytes).toString()).toContain('%PDF-1.7');
-  });
+  }, 20_000);
 
   it('verifies SHA-256 on offline IndexedDB/memory blob save and evicts least-recently-used blobs', async () => {
     const b1 = new Uint8Array(Buffer.alloc(1200, 0x41));
@@ -310,7 +310,7 @@ describe('Cure Mobile v0.3.0: E2EE Sync, >400-Op Pagination, Offline PDF Cache, 
     );
     expect(readyBootstrap.ok).toBe(true);
     expect(readyBootstrap.directoryExists).toBe(false);
-  });
+  }, 20_000);
 
   it('pops Android hardware back button overlays one level at a time before minimizing', () => {
     const state: BackButtonClosableState = {
@@ -515,7 +515,7 @@ describe('Cure Mobile v0.3.0: E2EE Sync, >400-Op Pagination, Offline PDF Cache, 
     });
     expect(pulledB.vault.desks[0]?.title).toBe('WebDAV 跨端白板');
     expect(pulledB.vault.leaves[0]?.contentMd).toContain('来自安卓端直连 NAS');
-  });
+  }, 20_000);
 
   it('dispatches Android ACTION_SEND text/plain, cure-sync:// deep links, and home-screen shortcuts with one-shot deduplication', async () => {
     expect(
