@@ -10,10 +10,10 @@ import path from 'node:path';
 import {
   classifyFile,
   markdownToPlainText,
-  parseLeafAssetData,
-  tokenizeForFts
+  parseLeafAssetData
 } from '@cure/core';
 import type { SqlitePool } from './db/pool';
+import { buildUpsertSearchFtsStmts } from './db/searchFtsHelper';
 import { parseDocumentBuffer } from './docParser';
 import { buildMarkdownYjsUpdate } from './yjsReconcile';
 
@@ -82,10 +82,7 @@ export async function ensureMobileJournalLeaf(params: {
             VALUES (?, ?, 'leaf', ?, 'yjs_update', 'none', ?, ?)`,
       params: [yjsOpId, yjsHlc, leafId, Buffer.from(yjsDelta), now]
     },
-    {
-      sql: 'INSERT INTO search_fts(leaf_id, title, body) VALUES (?, ?, ?)',
-      params: [leafId, tokenizeForFts(title), tokenizeForFts(plainText)]
-    },
+    ...buildUpsertSearchFtsStmts(leafId, title, plainText),
     ...(await emitFieldOps('leaf', leafId, {
       title,
       plainText,

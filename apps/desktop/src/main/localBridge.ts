@@ -168,8 +168,12 @@ export async function invokeExtendedOperation(
   return invokeOperation(name, rawArgs, ctx, budget);
 }
 
-export function resolveLocalCliMcpEntryPath(baseDir = __dirname): string {
+export function resolveLocalCliMcpEntryPath(
+  baseDir = __dirname,
+  resourcesDir = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath
+): string {
   const candidates = [
+    ...(resourcesDir ? [path.join(resourcesDir, 'cli-dist', 'index.mjs')] : []),
     path.resolve(baseDir, '../../../packages/cli/dist/index.mjs'),
     path.resolve(baseDir, '../../../../packages/cli/dist/index.mjs'),
     path.resolve(process.cwd(), 'packages/cli/dist/index.mjs')

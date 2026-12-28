@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Toaster } from 'sonner';
+import { Toaster, toast } from 'sonner';
 import type { SyncState } from '@cure/sync-protocol';
 import { applyThemeToDom, useUiStore } from './store/uiStore';
 import type { syncController as SyncControllerType } from './store/syncClient';
@@ -92,6 +92,7 @@ export function App() {
 
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const lastSingleModeRef = useRef<'desk' | 'manuscript'>('desk');
+  const handledOomRecoveryRef = useRef(false);
   const [sidebarWidth, setSidebarWidth] = useState<number>(readInitialSidebarWidth);
   const [resizingSidebar, setResizingSidebar] = useState(false);
   const [mobilePairOpen, setMobilePairOpen] = useState(false);
@@ -172,6 +173,18 @@ export function App() {
   useEffect(() => {
     if (ready && activeDeskId) void ensureDeskLoaded(activeDeskId);
   }, [ready, activeDeskId, ensureDeskLoaded]);
+
+  useEffect(() => {
+    if (!ready || handledOomRecoveryRef.current) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('recovery') !== 'oom') return;
+    handledOomRecoveryRef.current = true;
+    params.delete('recovery');
+    const nextQuery = params.toString();
+    const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+    window.history.replaceState(window.history.state, '', nextUrl);
+    toast.info('已从内存异常自动恢复，本地数据完好无损');
+  }, [ready]);
 
   useEffect(() => {
     if (!ready) return;

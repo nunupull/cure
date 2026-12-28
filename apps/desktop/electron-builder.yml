@@ -3,6 +3,9 @@ productName: Cure
 copyright: Copyright © 2026 Cure Contributors
 electronVersion: '45.8.2'
 asar: true
+asarUnpack:
+  - out/main/dbWorker.js
+  - out/main/chunks/**
 compression: normal
 
 directories:
@@ -18,6 +21,8 @@ files:
 extraResources:
   - from: ../mobile/dist
     to: mobile-dist
+  - from: ../../packages/cli/dist
+    to: cli-dist
 
 afterPack: scripts/afterPack.mjs
 

@@ -1,5 +1,25 @@
+import fs from 'node:fs';
 import { Worker } from 'node:worker_threads';
 import path from 'node:path';
+
+/**
+ * Node `worker_threads` inside packaged Electron builds cannot boot worker entrypoints
+ * directly from inside a packed `app.asar` archive when sibling Rollup chunks are imported.
+ * When `electron-builder` unpacks `out/main/dbWorker.js` into `app.asar.unpacked`, rewrite
+ * the `app.asar` segment automatically while falling back cleanly in dev/Vitest.
+ */
+export function resolveWorkerScriptPath(
+  defaultPath = path.join(__dirname, 'dbWorker.js'),
+  existsSync: (candidate: string) => boolean = fs.existsSync
+): string {
+  if (/app\.asar[\\/]/i.test(defaultPath)) {
+    const unpackedCandidate = defaultPath.replace(/app\.asar([\\/])/i, 'app.asar.unpacked$1');
+    if (existsSync(unpackedCandidate)) {
+      return unpackedCandidate;
+    }
+  }
+  return defaultPath;
+}
 
 interface PendingJob {
   id: number;
@@ -29,9 +49,9 @@ export class SqlitePool {
   private closing = false;
   private closed = false;
 
-  constructor(dbPath: string, workerScript = path.join(__dirname, 'dbWorker.js')) {
+  constructor(dbPath: string, workerScript?: string) {
     this.dbPath = dbPath;
-    this.workerScript = workerScript;
+    this.workerScript = resolveWorkerScriptPath(workerScript);
   }
 
   private spawn(role: 'reader' | 'writer'): WorkerSlot {

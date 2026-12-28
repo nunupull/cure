@@ -280,13 +280,18 @@ export const DB_MIGRATIONS: Migration[] = [
         fts_rowid INTEGER NOT NULL
       ) WITHOUT ROWID, STRICT;`,
       `DELETE FROM search_fts
-        WHERE rowid NOT IN (
-          SELECT MAX(rowid) FROM search_fts GROUP BY leaf_id
-        );`,
-      `INSERT OR REPLACE INTO search_fts_map(leaf_id, fts_rowid)
+        WHERE leaf_id IS NULL
+           OR CAST(leaf_id AS TEXT) = ''
+           OR CAST(leaf_id AS TEXT) NOT IN (
+                SELECT id FROM leaves WHERE deleted_at_hlc IS NULL
+              )
+           OR rowid NOT IN (
+                SELECT MAX(rowid) FROM search_fts GROUP BY CAST(leaf_id AS TEXT)
+              );`,
+      `DELETE FROM search_fts_map;`,
+      `INSERT INTO search_fts_map(leaf_id, fts_rowid)
        SELECT CAST(leaf_id AS TEXT), rowid
-         FROM search_fts
-        WHERE leaf_id IS NOT NULL AND CAST(leaf_id AS TEXT) != '';`
+         FROM search_fts;`
     ]
   }
 ];

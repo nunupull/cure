@@ -57,12 +57,19 @@ for (const wsDir of workspaceDirs) {
   }
 }
 
-const desktopMainOut = path.join(ROOT, 'apps', 'desktop', 'out', 'main', 'index.js');
+const desktopMainDir = path.join(ROOT, 'apps', 'desktop', 'out', 'main');
+const desktopMainOut = path.join(desktopMainDir, 'index.js');
+const desktopWorkerOut = path.join(desktopMainDir, 'dbWorker.js');
 const mobileIndexOut = path.join(ROOT, 'apps', 'mobile', 'dist', 'index.html');
 const syncServerOut = path.join(ROOT, 'apps', 'sync-server', 'dist', 'index.mjs');
+const cliDistOut = path.join(ROOT, 'packages', 'cli', 'dist', 'index.mjs');
 check(
   fs.existsSync(desktopMainOut),
   'Missing apps/desktop/out/main/index.js — run `npm run build` before `npm run verify:release`.'
+);
+check(
+  fs.existsSync(desktopWorkerOut),
+  'Missing apps/desktop/out/main/dbWorker.js — run `npm run build` before `npm run verify:release`.'
 );
 check(
   fs.existsSync(mobileIndexOut),
@@ -72,6 +79,31 @@ check(
   fs.existsSync(syncServerOut),
   'Missing apps/sync-server/dist/index.mjs — run `npm run build` before `npm run verify:release`.'
 );
+check(
+  fs.existsSync(cliDistOut),
+  'Missing packages/cli/dist/index.mjs — run `npm run build` before `npm run verify:release`.'
+);
+
+function collectJsBundles(dir, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) collectJsBundles(full, out);
+    else if (ent.isFile() && /\.(?:js|mjs|cjs)$/i.test(ent.name)) out.push(full);
+  }
+  return out;
+}
+
+const unbundledWorkspaceImportRe =
+  /\brequire\(\s*["']@cure\/|\bfrom\s+["']@cure\/|\bimport\(\s*["']@cure\//;
+for (const bundleFile of collectJsBundles(desktopMainDir)) {
+  const bundleSrc = fs.readFileSync(bundleFile, 'utf8');
+  const relBundle = path.relative(ROOT, bundleFile).replace(/\\/g, '/');
+  check(
+    !unbundledWorkspaceImportRe.test(bundleSrc),
+    `Unbundled @cure/* workspace import detected in ${relBundle} — add package to externalizeDeps.exclude in apps/desktop/electron.vite.config.ts so packaged app.asar does not throw ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING.`
+  );
+}
 
 const requiredDocs = ['AGENTS.md', 'ROADMAP.md', 'CHANGELOG.md', 'BACKLOG.md', 'RELEASE.md', 'docs/ENGINEERING_CONSTITUTION.md'];
 for (const doc of requiredDocs) {
@@ -92,6 +124,16 @@ if (fs.existsSync(changelogPath)) {
   check(
     Boolean(firstHeading && firstHeading[1] === version),
     `Latest CHANGELOG.md version (${firstHeading?.[1] ?? 'none'}) !== package.json (${version})`
+  );
+}
+
+const siteIndexPath = path.join(ROOT, 'site', 'index.html');
+if (fs.existsSync(siteIndexPath)) {
+  const siteHtml = fs.readFileSync(siteIndexPath, 'utf8');
+  const swVerMatch = /"softwareVersion"\s*:\s*"([^"]+)"/.exec(siteHtml);
+  check(
+    Boolean(swVerMatch && swVerMatch[1] === version),
+    `site/index.html softwareVersion (${swVerMatch?.[1] ?? 'none'}) !== package.json (${version})`
   );
 }
 
@@ -117,7 +159,8 @@ const forbiddenPatterns = [
     name: 'Personal OS home path',
     re: /(?:[A-Za-z]:[\\/]Users[\\/](?!Public\b|Default\b|All Users\b|runneradmin\b|YourName\b|username\b|user\b)[A-Za-z0-9._-]+|\/Users\/(?!Shared\b|runner\b|username\b|user\b)[A-Za-z0-9._-]+)/i
   },
-  { name: 'Disallowed third-party product name', re: new RegExp('hepta' + 'base', 'i') }
+  { name: 'Disallowed third-party product name', re: new RegExp('hepta' + 'base', 'i') },
+  { name: 'Disallowed private project name', re: new RegExp('qing' + 'lan', 'i') }
 ];
 
 try {

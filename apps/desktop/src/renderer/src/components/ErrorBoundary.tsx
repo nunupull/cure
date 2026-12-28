@@ -68,34 +68,34 @@ export class ErrorBoundary extends Component<Props, State> {
     }
 
     return (
-      <div className="flex min-h-screen items-center justify-center bg-paper p-6 text-ink">
-        <div className="w-full max-w-lg rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-elevated,var(--paper))] p-6 shadow-sm">
-          <h2 className="text-base font-semibold text-ink">界面渲染出现异常</h2>
-          <p className="mt-2 break-words text-sm text-ink-muted">
-            本地数据库与文稿内容未受影响。你可以尝试恢复当前视图，或复制脱敏后的诊断信息用于排查。
+      <div className="flex min-h-screen items-center justify-center bg-paper p-[24px] text-ink">
+        <div className="w-full max-w-[520px] rounded-[16px] border border-[var(--hairline-strong)] bg-[var(--surface-elevated,var(--surface-paper))] p-[20px]">
+          <h2 className="text-[16px] leading-[24px] font-semibold text-ink">界面渲染出现异常</h2>
+          <p className="mt-[8px] break-words text-[13px] leading-[20px] text-ink-secondary">
+            本地数据库与文稿内容未受影响。你可以恢复当前视图，或复制脱敏诊断文本。
           </p>
-          <pre className="mt-3 max-h-40 overflow-auto rounded border border-[var(--hairline)] bg-paper p-2.5 font-mono text-xs text-ink-muted">
+          <pre className="mt-[12px] max-h-[160px] overflow-auto rounded-[8px] border border-[var(--hairline)] bg-paper p-[10px] font-mono text-[12px] leading-[18px] text-ink-secondary">
             {redactDiagnostic(this.state.errorMessage)}
           </pre>
-          <div className="mt-4 flex flex-wrap gap-2">
+          <div className="mt-[16px] flex flex-wrap gap-[8px]">
             <button
               type="button"
               onClick={this.handleReload}
-              className="rounded border border-[var(--hairline-strong)] px-3 py-1.5 text-sm text-ink hover:bg-black/5"
+              className="rounded-[8px] border border-[var(--hairline-strong)] bg-paper px-[12px] py-[6px] text-[13px] leading-[20px] font-medium text-ink transition-colors hover:bg-sunken"
             >
               重新加载视图
             </button>
             <button
               type="button"
               onClick={() => void this.handleCopy()}
-              className="rounded border border-[var(--hairline-strong)] px-3 py-1.5 text-sm text-ink hover:bg-black/5"
+              className="rounded-[8px] border border-[var(--hairline-strong)] bg-paper px-[12px] py-[6px] text-[13px] leading-[20px] text-ink transition-colors hover:bg-sunken"
             >
               {this.state.copied ? '已复制脱敏诊断信息' : '复制脱敏诊断信息'}
             </button>
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="rounded border border-[var(--hairline-strong)] px-3 py-1.5 text-sm text-ink-muted hover:text-ink"
+              className="rounded-[8px] border border-[var(--hairline)] px-[12px] py-[6px] text-[13px] leading-[20px] text-ink-secondary transition-colors hover:bg-sunken hover:text-ink"
             >
               刷新整个窗口
             </button>

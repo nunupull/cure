@@ -2,6 +2,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
+import { tokenizeForFts } from '@cure/core';
 import { DB_MIGRATIONS } from './migrations';
 
 interface WorkerInit {
@@ -55,6 +56,64 @@ function normalizeRow(row: unknown): Record<string, unknown> {
     return Object.assign({}, row as Record<string, unknown>);
   }
   return {};
+}
+
+/**
+ * Fast writer-open Schema v6 count & PK-coverage invariant check:
+ * ensures `COUNT(search_fts) === COUNT(search_fts_map) === COUNT(active leaves)` and
+ * every non-deleted leaf has a `search_fts_map` entry. Rebuilds idempotently on drift.
+ */
+export function reconcileSearchFtsIndex(instance: DatabaseSync): boolean {
+  const ftsCount = Number(
+    (instance.prepare('SELECT COUNT(*) AS cnt FROM search_fts').get() as { cnt?: number } | undefined)?.cnt ?? 0
+  );
+  const mapCount = Number(
+    (instance.prepare('SELECT COUNT(*) AS cnt FROM search_fts_map').get() as { cnt?: number } | undefined)?.cnt ?? 0
+  );
+  const activeLeaves = Number(
+    (
+      instance
+        .prepare('SELECT COUNT(*) AS cnt FROM leaves WHERE deleted_at_hlc IS NULL')
+        .get() as { cnt?: number } | undefined
+    )?.cnt ?? 0
+  );
+  const missingRow = instance
+    .prepare(
+      `SELECT 1 AS hit
+         FROM leaves l
+         LEFT JOIN search_fts_map m ON m.leaf_id = l.id
+        WHERE l.deleted_at_hlc IS NULL AND m.leaf_id IS NULL
+        LIMIT 1`
+    )
+    .get() as { hit?: number } | undefined;
+
+  if (ftsCount === mapCount && mapCount === activeLeaves && !missingRow?.hit) {
+    return false;
+  }
+
+  const rows = instance
+    .prepare('SELECT id, title, plain_text FROM leaves WHERE deleted_at_hlc IS NULL')
+    .all() as Array<{ id: string; title: string; plain_text: string }>;
+
+  instance.exec('BEGIN IMMEDIATE');
+  try {
+    instance.exec('DELETE FROM search_fts;');
+    instance.exec('DELETE FROM search_fts_map;');
+    const insertFts = instance.prepare('INSERT INTO search_fts(leaf_id, title, body) VALUES (?, ?, ?)');
+    const insertMap = instance.prepare(
+      'INSERT INTO search_fts_map(leaf_id, fts_rowid) VALUES (?, last_insert_rowid())'
+    );
+    for (const r of rows) {
+      const leafId = String(r.id);
+      insertFts.run(leafId, tokenizeForFts(String(r.title ?? '')), tokenizeForFts(String(r.plain_text ?? '')));
+      insertMap.run(leafId);
+    }
+    instance.exec('COMMIT');
+  } catch (err) {
+    instance.exec('ROLLBACK');
+    throw err;
+  }
+  return true;
 }
 
 export async function openAndMigrateDatabase(
@@ -130,6 +189,7 @@ export async function openAndMigrateDatabase(
         throw err;
       }
     }
+    reconcileSearchFtsIndex(instance);
   } else {
     instance.exec(`
       PRAGMA busy_timeout = 5000;

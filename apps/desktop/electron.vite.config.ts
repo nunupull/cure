@@ -31,7 +31,7 @@ export default defineConfig({
   main: {
     build: {
       externalizeDeps: {
-        exclude: ['@cure/core', '@cure/sync-protocol']
+        exclude: ['@cure/core', '@cure/sync-protocol', '@cure/design-tokens']
       },
       rollupOptions: {
         external: ['node:sqlite'],

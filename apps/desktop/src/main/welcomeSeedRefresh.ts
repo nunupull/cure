@@ -3,10 +3,11 @@
  */
 
 import crypto from 'node:crypto';
-import { createWelcomeSeed, tokenizeForFts } from '@cure/core';
+import { createWelcomeSeed } from '@cure/core';
 import type { SqlitePool } from './db/pool';
+import { buildUpsertSearchFtsStmts } from './db/searchFtsHelper';
 
-export const WELCOME_SEED_VERSION = '5';
+export const WELCOME_SEED_VERSION = '6';
 
 export async function refreshUntouchedLegacyWelcomeSeed(
   db: SqlitePool,
@@ -41,6 +42,7 @@ export async function refreshUntouchedLegacyWelcomeSeed(
 
   const legacyFolioTitles: Record<string, Set<string>> = {
     'folio-intro': new Set([
+      '01 · 空间思考，笔记成稿',
       '一、理念：空间与长文的统一',
       '一、无限白板与长文',
       '一、无限白板与笔记',
@@ -48,6 +50,7 @@ export async function refreshUntouchedLegacyWelcomeSeed(
       '一、核心玩法：白板、笔记与万能素材'
     ]),
     'folio-craft': new Set([
+      '02 · 秩序、工作区与上手体验',
       '二、编次与日常顺手度',
       '二、文脉与快捷键',
       '二、排序规则与快捷键',
@@ -74,11 +77,11 @@ export async function refreshUntouchedLegacyWelcomeSeed(
   }
 
   const legacyLeafMatchers: Record<string, RegExp> = {
-    'leaf-welcome-1': /^#{1,3}\s*(散则为笺，聚则为卷|在白板上理清思路|白板与笔记同步|四视图实时同步)/,
-    'leaf-welcome-2': /^#{1,3}\s*(改一处，处处零延迟同步|一处修改，各视图实时同步|任意内容都能放进白板|任意文件与链接)/,
-    'leaf-welcome-aside': /^(\*\*)?(设计注记|眉批示例|侧边旁注说明|旁注卡片)(\*\*)?/,
-    'leaf-welcome-3': /^#{1,3}\s*(文脉与双模排序|顺序线与双模排序|排序与连线|连线、分组与笔记排序)/,
-    'leaf-welcome-4': /^#{1,3}\s*(快捷键与手势速览|细节与快捷键|快捷键与操作速览|常用操作|快捷键、多视图工作区与本地同步)/
+    'leaf-welcome-1': /^#{1,3}\s*(一张画布，四种视角|散则为笺，聚则为卷|在白板上理清思路|白板与笔记同步|四视图实时同步)/,
+    'leaf-welcome-2': /^#{1,3}\s*(文字、图片、公式与引用|改一处，处处零延迟同步|一处修改，各视图实时同步|任意内容都能放进白板|任意文件与链接)/,
+    'leaf-welcome-aside': /^(\*\*)?(旁注锚定正文|设计注记|眉批示例|侧边旁注说明|旁注卡片)(\*\*)?/,
+    'leaf-welcome-3': /^#{1,3}\s*(顺序线与分组框|文脉与双模排序|顺序线与双模排序|排序与连线|连线、分组与笔记排序)/,
+    'leaf-welcome-4': /^#{1,3}\s*(导入、导出与多端同步|快捷键与手势速览|细节与快捷键|快捷键与操作速览|常用操作|快捷键、多视图工作区与本地同步)/
   };
   const leafRows = await db.queryOnWriter<{ id: string; content_md: string }>(
     `SELECT id, content_md FROM leaves
@@ -113,14 +116,7 @@ export async function refreshUntouchedLegacyWelcomeSeed(
           sql: 'DELETE FROM yjs_updates WHERE leaf_id = ?',
           params: [row.id]
         },
-        {
-          sql: 'DELETE FROM search_fts WHERE leaf_id = ?',
-          params: [row.id]
-        },
-        {
-          sql: 'INSERT INTO search_fts(leaf_id, title, body) VALUES (?, ?, ?)',
-          params: [row.id, tokenizeForFts(next.title), tokenizeForFts(next.plainText)]
-        }
+        ...buildUpsertSearchFtsStmts(row.id, next.title, next.plainText)
       );
     }
   }
@@ -166,10 +162,7 @@ export async function refreshUntouchedLegacyWelcomeSeed(
               pgLeaf.createdAt, pgLeaf.updatedAt, pgLeaf.deletedAtHlc
             ]
           },
-          {
-            sql: 'INSERT INTO search_fts(leaf_id, title, body) VALUES (?, ?, ?)',
-            params: [pgLeaf.id, tokenizeForFts(pgLeaf.title), tokenizeForFts(pgLeaf.plainText)]
-          }
+          ...buildUpsertSearchFtsStmts(pgLeaf.id, pgLeaf.title, pgLeaf.plainText)
         );
       }
       const existingPgPlace = await db.queryOnWriter<{ id: string }>(
@@ -322,10 +315,7 @@ export async function ensureVaultSeeded(db: SqlitePool): Promise<void> {
           l.createdAt, l.updatedAt, l.deletedAtHlc
         ]
       },
-      {
-        sql: 'INSERT INTO search_fts(leaf_id, title, body) VALUES (?, ?, ?)',
-        params: [l.id, tokenizeForFts(l.title), tokenizeForFts(l.plainText)]
-      }
+      ...buildUpsertSearchFtsStmts(l.id, l.title, l.plainText)
     ]),
     {
       sql: `INSERT INTO desks(id, title, flow_mode, parent_desk_id, viewport_json, created_at, updated_at, deleted_at_hlc)
