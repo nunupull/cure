@@ -1,6 +1,23 @@
 # CHANGELOG.md
 
-本项目遵循语义化版本规范：向后兼容的缺陷修复递增修订号（如 `0.1.1`），向后兼容的体验或能力增强递增次版本号（如 `0.7.0`），涉及不兼容存储协议变更时递增主版本号（如 `1.0.0`）。
+本项目遵循语义化版本规范：向后兼容的缺陷修复递增修订号（如 `0.1.1`），向后兼容的体验或能力增强递增次版本号（如 `0.8.0`），涉及不兼容存储协议变更时递增主版本号（如 `1.0.0`）。
+
+## [0.8.0] - 2026-12-28
+
+### 四款人类调校纸墨基底、无闪烁首屏水合与全色域 WCAG / APCA 视觉体系
+- **四款纸墨基底与明暗八矩阵色盘（`@cure/design-tokens`、`apps/desktop`、`apps/mobile`）**：在默认「宣纸与松烟」（`xuan`）基础上，新增「亚麻与深松」（`linen`）、「钛瓷与峡湾」（`porcelain`）与「洞石与群青」（`travertine`）共 4 套纸墨基底 × 浅色 / 深色 `8` 组 OKLCH 色彩矩阵。升级 `verify-tokens.mjs` 同时校验 100% sRGB 色域边界、WCAG 2.1 AA+/AAA 对比度与 APCA-W3 感知亮度差（`|Lc| >= 75` 正文、`>= 55` 辅助文字与强调色，修正此前暗色模式 `--ink-muted` 在 APCA 下感知对比偏低的问题）。
+- **本色光学阴影耦合与双端零闪烁首帧注入（`tokens.css`、`paperStocks.ts`、`index.html`）**：通过 `color-mix(in oklch, var(--shadow-base) ..., transparent)` 将卡片、浮层与弹窗阴影色相自动耦合至当前纸墨主墨色（Bezold-Brücke 阴影和谐），消除冷色钛瓷或植物亚麻纸面出现暖棕浑浊阴影的违和感；新增 `@cure/design-tokens/paper-stocks` 单一真源（`PAPER_STOCKS`、`PAPER_STOCK_CHROME_HEX`），在桌面端与 Android 端 `index.html` 首帧绘制前同步读取 `cure:theme`、`cure:paper-stock`、`cure:reading-voice` 与 `cure:reading-scale` 并写入顶层背景色及 Android `@capacitor/status-bar` 原生状态栏色值。
+
+### 模块化中英混排字体规范、全界面 `>= 12px` 字号护栏与双遍旁注避让算法
+- **消除全部 17 处嵌套 `< 12px` 计算字号陷阱与三声部三字阶阅读系统（`tokens.css`、`base.css`、`styles.css`、`editorAcademic.css`）**：引入带硬下限保护的派生字号变量（`--type-code: max(12px, 0.875em)`、`--type-pre: max(12px, 0.86em)`、`--type-table: max(12px, 0.92em)`、`--type-quote: max(12px, 0.94em)`、`--type-chip: max(12px, 0.88em)`），彻底消除桌面与手机端侧栏旁注、表格代码、引用块代码及提示块代码因多层 `em` 连乘跌破 `12px`（原最低 `9.52px`）的问题；新增三种阅读声部（「现代无衬线」`sans`、「书刊衬线」`serif`、「中英混排」`mixed`——西文 Newsreader 衬线配中文黑体）与三档阅读字阶（「紧凑 / 标准 / 舒展」），正文行宽 `--measure`（`600 / 640 / 700px`）随字阶成比例自适应。
+- **中日韩排版韵律细节与导出器中文等宽字体补齐（`manuscriptExport.ts`、`manuscriptClientExport.ts`、`manuscriptClientDocx.ts`、`sandbox.ts`）**：将标题负字距（`-0.015em`）严格限定于 `:lang(en)` 西文语境，中文标题保持 `0` 字距不挤字；将 `overflow-wrap: anywhere` 收敛为 `overflow-wrap: break-word` 配合 `line-break: strict`、`hanging-punctuation: first allow-end` 与 `text-wrap: balance / pretty`（消除空白白板引导卡片出现单字孤行折行）；为表格单元格、有序列表序号、页码定位与统计读数全面开启 `tabular-nums` 等宽数字；为行内 `code` / `kbd` 增加 `line-height: 1` 与 `box-decoration-break: clone` 防止相邻列表行边框碰撞，升级自定义矢量任务复选框，并在原生 `.pdf` / `.html` / `.docx` 导出器与交互沙盒的 `monospace` 字体栈前补齐中文黑体回退，消除导出文档行内中文代码退化为点阵新宋体的问题。
+- **双遍无碰撞页边旁注排版器与零冗余手稿 `Aa` 弹出层（`flow.ts`、`ManuscriptView.tsx`、`ManuscriptAppearancePopover.tsx`）**：将 `solveMarginaliaLayoutDetailed` 升级为「正向推挤 + 基于正文底边 `bottomLimit` 反向回拉」双遍碰撞求解，并将求解底边同步赋给旁注栏 `minHeight`，解决文末密集旁注向下溢出参考文献区或被滚动容器裁切的问题；在连续笔记顶栏新增克制的 `Aa` 纸墨与排版弹出层（仅四行同心分段开关，零灰色说明废话），并在 `Ctrl+K` 命令面板与设置中心同步提供切换入口。
+
+### 同心圆角几何、去装饰化功能微原语、计算几何二维应用图标与 Android 平板精修
+- **`4px` 网格同心圆角阶梯、功能态微原语与侧栏信息减法（`components/desk/*`、`SectorStateRing.tsx`、`LeafInspectorDrawer.tsx`）**：统一 `--radius-xs/sm/md/lg/xl` 为 `4 / 8 / 12 / 16 / 20px` 阶梯，按 `R_outer = R_inner + Padding` 校准工具栏（外 `12px` 内边距 `4px` -> 内按钮 `8px`）、分段切换器（外 `8px` 内边距 `3px` -> 内滑块 `5px`）、卡片媒体框与命令面板圆角；新增 `15px` 奇数像素对齐的 `SectorStateRing` 扇形进度环（直观表达收件/笔记/草稿/定稿四态）、`6px` 光学状态点 `.ui-telemetry-dot` 与 `12px` 等宽协议铭牌 `.ui-protocol-badge`，全界面 Lucide 线性图标统一锁定 `strokeWidth={1.65}`，子白板微缩星图开启 `vectorEffect="non-scaling-stroke"`，知识图谱与远景画布支持随纸墨切换实时采样重绘；移除卡片详情抽屉空反链/空提及下的三段灰色说明文字，折叠为单行紧凑计数摘要，并对设置面板长本地路径启用中间省略号格式化（`formatMiddleEllipsisPath`）。
+- **计算几何二维主图标与 Android 13–15 单色自适应图标（`apps/desktop/build/icon.*`、`CureLogo.tsx`、`site/icon.svg`、`ic_launcher_*.xml`）**：淘汰原先在深浅任务栏对比度不足且 `24px` 下缝隙仅 `0.75px` 的旧图标，采用基于双闭合路径编译并通过 `#2A3752` 深灰蓝与 `#EEF2F8` 浅灰任务栏双盲测试的黄金互锁双卡标志（朱砂印 `#D9483B` 与琥珀卷宗 `#F59E0B`，保留 `11.5%` 负空间呼吸槽，零底板外框），同步更新桌面 `4x` 超采样 7 帧 `icon.ico`、应用内标志、网站图标及 Android 自适应前景层与 Android 13+ `<monochrome>` 主题单色图标层。
+- **Android 平板分屏细节修复、触控音频进度轨与展示站编辑部改版（`apps/mobile`、`site/index.html`、`social-preview.png`）**：修复平板双栏分屏下右侧旁注书签贴靠中缝分割线（改为锚定卡片右书脊并预留 `>= 10px` 安全呼吸间距）及章节刻度条 `fixed` 定位漂移至右栏画布的问题；空间全景画布默认隐藏顶部常驻提示胶囊（仅在长按拖拽激活时浮现）并铺设 `18px` 坐标点阵纸纹；速记模板横条补充右侧渐隐遮罩，`MobileAudioPlayer` 升级为 `44px` 触控进度轨配 `VOICE` 铭牌（正式签名 `Cure-Android-0.8.0.apk` 体积 **`5.00 MiB`**，`versionCode 8`，首屏入口脚本 `73.52 kB`）；在线展示站 `site/index.html` 升级为 `54:46` 不对称展台与 `17px/1.75` `34em` 中文书刊排版，内置四款纸墨与三种阅读声部实时切换预览，并同步更新 `1280×640` `docs/images/social-preview.png`（全仓 `362` 个生产源码文件 `>800L = 0`，全部 UI `.tsx <= 497L`）。
+- **数据兼容性**：本次升级聚焦纯视觉架构、排版规范与交互几何细节，未改动任何 SQLite 表结构（保持 Schema v5）、同步协议或 `.curebak` 归档格式，从任意历史版本直接覆盖安装即可平滑升级。
 
 ## [0.7.0] - 2026-12-28
 

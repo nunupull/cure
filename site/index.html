@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN" data-theme="light" data-paper="xuan" data-voice="serif">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -26,33 +26,25 @@
         "alternateName": "Cure 本地优先二维白板与连续长文实时同步写作软件",
         "applicationCategory": "ProductivityApplication",
         "operatingSystem": "Windows 10/11 (Electron), Android Native APK, Mobile & Web PWA, Serverless S3 / R2 / MinIO, WebDAV & Docker Self-Hosted Sync",
-        "softwareVersion": "0.7.0",
+        "softwareVersion": "0.8.0",
         "url": "https://nunupull.github.io/cure/",
         "downloadUrl": "https://github.com/nunupull/cure/releases/latest",
         "installUrl": "https://github.com/nunupull/cure/releases/latest",
         "codeRepository": "https://github.com/nunupull/cure",
         "license": "https://opensource.org/licenses/MIT",
         "isAccessibleForFree": true,
-        "offers": {
-          "@type": "Offer",
-          "price": "0",
-          "priceCurrency": "USD"
-        },
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
         "screenshot": "https://nunupull.github.io/cure/social-preview.png",
-        "description": "Open-source local-first spatial whiteboard, interactive knowledge graph (Ctrl+5), and continuous long-form manuscript writer built on Node 24 built-in node:sqlite WAL and Yjs CRDT, featuring built-in research board and slash card templates, a 5-way unified lossless academic Yjs block editor (ProseMirror AST Ctrl+Shift+Enter card split, GFM tables, offline KaTeX/MathML math, callouts, live ![[Card#Section]] transclusion, BibTeX/RIS @citekey citations with GB/T 7714 & APA 7 bibliography), 60fps manuscript outline drag-reorder, PDF getOutline() TOC sidebar and fit presets, CSP-locked offscreen MathML .pdf, native OOXML Word .docx, vector whiteboard/graph .svg and .bib export, streaming CUREBAK2 AES-256-GCM encrypted .curebak backups and daily rolling auto-backup, a streaming Prefix-Cached BYOK AI literature assistant, a 4.98 MiB signed native Android APK with >=768px tablet split-pane and 5-color PDF highlight authoring, serverless S3/R2/MinIO and append-only WebDAV auto-sync with automatic 30-batch checkpoints & end-to-end E2EE keyring rotation, and a multi-arch GHCR single-container Docker self-hosted sync server.",
+        "description": "Open-source local-first spatial whiteboard, interactive knowledge graph (Ctrl+5), and continuous long-form manuscript writer built on Node 24 built-in node:sqlite WAL and Yjs CRDT, featuring four OKLCH APCA-verified paper stocks (Xuan, Linen, Porcelain, Travertine) across light and dark modes, three CJK-Latin reading voices and modular typography scales, two-pass Tufte marginalia collision solving, a 5-way unified lossless academic Yjs block editor (ProseMirror AST Ctrl+Shift+Enter card split, GFM tables, offline KaTeX/MathML math, callouts, live ![[Card#Section]] transclusion, BibTeX/RIS @citekey citations with GB/T 7714 & APA 7 bibliography), 60fps manuscript outline drag-reorder, PDF getOutline() TOC sidebar, CSP-locked offscreen MathML .pdf, native OOXML Word .docx, vector whiteboard/graph .svg and .bib export, CUREBAK2 AES-256-GCM encrypted .curebak backups, a streaming Prefix-Cached BYOK AI literature assistant, a signed native Android APK with >=768px tablet split-pane, serverless S3/R2/MinIO and append-only WebDAV auto-sync with E2EE keyring rotation, and a multi-arch GHCR single-container Docker self-hosted sync server.",
         "featureList": [
-          "Five live synchronized projections (Whiteboard with built-in research templates, quick-connect ports & vector .svg/.png poster export, Split View, Continuous Manuscript with 60fps outline drag-reorder, Mind Map, and Ctrl+5 60fps Global & 2-Hop Knowledge Graph with edge filters & .svg/.png export)",
+          "Five live synchronized projections (Whiteboard with built-in research templates, quick-connect ports & vector .svg/.png poster export, Split View, Continuous Manuscript with two-pass Tufte marginalia & 60fps outline drag-reorder, Mind Map, and Ctrl+5 60fps Global & 2-Hop Knowledge Graph)",
+          "Four OKLCH APCA-verified paper stocks (Xuan, Linen, Porcelain, Travertine) in light and dark modes, three CJK-Latin reading voices (Sans, Serif, Mixed), and modular >=12px floor-guarded typography scales",
           "5-way unified lossless academic Yjs block editor across Desktop, Android, LAN, AI tools, and CLI (ProseMirror AST Ctrl+Shift+Enter causal split, / academic card templates, GFM tables, offline KaTeX/MathML math, cure-blob:// images, 5 callout types, live ![[Card#Section]] transclusion, and BibTeX/RIS @citekey citations)",
           "PDF reader with collapsible getOutline() TOC sidebar, fit-width/fit-page/single-page modes, two-column academic smart selection, 2x DPR area figure snipping with local WinRT OCR captions, full-corpus source_fts search, and streaming Prefix-Cached BYOK AI assistant grounded in PDF page citations",
-          "Signed 4.98 MiB native Android APK (Android 11-15 camera/backup/>2 MiB streaming hardened) and offline-first mobile PWA (@cure/mobile) with >=768px tablet/foldable split-pane, 5-color PDF highlight annotation authoring & TOC, 1-tap card templates, 1x/1.5x/2x voice player, safe cache manager, and 60fps pinch-zoom 3-page LRU offline PDF reader",
-          "Four auto-sync modes: LAN QR bridge, serverless S3 / Cloudflare R2 / MinIO / Aliyun OSS, conflict-free WebDAV (O(1) heads/ idle poll + automatic 30-batch remote checkpoints + end-to-end multi-epoch E2EE keyring rotation), and multi-arch GHCR Docker server (?token=[REDACTED], 8/min login rate limit, password rotation, hot backup, gc-blobs, /stats)",
-          "Offline searchable MathML .pdf, Word .docx (native OOXML <w:tbl> tables & footnotes), BibTeX .bib, print-ready .html, .zip, streaming Markdown folder importer, CUREBAK2 AES-256-GCM encrypted .curebak archives, daily rolling auto-backup, history-safe Orphan Blob GC, and @cure/cli (backup/verify/restore/export/import/gc)"
+          "Signed native Android APK (Android 11-15 hardened, adaptive & monochrome launcher icon) and offline-first mobile PWA (@cure/mobile) with >=768px tablet/foldable split-pane, 5-color PDF highlight annotation authoring & TOC, 1-tap card templates, voice player, and 60fps pinch-zoom 3-page LRU offline PDF reader",
+          "Four auto-sync modes (LAN QR bridge, serverless S3 / Cloudflare R2 / MinIO / Aliyun OSS, conflict-free WebDAV with automatic 30-batch checkpoints & multi-epoch E2EE keyring rotation, and multi-arch GHCR Docker server) plus offline searchable MathML .pdf, Word .docx, BibTeX .bib, .html, .zip, and CUREBAK2 AES-256-GCM .curebak archives"
         ],
-        "author": {
-          "@type": "Person",
-          "name": "nunupull",
-          "url": "https://github.com/nunupull"
-        }
+        "author": { "@type": "Person", "name": "nunupull", "url": "https://github.com/nunupull" }
       },
       {
         "@type": "FAQPage",
@@ -62,7 +54,7 @@
             "name": "How does Cure project a 2D spatial whiteboard into a continuous Markdown manuscript?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Red sequence connectors form an explicit directed graph projected live into ordered manuscript sections while blue reference links appear as margin notes; edits in either view mutate the same shared Yjs Y.Doc."
+              "text": "Red sequence connectors form an explicit directed graph projected live into ordered manuscript sections while blue reference links appear as two-pass collision-solved margin notes; edits in either view mutate the same shared Yjs Y.Doc."
             }
           },
           {
@@ -95,543 +87,272 @@
   }
   </script>
   <style>
-    @font-face {
-      font-family: "Newsreader";
-      src: url("./fonts/newsreader-normal.woff2") format("woff2");
-      font-weight: 200 800;
-      font-style: normal;
-      font-display: swap;
-    }
-    @font-face {
-      font-family: "Newsreader";
-      src: url("./fonts/newsreader-italic.woff2") format("woff2");
-      font-weight: 200 800;
-      font-style: italic;
-      font-display: swap;
-    }
-    @font-face {
-      font-family: "IBM Plex Sans";
-      src: url("./fonts/ibm-plex-sans-normal.woff2") format("woff2");
-      font-weight: 300 700;
-      font-style: normal;
-      font-display: swap;
-    }
-    @font-face {
-      font-family: "JetBrains Mono";
-      src: url("./fonts/jetbrains-mono-normal.woff2") format("woff2");
-      font-weight: 400 700;
-      font-style: normal;
-      font-display: swap;
-    }
+    @font-face { font-family: "Newsreader"; src: url("./fonts/newsreader-normal.woff2") format("woff2"); font-weight: 200 800; font-style: normal; font-display: swap; }
+    @font-face { font-family: "Newsreader"; src: url("./fonts/newsreader-italic.woff2") format("woff2"); font-weight: 200 800; font-style: italic; font-display: swap; }
+    @font-face { font-family: "IBM Plex Sans"; src: url("./fonts/ibm-plex-sans-normal.woff2") format("woff2"); font-weight: 300 700; font-style: normal; font-display: swap; }
+    @font-face { font-family: "JetBrains Mono"; src: url("./fonts/jetbrains-mono-normal.woff2") format("woff2"); font-weight: 400 700; font-style: normal; font-display: swap; }
 
     :root,
     html[data-theme="light"] {
-      --canvas: #F3EFE6;
-      --shell: #F7F4EC;
-      --paper: #FCFBF7;
-      --recess: #EAE4D7;
-      --ink: #25221E;
-      --ink-2: #4D473F;
-      --muted: #70695F;
-      --seal: #B42E24;
-      --seal-soft: rgba(180, 46, 36, 0.08);
-      --indigo: #2B5B84;
-      --indigo-soft: rgba(43, 91, 132, 0.08);
-      --rule: rgba(37, 34, 30, 0.10);
-      --rule-strong: rgba(37, 34, 30, 0.20);
-      --dot: rgba(37, 34, 30, 0.19);
+      color-scheme: light;
+      --recess: oklch(0.936 0.012 82);
+      --canvas: oklch(0.954 0.011 84);
+      --shell: oklch(0.971 0.008 84);
+      --paper: oklch(0.990 0.005 86);
+      --ink: oklch(0.250 0.011 68);
+      --ink-2: oklch(0.395 0.012 72);
+      --muted: oklch(0.510 0.010 76);
+      --on-seal: oklch(0.990 0.005 86);
+      --seal: oklch(0.490 0.162 26);
+      --indigo: oklch(0.460 0.102 248);
+      --seal-soft: color-mix(in oklch, var(--seal) 11%, transparent);
+      --indigo-soft: color-mix(in oklch, var(--indigo) 12%, transparent);
+      --rule: color-mix(in oklch, var(--ink) 10%, transparent);
+      --rule-strong: color-mix(in oklch, var(--ink) 18%, transparent);
+      --dot: color-mix(in oklch, var(--ink) 20%, transparent);
+      --shadow-ink: color-mix(in oklch, var(--ink) 55%, black);
+      /* WP-03 5-layer parabolic Bezold-Brucke ink shadow */
+      --parabolic-shadow:
+        0 0 0 1px color-mix(in oklch, var(--ink) 8%, transparent),
+        0 1px 1px 0 color-mix(in oklch, var(--shadow-ink) 4%, transparent),
+        0 3px 6px 0 color-mix(in oklch, var(--shadow-ink) 5%, transparent),
+        0 11px 11px 0 color-mix(in oklch, var(--shadow-ink) 4.5%, transparent),
+        0 25px 15px 0 color-mix(in oklch, var(--shadow-ink) 3%, transparent),
+        0 44px 18px 0 color-mix(in oklch, var(--shadow-ink) 1.5%, transparent);
       --leaf-shadow:
-        0 0 0 1px rgba(37, 34, 30, 0.08),
-        0 2px 6px rgba(37, 34, 30, 0.05),
-        0 14px 28px -10px rgba(37, 34, 30, 0.08);
-      --font-serif: "Newsreader", "Noto Serif SC", Georgia, serif;
-      --font-sans: "IBM Plex Sans", "Noto Sans SC", "Segoe UI Variable Text", "PingFang SC", "Microsoft YaHei UI", sans-serif;
-      --font-mono: "JetBrains Mono", Consolas, "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", monospace;
+        0 0 0 1px color-mix(in oklch, var(--ink) 9%, transparent),
+        0 1px 2px color-mix(in oklch, var(--shadow-ink) 6%, transparent),
+        0 6px 16px -4px color-mix(in oklch, var(--shadow-ink) 6%, transparent);
+      --font-sans: "IBM Plex Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", "Noto Sans SC", sans-serif;
+      --font-serif: "Newsreader", "Songti SC", "Noto Serif CJK SC", "Noto Serif SC", Georgia, serif;
+      --font-mixed: "Newsreader", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", "Noto Sans SC", sans-serif;
+      --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, "Noto Sans CJK SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", monospace;
+      --font-reading: var(--font-serif);
+      --font-heading: var(--font-serif);
     }
 
     html[data-theme="dark"] {
-      --canvas: #1B1A18;
-      --shell: #21201D;
-      --paper: #27272A;
-      --recess: #2F2F33;
-      --ink: #EDE9DF;
-      --ink-2: #C7C2B6;
-      --muted: #938D81;
-      --seal: #E05A4E;
-      --seal-soft: rgba(224, 90, 78, 0.14);
-      --indigo: #70A8D8;
-      --indigo-soft: rgba(112, 168, 216, 0.13);
-      --rule: rgba(237, 233, 223, 0.10);
-      --rule-strong: rgba(237, 233, 223, 0.22);
-      --dot: rgba(237, 233, 223, 0.16);
+      color-scheme: dark;
+      --recess: oklch(0.162 0.005 72);
+      --canvas: oklch(0.190 0.006 72);
+      --shell: oklch(0.222 0.005 72);
+      --paper: oklch(0.256 0.007 255);
+      --ink: oklch(0.925 0.009 85);
+      --ink-2: oklch(0.858 0.009 84);
+      --muted: oklch(0.748 0.008 82);
+      --on-seal: oklch(0.145 0.005 72);
+      --seal: oklch(0.762 0.130 30);
+      --indigo: oklch(0.760 0.092 240);
+      --seal-soft: color-mix(in oklch, var(--seal) 16%, transparent);
+      --indigo-soft: color-mix(in oklch, var(--indigo) 16%, transparent);
+      --rule: color-mix(in oklch, var(--ink) 11%, transparent);
+      --rule-strong: color-mix(in oklch, var(--ink) 20%, transparent);
+      --dot: color-mix(in oklch, var(--ink) 17%, transparent);
+      --shadow-ink: color-mix(in oklch, var(--recess) 40%, black);
+      --parabolic-shadow:
+        0 0 0 1px color-mix(in oklch, var(--ink) 11%, transparent),
+        inset 0 1px 0 color-mix(in oklch, var(--ink) 8%, transparent),
+        0 14px 34px -8px color-mix(in oklch, var(--shadow-ink) 78%, transparent);
       --leaf-shadow:
-        inset 0 1px 0 0 rgba(255, 255, 255, 0.06),
-        0 0 0 1px rgba(255, 255, 255, 0.06),
-        0 18px 36px -10px rgba(0, 0, 0, 0.42);
+        0 0 0 1px color-mix(in oklch, var(--ink) 10%, transparent),
+        inset 0 1px 0 color-mix(in oklch, var(--ink) 7%, transparent),
+        0 4px 12px color-mix(in oklch, var(--shadow-ink) 70%, transparent);
     }
+
+    html[data-paper="linen"][data-theme="light"] {
+      --recess: oklch(0.924 0.015 118); --canvas: oklch(0.944 0.013 120); --shell: oklch(0.964 0.010 122); --paper: oklch(0.985 0.007 124);
+      --ink: oklch(0.235 0.026 144); --ink-2: oklch(0.382 0.022 142); --muted: oklch(0.495 0.018 140); --on-seal: oklch(0.985 0.007 124);
+      --seal: oklch(0.455 0.104 152); --indigo: oklch(0.455 0.082 226);
+    }
+    html[data-paper="linen"][data-theme="dark"] {
+      --recess: oklch(0.158 0.012 146); --canvas: oklch(0.186 0.014 146); --shell: oklch(0.218 0.013 146); --paper: oklch(0.252 0.013 148);
+      --ink: oklch(0.926 0.014 126); --ink-2: oklch(0.858 0.013 128); --muted: oklch(0.748 0.011 130); --on-seal: oklch(0.145 0.012 146);
+      --seal: oklch(0.772 0.128 144); --indigo: oklch(0.760 0.084 216);
+    }
+
+    html[data-paper="porcelain"][data-theme="light"] {
+      --recess: oklch(0.934 0.010 248); --canvas: oklch(0.955 0.008 248); --shell: oklch(0.972 0.005 248); --paper: oklch(0.992 0.002 248);
+      --ink: oklch(0.215 0.022 254); --ink-2: oklch(0.382 0.020 252); --muted: oklch(0.500 0.018 250); --on-seal: oklch(0.992 0.002 248);
+      --seal: oklch(0.475 0.112 244); --indigo: oklch(0.465 0.120 272);
+    }
+    html[data-paper="porcelain"][data-theme="dark"] {
+      --recess: oklch(0.156 0.012 256); --canvas: oklch(0.184 0.014 256); --shell: oklch(0.216 0.014 256); --paper: oklch(0.250 0.015 256);
+      --ink: oklch(0.928 0.008 244); --ink-2: oklch(0.858 0.010 246); --muted: oklch(0.748 0.011 248); --on-seal: oklch(0.145 0.012 256);
+      --seal: oklch(0.758 0.112 236); --indigo: oklch(0.762 0.098 270);
+    }
+
+    html[data-paper="travertine"][data-theme="light"] {
+      --recess: oklch(0.908 0.019 76); --canvas: oklch(0.930 0.017 78); --shell: oklch(0.952 0.013 80); --paper: oklch(0.976 0.010 82);
+      --ink: oklch(0.228 0.016 62); --ink-2: oklch(0.376 0.016 64); --muted: oklch(0.484 0.015 66); --on-seal: oklch(0.988 0.007 82);
+      --seal: oklch(0.468 0.148 30); --indigo: oklch(0.388 0.128 264);
+    }
+    html[data-paper="travertine"][data-theme="dark"] {
+      --recess: oklch(0.158 0.010 262); --canvas: oklch(0.186 0.014 262); --shell: oklch(0.218 0.014 262); --paper: oklch(0.254 0.012 260);
+      --ink: oklch(0.928 0.013 82); --ink-2: oklch(0.858 0.012 80); --muted: oklch(0.748 0.010 78); --on-seal: oklch(0.145 0.010 262);
+      --seal: oklch(0.766 0.128 34); --indigo: oklch(0.762 0.096 258);
+    }
+
+    html[data-voice="sans"] { --font-reading: var(--font-sans); --font-heading: var(--font-sans); }
+    html[data-voice="serif"] { --font-reading: var(--font-serif); --font-heading: var(--font-serif); }
+    html[data-voice="mixed"] { --font-reading: var(--font-mixed); --font-heading: var(--font-serif); }
 
     *, *::before, *::after { box-sizing: border-box; }
-
     html, body {
-      margin: 0;
-      padding: 0;
-      background: var(--shell);
-      color: var(--ink);
-      font-family: var(--font-sans);
-      font-size: 14px;
-      line-height: 1.62;
-      -webkit-font-smoothing: antialiased;
+      margin: 0; padding: 0; background: var(--shell); color: var(--ink);
+      font-family: var(--font-sans); font-size: 14px; line-height: 1.62;
+      -webkit-font-smoothing: antialiased; transition: background-color 180ms ease, color 180ms ease;
     }
-
     button { font-family: inherit; color: inherit; }
+    h1, h2, h3, h4 { letter-spacing: 0; font-optical-sizing: auto; text-wrap: balance; }
+    :is(h1, h2, h3, h4):lang(en) { letter-spacing: -0.025em; }
+    p, figcaption { text-wrap: pretty; overflow-wrap: break-word; line-break: strict; }
+    .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 
-    .mono {
-      font-family: var(--font-mono);
-      font-variant-numeric: tabular-nums;
-    }
-
-    .container {
-      max-width: 1220px;
-      margin: 0 auto;
-      padding: 0 44px 72px;
-    }
-
+    .container { max-width: 1240px; margin: 0 auto; padding: 0 44px 72px; }
     .masthead {
-      height: 64px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 20px;
-      border-bottom: 1px solid var(--rule);
+      min-height: 64px; padding: 12px 0; display: flex; flex-wrap: wrap;
+      align-items: center; justify-content: space-between; gap: 12px 20px; border-bottom: 1px solid var(--rule);
     }
-
-    .brand {
-      display: inline-flex;
-      align-items: center;
-      gap: 10px;
-      text-decoration: none;
-      color: var(--ink);
-    }
-
-    .brand strong {
-      font-size: 16px;
-      font-weight: 600;
-      letter-spacing: -0.02em;
-    }
-
-    nav {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 20px;
-    }
-
-    nav a {
-      text-decoration: none;
-      font-size: 13.5px;
-      font-weight: 500;
-      color: var(--ink-2);
-      transition: color 140ms ease;
-    }
-
+    .brand { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ink); }
+    .brand strong { font-size: 16px; font-weight: 600; }
+    .brand strong:lang(en) { letter-spacing: -0.02em; }
+    nav { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; }
+    nav a { text-decoration: none; font-size: 13.5px; font-weight: 500; color: var(--ink-2); transition: color 140ms ease; }
     nav a:hover { color: var(--ink); }
+    nav a.primary { background: var(--seal); color: var(--on-seal); padding: 8px 16px; border-radius: 8px; font-weight: 500; }
 
-    nav a.primary {
-      background: var(--seal);
-      color: #FCFBF7;
-      padding: 8px 16px;
-      border-radius: 7px;
-      font-weight: 500;
+    .theme-btn, .quiet-btn {
+      border: 1px solid var(--rule-strong); background: transparent; color: var(--ink-2);
+      padding: 6px 12px; border-radius: 8px; font-size: 12.5px; font-weight: 500; cursor: pointer;
     }
+    .theme-btn:hover, .quiet-btn:hover { background: var(--recess); color: var(--ink); }
 
-    .theme-btn {
-      border: 1px solid var(--rule-strong);
-      background: transparent;
-      color: var(--ink-2);
-      padding: 6px 11px;
-      border-radius: 7px;
-      font-size: 12.5px;
-      font-weight: 500;
-      cursor: pointer;
-    }
-
-    .theme-btn:hover { background: var(--recess); color: var(--ink); }
-
-    .hero {
-      padding: 54px 0 50px;
-      display: grid;
-      grid-template-columns: 48fr 52fr;
-      gap: 48px;
-      align-items: center;
-    }
-
-    h1 {
-      margin: 0 0 20px;
-      font-family: var(--font-serif);
-      font-size: clamp(34px, 4.1vw, 46px);
-      font-weight: 600;
-      line-height: 1.15;
-      letter-spacing: -0.03em;
-      color: var(--ink);
-    }
-
-    .lead {
-      margin: 0;
-      font-size: 16px;
-      line-height: 1.76;
-      color: var(--ink-2);
-      max-width: 46ch;
-    }
-
-    .hero-actions {
-      margin: 28px 0 0;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 16px;
-    }
-
+    /* WP-03 54:46 Asymmetric Studio Stage */
+    .hero { padding: 52px 0 48px; display: grid; grid-template-columns: 54fr 46fr; gap: 44px; align-items: center; }
+    h1 { margin: 0 0 20px; font-family: var(--font-heading); font-size: clamp(32px, 4vw, 46px); font-weight: 600; line-height: 1.22; color: var(--ink); }
+    /* WP-06 17px / 1.75 / 34em CJK editorial reading prose */
+    .lead { margin: 0; font-family: var(--font-reading); font-size: 17px; line-height: 1.75; color: var(--ink-2); max-width: 34em; }
+    .hero-actions { margin: 28px 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
     .btn-primary {
-      display: inline-flex;
-      align-items: center;
-      padding: 11px 20px;
-      border-radius: 8px;
-      background: var(--seal);
-      color: #FCFBF7;
-      text-decoration: none;
-      font-size: 14px;
-      font-weight: 500;
+      display: inline-flex; align-items: center; padding: 11px 20px; border-radius: 8px;
+      background: var(--seal); color: var(--on-seal); text-decoration: none;
+      font-size: 14px; font-weight: 500; font-variant-numeric: tabular-nums;
     }
-
     .btn-secondary {
-      display: inline-flex;
-      align-items: center;
-      padding: 10px 18px;
-      border-radius: 8px;
-      border: 1px solid var(--rule-strong);
-      background: var(--paper);
-      color: var(--ink);
-      text-decoration: none;
-      font-size: 14px;
-      font-weight: 500;
+      display: inline-flex; align-items: center; padding: 10px 18px; border-radius: 8px;
+      border: 1px solid var(--rule-strong); background: var(--paper); color: var(--ink);
+      text-decoration: none; font-size: 14px; font-weight: 500;
     }
-
     .btn-secondary:hover { background: var(--recess); }
 
+    /* Concentric 16px outer -> 10px inner with WP-03 parabolic shadow */
     .desk-preview {
-      position: relative;
-      background-color: var(--canvas);
-      background-image: radial-gradient(var(--dot) 1.15px, transparent 1.15px);
-      background-size: 18px 18px;
-      border: 1px solid var(--rule);
-      border-radius: 14px;
-      padding: 26px;
-      box-shadow: var(--leaf-shadow);
+      position: relative; background-color: var(--canvas);
+      background-image: radial-gradient(var(--dot) 1.15px, transparent 1.15px); background-size: 18px 18px;
+      border-radius: 16px; padding: 20px; box-shadow: var(--parabolic-shadow);
     }
-
-    .desk-cards {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 18px;
-      align-items: start;
-    }
-
-    .mini-leaf {
-      background: var(--paper);
-      border: 1px solid var(--rule);
-      border-top: 3px solid var(--seal);
-      border-radius: 10px;
-      padding: 16px;
-      box-shadow: var(--leaf-shadow);
-    }
-
-    .mini-leaf.margin {
-      border-top-color: var(--indigo);
-      margin-top: 24px;
-    }
-
-    .mini-leaf h3 {
-      margin: 0 0 8px;
-      font-family: var(--font-serif);
-      font-size: 16px;
-      font-weight: 600;
-      color: var(--ink);
-    }
-
-    .mini-leaf p {
-      margin: 0;
-      font-size: 13.5px;
-      line-height: 1.65;
-      color: var(--ink-2);
-    }
-
+    .desk-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
+    .mini-leaf { background: var(--paper); border-top: 3px solid var(--seal); border-radius: 10px; padding: 16px; box-shadow: var(--leaf-shadow); }
+    .mini-leaf.margin { border-top-color: var(--indigo); margin-top: 22px; }
+    .mini-leaf h3 { margin: 0 0 8px; font-family: var(--font-heading); font-size: 16px; font-weight: 600; color: var(--ink); }
+    .mini-leaf p { margin: 0; font-family: var(--font-reading); font-size: 13.5px; line-height: 1.65; color: var(--ink-2); }
     .desk-thread {
-      margin-top: 16px;
-      padding-top: 14px;
-      border-top: 1px dashed var(--rule-strong);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-size: 12.5px;
-      color: var(--muted);
+      margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--rule-strong);
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; color: var(--muted);
     }
 
-    .stage-section {
-      border-top: 1.5px solid var(--ink);
-      padding: 36px 0 48px;
+    .stage-section { border-top: 1.5px solid var(--ink); padding: 36px 0 52px; }
+    .stage-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+    .stage-bar h2 { margin: 0; font-family: var(--font-heading); font-size: 20px; font-weight: 600; color: var(--ink); }
+    .appearance-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+
+    /* Concentric 8px outer track (3px padding) -> 5px inner pill */
+    .seg-group {
+      display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px;
+      background: var(--recess); border: 1px solid var(--rule); border-radius: 8px; padding: 3px;
     }
-
-    .stage-bar {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-      margin-bottom: 26px;
+    .seg-btn {
+      display: inline-flex; align-items: center; gap: 6px; border: none; background: transparent;
+      color: var(--muted); border-radius: 5px; padding: 4px 10px; font-size: 12.5px; font-weight: 500;
+      cursor: pointer; white-space: nowrap; transition: background-color 140ms ease, color 140ms ease;
     }
+    .seg-btn:hover { color: var(--ink); }
+    .seg-btn[aria-pressed="true"] { background: var(--paper); color: var(--ink); box-shadow: var(--leaf-shadow); }
+    .swatch-dot { width: 8px; height: 8px; border-radius: 9999px; border: 1px solid var(--rule-strong); flex-shrink: 0; }
 
-    .stage-bar h2 {
-      margin: 0;
-      font-size: 16px;
-      font-weight: 600;
-      color: var(--ink);
-    }
-
-    .quiet-btn {
-      padding: 6px 12px;
-      border-radius: 7px;
-      border: 1px solid var(--rule-strong);
-      background: transparent;
-      color: var(--ink-2);
-      font-size: 12.5px;
-      font-weight: 500;
-      cursor: pointer;
-    }
-
-    .quiet-btn:hover { background: var(--recess); color: var(--ink); }
-
-    .workbench-grid {
-      display: grid;
-      grid-template-columns: 48fr 52fr;
-      gap: 32px;
-      align-items: start;
-    }
-
+    /* WP-03 54:46 Workbench Split & Concentric .canvas-pane 16px -> .node-card 10px -> .mini-btn 6px */
+    .workbench-grid { display: grid; grid-template-columns: 54fr 46fr; gap: 32px; align-items: start; }
     .canvas-pane {
-      background-color: var(--canvas);
-      background-image: radial-gradient(var(--dot) 1.15px, transparent 1.15px);
-      background-size: 18px 18px;
-      border: 1px solid var(--rule);
-      border-radius: 12px;
-      padding: 18px;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
+      background-color: var(--canvas); background-image: radial-gradient(var(--dot) 1.15px, transparent 1.15px);
+      background-size: 18px 18px; border-radius: 16px; padding: 16px;
+      display: flex; flex-direction: column; gap: 12px; box-shadow: var(--parabolic-shadow);
     }
-
-    .node-card {
-      background: var(--paper);
-      border: 1px solid var(--rule);
-      border-left: 3px solid var(--seal);
-      border-radius: 10px;
-      padding: 14px 16px;
-      box-shadow: 0 2px 8px rgba(37, 34, 30, 0.04);
-    }
-
-    .node-card.margin {
-      border-left-color: var(--indigo);
-      background: var(--shell);
-    }
-
-    .node-head {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-      margin-bottom: 6px;
-    }
-
-    .node-title {
-      font-size: 14px;
-      font-weight: 600;
-      color: var(--ink);
-    }
-
-    .node-actions {
-      display: flex;
-      gap: 6px;
-    }
-
+    .node-card { background: var(--paper); border-left: 3px solid var(--seal); border-radius: 10px; padding: 14px 16px; box-shadow: var(--leaf-shadow); }
+    .node-card.margin { border-left-color: var(--indigo); background: var(--shell); }
+    .node-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+    .node-title { font-family: var(--font-heading); font-size: 14.5px; font-weight: 600; color: var(--ink); }
+    .node-actions { display: flex; gap: 6px; }
     .mini-btn {
-      padding: 4px 9px;
-      border-radius: 6px;
-      border: 1px solid var(--rule-strong);
-      background: transparent;
-      color: var(--ink-2);
-      font-size: 12px;
-      font-weight: 500;
-      cursor: pointer;
+      padding: 4px 9px; border-radius: 6px; border: 1px solid var(--rule-strong);
+      background: transparent; color: var(--ink-2); font-size: 12px; font-weight: 500; cursor: pointer;
     }
-
     .mini-btn:hover:not(:disabled) { background: var(--recess); color: var(--ink); }
     .mini-btn:disabled { opacity: 0.35; cursor: default; }
+    .node-body { margin: 0; font-family: var(--font-reading); font-size: 14px; line-height: 1.66; color: var(--ink-2); }
 
-    .node-body {
-      margin: 0;
-      font-size: 13.5px;
-      line-height: 1.62;
-      color: var(--ink-2);
-    }
-
-    .doc-pane {
-      background: var(--paper);
-      border: 1px solid var(--rule);
-      border-radius: 12px;
-      padding: 28px 32px;
-      box-shadow: var(--leaf-shadow);
-    }
-
-    .doc-title {
-      margin: 0 0 18px;
-      padding-bottom: 14px;
-      border-bottom: 1px solid var(--rule);
-      font-family: var(--font-serif);
-      font-size: 22px;
-      font-weight: 600;
-      color: var(--ink);
-    }
-
-    .doc-section {
-      padding: 14px 0;
-      border-bottom: 1px solid var(--rule);
-    }
-
+    .doc-pane { background: var(--paper); border-radius: 16px; padding: 28px 32px; box-shadow: var(--parabolic-shadow); }
+    .doc-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 0 0 18px; padding-bottom: 14px; border-bottom: 1px solid var(--rule); }
+    .doc-title { margin: 0; font-family: var(--font-heading); font-size: 22px; font-weight: 600; color: var(--ink); }
+    .doc-meta { font-family: var(--font-mono); font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
+    .doc-section { padding: 14px 0; border-bottom: 1px solid var(--rule); }
     .doc-section:last-child { border-bottom: none; padding-bottom: 0; }
-
-    .doc-section h4 {
-      margin: 0 0 6px;
-      font-family: var(--font-serif);
-      font-size: 16.5px;
-      font-weight: 600;
-      color: var(--ink);
-    }
-
-    .doc-section p {
-      margin: 0;
-      font-size: 14.5px;
-      line-height: 1.72;
-      color: var(--ink-2);
-    }
-
+    .doc-section h4 { margin: 0 0 6px; font-family: var(--font-heading); font-size: 17px; font-weight: 600; color: var(--ink); }
+    .doc-section p { margin: 0; font-family: var(--font-reading); font-size: 16px; line-height: 1.75; max-width: 34em; color: var(--ink-2); }
     .doc-margin-note {
-      margin: 12px 0;
-      border-left: 2px solid var(--indigo);
-      padding: 4px 0 4px 14px;
-      font-size: 13.5px;
-      line-height: 1.65;
-      color: var(--ink-2);
+      margin: 12px 0; border-left: 2.5px solid var(--indigo); border-radius: 0 8px 8px 0;
+      background: var(--indigo-soft); padding: 8px 14px; font-family: var(--font-reading);
+      font-size: 13.5px; line-height: 1.65; color: var(--ink-2);
     }
+    .doc-margin-note strong { display: block; font-family: var(--font-sans); color: var(--indigo); font-size: 12px; margin-bottom: 3px; }
 
-    .doc-margin-note strong {
-      display: block;
-      color: var(--indigo);
-      font-size: 12.5px;
-      margin-bottom: 3px;
-    }
+    /* WP-06 Twenty Twenty-Four Dual-Track Chapter (1fr Sticky Left Rail + 2fr 17px/1.75 34em Prose Stream) */
+    .principles-section { border-top: 1px solid var(--rule-strong); border-bottom: 1px solid var(--rule); padding: 48px 0; }
+    .wp06-chapter { display: grid; grid-template-columns: 1fr 2fr; gap: 48px; align-items: start; }
+    .wp06-sticky-rail { position: sticky; top: 28px; }
+    .wp06-sticky-rail h2 { margin: 0 0 12px; font-family: var(--font-heading); font-size: 26px; font-weight: 600; line-height: 1.28; color: var(--ink); }
+    .wp06-sticky-rail p { margin: 0; font-family: var(--font-reading); font-size: 15px; line-height: 1.72; color: var(--muted); max-width: 22em; }
+    .wp06-prose-stream { display: flex; flex-direction: column; }
+    .principle-item { padding: 22px 0; border-top: 1px solid var(--rule); display: flex; flex-direction: column; gap: 10px; }
+    .principle-item:first-child { padding-top: 0; border-top: none; }
+    .principle-item:last-child { padding-bottom: 0; }
+    .p-title { margin: 0; font-family: var(--font-heading); font-size: 20px; font-weight: 600; line-height: 1.35; color: var(--ink); }
+    .p-desc { margin: 0; font-family: var(--font-reading); font-size: 17px; line-height: 1.75; max-width: 34em; color: var(--ink-2); }
 
-    .principles-section {
-      border-top: 1px solid var(--rule-strong);
-      border-bottom: 1px solid var(--rule);
-      padding: 36px 0;
-    }
-
-    .principles-grid {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 36px;
-      align-items: start;
-    }
-
-    .principle-item {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-
-    .p-title {
-      margin: 0;
-      font-family: var(--font-serif);
-      font-size: 19px;
-      font-weight: 600;
-      line-height: 1.35;
-      color: var(--ink);
-    }
-
-    .p-desc {
-      margin: 0;
-      font-size: 14.5px;
-      line-height: 1.72;
-      color: var(--ink-2);
-    }
-
-    .gallery-section {
-      padding: 40px 0 44px;
-    }
-
-    .gallery-grid {
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 28px;
-    }
-
+    .gallery-section { padding: 44px 0 48px; }
+    .gallery-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 28px; }
     figure { margin: 0; }
-
-    .fig-frame {
-      background: var(--paper);
-      border: 1px solid var(--rule);
-      border-radius: 10px;
-      overflow: hidden;
-      box-shadow: var(--leaf-shadow);
-    }
-
-    .fig-frame img {
-      width: 100%;
-      display: block;
-    }
-
-    figcaption {
-      margin-top: 12px;
-      padding-top: 10px;
-      border-top: 1px solid var(--rule);
-      font-size: 13.5px;
-      font-weight: 500;
-      color: var(--ink-2);
-    }
+    .fig-frame { background: var(--paper); border-radius: 12px; overflow: hidden; box-shadow: var(--parabolic-shadow); }
+    .fig-frame img { width: 100%; display: block; }
+    figcaption { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rule); font-size: 13.5px; font-weight: 500; color: var(--ink-2); }
 
     footer {
-      border-top: 1px solid var(--rule-strong);
-      padding-top: 22px;
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      gap: 14px;
-      font-size: 13px;
-      color: var(--muted);
+      border-top: 1px solid var(--rule-strong); padding-top: 22px; display: flex;
+      flex-wrap: wrap; justify-content: space-between; gap: 14px; font-size: 13px; color: var(--muted);
     }
-
-    footer a {
-      color: var(--ink);
-      text-decoration: none;
-      border-bottom: 1px solid transparent;
-    }
-
+    footer a { color: var(--ink); text-decoration: none; border-bottom: 1px solid transparent; }
     footer a:hover { border-bottom-color: var(--rule-strong); }
 
-    @media (max-width: 920px) {
-      .container { padding: 0 22px 56px; }
-      .hero, .desk-cards, .workbench-grid, .principles-grid, .gallery-grid { grid-template-columns: 1fr; gap: 22px; }
+    @media (max-width: 940px) {
+      .container { padding: 0 20px 56px; }
+      .hero { padding: 34px 0 38px; }
+      .hero, .desk-cards, .workbench-grid, .wp06-chapter, .gallery-grid { grid-template-columns: 1fr; gap: 24px; }
+      .wp06-sticky-rail { position: static; }
       .mini-leaf.margin { margin-top: 0; }
+      .doc-pane { padding: 22px 20px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; }
     }
   </style>
 </head>
@@ -639,19 +360,18 @@
   <div class="container">
     <header class="masthead">
       <a class="brand" href="https://github.com/nunupull/cure">
-        <svg width="22" height="22" viewBox="0 0 256 256" fill="none" aria-hidden="true">
-          <path d="M 164 38 C 164 29.32 158.68 24 150 24 L 73.94 24 C 67.78 24 61.33 26.67 56.97 31.03 L 31.03 56.97 C 26.67 61.33 24 67.78 24 73.94 L 24 182.06 C 24 188.22 26.67 194.67 31.03 199.03 L 56.97 224.97 C 61.33 229.33 67.78 232 73.94 232 L 212 232 C 221.92 232 228 225.92 228 216 L 228 184 C 228 174.08 221.92 168 212 168 L 106 168 C 98.56 168 94 163.44 94 156 L 94 100 C 94 92.56 98.56 88 106 88 L 150 88 C 158.68 88 164 82.68 164 74 Z" fill="currentColor"/>
-          <path d="M 94 140 L 136 168 L 94 168 Z" fill="currentColor" fill-opacity="0.28"/>
-          <path d="M 188 24 L 204 24 C 221.92 24 232 34.08 232 52 L 232 72 C 232 82.24 226.24 88 216 88 L 188 88 C 177.76 88 172 82.24 172 72 L 172 40 C 172 29.76 177.76 24 188 24 Z" fill="var(--seal)"/>
+        <svg width="22" height="22" viewBox="0 0 256 256" aria-hidden="true" data-icon-school="modular" data-icon-preset="modular-golden-interlock">
+          <path d="M 26 50.57 A 24.57 24.57 0 0 1 50.57 26 L 133.12 26 A 16.38 16.38 0 0 1 149.5 42.38 L 149.5 103.5 A 10 10 0 0 1 139.5 113.5 L 95.5 113.5 A 8 8 0 0 0 87.5 121.5 L 87.5 173.62 A 16.38 16.38 0 0 1 71.12 190 L 42.38 190 A 16.38 16.38 0 0 1 26 173.62 Z" fill="#D9483B"/>
+          <path d="M 230 205.43 A 24.57 24.57 0 0 1 205.43 230 L 122.88 230 A 16.38 16.38 0 0 1 106.5 213.62 L 106.5 152.5 A 10 10 0 0 1 116.5 142.5 L 160.5 142.5 A 8 8 0 0 0 168.5 134.5 L 168.5 82.38 A 16.38 16.38 0 0 1 184.88 66 L 213.62 66 A 16.38 16.38 0 0 1 230 82.38 Z" fill="#F59E0B"/>
         </svg>
-        <strong>Cure</strong>
+        <strong lang="en">Cure</strong>
       </a>
       <nav aria-label="站内导航">
-        <a href="#workbench">联动试玩</a>
-        <a href="#principles">原理</a>
+        <a href="#workbench">纸墨与联动</a>
+        <a href="#principles">架构</a>
         <a href="https://github.com/nunupull/cure/blob/main/README.md">中文文档</a>
-        <a href="https://github.com/nunupull/cure/blob/main/README.en.md">English</a>
-        <button id="theme-toggle" class="theme-btn" type="button">松烟夜读</button>
+        <a href="https://github.com/nunupull/cure/blob/main/README.en.md" lang="en">English</a>
+        <button id="theme-toggle" class="theme-btn" type="button">深色夜读</button>
         <a class="primary" href="./mobile/">打开手机离线端</a>
       </nav>
     </header>
@@ -660,10 +380,10 @@
       <div>
         <h1>在二维白板上铺开卡片，<br />长文初稿同步成型</h1>
         <p class="lead">
-          同一份本地 SQLite 与 Yjs 数据同时驱动无限白板、分屏对照、连续长文、思维导图与全局知识图谱五种视图，支持五端无损公式/表格/提示块编辑、跨卡实时嵌入、BibTeX/RIS 引文自动汇总参考文献、流式文献溯源 AI 助手、签名 Android 原生客户端、S3 对象存储（R2 / MinIO / OSS）与 WebDAV 网盘自动同步，离线直出原生可检索 PDF、带原生表格与脚注的 Word .docx、白板矢量 .svg 与开放 Markdown。
+          同一份本地 SQLite 与 Yjs 数据同时驱动无限白板、分屏对照、连续长文、思维导图与全局知识图谱五种视图，内置四套 OKLCH 纸墨色盘与三套中英混排声部，支持无损公式与表格编辑、跨卡实时嵌入、BibTeX 引文汇总、双遍页边旁注防碰撞排布、签名 Android 原生端以及 S3 / WebDAV / Docker 自托管增量同步。
         </p>
         <div class="hero-actions">
-          <a class="btn-primary" href="https://github.com/nunupull/cure/releases/latest">下载 Windows 与 Android 版 (v0.7.0)</a>
+          <a class="btn-primary" href="https://github.com/nunupull/cure/releases/latest">下载 Windows 与 Android 版 (v0.8.0)</a>
           <a class="btn-secondary" href="./mobile/">在线打开手机离线端</a>
         </div>
       </div>
@@ -675,44 +395,76 @@
             <p>把长篇 PDF 批注与原始论点拆成原子卡片，在白板上按因果与对照关系重新编排。</p>
           </div>
           <div class="mini-leaf margin">
-            <h3>页边引文附注</h3>
-            <p>归类为参考素材的卡片不打断主线叙事，直接收进右侧连续长文的页边注记中。</p>
+            <h3>双遍页边旁注</h3>
+            <p>归类为参考素材的卡片不打断主线叙事，自动对齐锚点段落并收入右侧页边注记。</p>
           </div>
         </div>
         <div class="desk-thread">
-          <span>白板连线顺序实时投影至长文稿件</span>
+          <span>白板连线顺序实时投影至连续长文</span>
           <span class="mono">SQLite WAL + Yjs</span>
         </div>
       </div>
     </section>
 
-    <section class="stage-section" id="workbench" aria-label="白板排序与长文实时投影">
+    <section class="stage-section" id="workbench" aria-label="白板排序、长文投影与纸墨排版预览">
       <div class="stage-bar">
         <h2>白板排序与长文实时投影</h2>
-        <button id="btn-reset" class="quiet-btn" type="button">恢复初始顺序</button>
+        <div class="appearance-controls">
+          <div class="seg-group" role="group" aria-label="纸张色盘">
+            <button type="button" class="seg-btn" data-set-paper="xuan" aria-pressed="true">
+              <span class="swatch-dot" style="background:#F8F5EF" aria-hidden="true"></span>宣纸
+            </button>
+            <button type="button" class="seg-btn" data-set-paper="linen" aria-pressed="false">
+              <span class="swatch-dot" style="background:#F2F4ED" aria-hidden="true"></span>亚麻
+            </button>
+            <button type="button" class="seg-btn" data-set-paper="porcelain" aria-pressed="false">
+              <span class="swatch-dot" style="background:#F3F6F9" aria-hidden="true"></span>钛瓷
+            </button>
+            <button type="button" class="seg-btn" data-set-paper="travertine" aria-pressed="false">
+              <span class="swatch-dot" style="background:#F4EEE6" aria-hidden="true"></span>洞石
+            </button>
+          </div>
+
+          <div class="seg-group" role="group" aria-label="排版字体">
+            <button type="button" class="seg-btn" data-set-voice="sans" aria-pressed="false">无衬线</button>
+            <button type="button" class="seg-btn" data-set-voice="serif" aria-pressed="true">衬线</button>
+            <button type="button" class="seg-btn" data-set-voice="mixed" aria-pressed="false">混排</button>
+          </div>
+
+          <button id="btn-reset" class="quiet-btn" type="button">恢复初始顺序</button>
+        </div>
       </div>
       <div class="workbench-grid">
         <div class="canvas-pane" id="canvas-pane"></div>
         <article class="doc-pane">
-          <h3 class="doc-title">实时投影文稿</h3>
+          <div class="doc-head">
+            <h3 class="doc-title">实时投影文稿</h3>
+            <span class="doc-meta" id="doc-metrics">3 节正文 · 1 条边注</span>
+          </div>
           <div id="doc-body"></div>
         </article>
       </div>
     </section>
 
     <section class="principles-section" id="principles" aria-label="架构原理">
-      <div class="principles-grid">
-        <div class="principle-item">
-          <h3 class="p-title">一处修改，四视图同步</h3>
-          <p class="p-desc">卡片正文与白板坐标分离存储，同一张笔记可以放进多张书桌而不产生副本漂移；白板、分屏、连续长文与导图共享同一份内存文档。</p>
+      <div class="wp06-chapter">
+        <div class="wp06-sticky-rail">
+          <h2>底层机制与数据主权</h2>
+          <p>空间排布、连续阅读与多端离线同步共享同一套本地关系与协同底座，拒绝云端锁死与私有黑盒格式。</p>
         </div>
-        <div class="principle-item">
-          <h3 class="p-title">近景原生编辑，远景画布裁剪</h3>
-          <p class="p-desc">近距离使用原生 DOM 保留中文输入法与划词选择，缩放到全局俯瞰时自动切换至单层 Canvas 空间裁剪绘制，万张卡片拖拽保持顺畅。</p>
-        </div>
-        <div class="principle-item">
-          <h3 class="p-title">明文导出与自托管同步</h3>
-          <p class="p-desc">桌面端基于 Node 内置 SQLite WAL 与迁移前热备保护本地资料，断网照常工作；联网后通过单容器 Docker 服务与手机离线端自动收敛合并。</p>
+        <div class="wp06-prose-stream">
+          <article class="principle-item">
+            <h3 class="p-title">一处修改，五视图同步</h3>
+            <p class="p-desc">卡片正文与白板空间坐标分离存储，同一张笔记可放入多张研究书桌而不产生副本漂移；无限白板、分屏对照、连续长文、思维导图与全局知识图谱直接读写同一份内存 Yjs 文档。</p>
+          </article>
+          <article class="principle-item">
+            <h3 class="p-title">近景原生编辑，远景画布空间裁剪</h3>
+            <p class="p-desc">近距离书写采用原生 DOM 保留中文输入法、数学公式与表格选区稳定性；拉远俯瞰全局时平滑切换至单层 Canvas 视口裁剪绘制，万张卡片拖拽与框选维持稳定帧率。</p>
+          </article>
+          <article class="principle-item">
+            <h3 class="p-title">明文导出与四通道自主同步</h3>
+            <p class="p-desc">桌面端基于 Node 24 内置 node:sqlite WAL 模式与迁移前热备保护本地数据，离线直出可检索 MathML PDF、原生表格与脚注 Word 文稿、BibTeX 题录与开放 Markdown；支持局域网扫码、对象存储、WebDAV 网盘与单容器 Docker 自托管同步。</p>
+          </article>
         </div>
       </div>
     </section>
@@ -729,7 +481,7 @@
           <div class="fig-frame">
             <img src="./images/split-desk-manuscript.png" alt="Cure split view syncing spatial whiteboard and linear manuscript" />
           </div>
-          <figcaption>左侧拖动调整二维卡片结构，右侧连续长文稿件与页边批注实时同步更新</figcaption>
+          <figcaption>左侧拖动调整二维卡片结构，右侧连续长文稿件与页边旁注实时同步更新</figcaption>
         </figure>
       </div>
     </section>
@@ -753,6 +505,13 @@
   </div>
 
   <script>
+    const SWATCH_HEX = {
+      xuan: { light: '#F8F5EF', dark: '#1D1B19' },
+      linen: { light: '#F2F4ED', dark: '#161C17' },
+      porcelain: { light: '#F3F6F9', dark: '#151A20' },
+      travertine: { light: '#F4EEE6', dark: '#171A21' }
+    };
+
     const INITIAL_CARDS = [
       { id: 'c1', role: 'main', title: '实体与坐标分离', body: '将原子卡片正文与白板空间位置分开建模，使同一份研究摘录可以在多张书桌里复现而不会产生副本冲突。' },
       { id: 'c2', role: 'main', title: '分级混合渲染', body: '放大阅读与输入时使用原生 DOM 保证中文输入法稳定，拉远纵览全局时切至单层 Canvas 批量绘制以压低渲染开销。' },
@@ -761,22 +520,34 @@
     ];
     let cards = INITIAL_CARDS.map((c) => ({ ...c }));
 
+    function syncSwatches() {
+      const polarity = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+      document.querySelectorAll('[data-set-paper]').forEach((btn) => {
+        const id = btn.getAttribute('data-set-paper');
+        const dot = btn.querySelector('.swatch-dot');
+        if (dot && SWATCH_HEX[id]) dot.style.backgroundColor = SWATCH_HEX[id][polarity];
+      });
+    }
+
     function render() {
       const canvas = document.getElementById('canvas-pane');
       const doc = document.getElementById('doc-body');
+      const metrics = document.getElementById('doc-metrics');
       canvas.textContent = '';
       doc.textContent = '';
+      let mainCount = 0, marginCount = 0;
 
       cards.forEach((card, idx) => {
+        if (card.role === 'margin') marginCount += 1;
+        else mainCount += 1;
+
         const box = document.createElement('div');
         box.className = 'node-card' + (card.role === 'margin' ? ' margin' : '');
-
         const head = document.createElement('div');
         head.className = 'node-head';
         const title = document.createElement('span');
         title.className = 'node-title';
         title.textContent = card.title;
-
         const acts = document.createElement('div');
         acts.className = 'node-actions';
 
@@ -811,11 +582,9 @@
 
         acts.append(up, down, toggle);
         head.append(title, acts);
-
         const body = document.createElement('p');
         body.className = 'node-body';
         body.textContent = card.body;
-
         box.append(head, body);
         canvas.appendChild(box);
 
@@ -823,7 +592,7 @@
           const note = document.createElement('aside');
           note.className = 'doc-margin-note';
           const label = document.createElement('strong');
-          label.textContent = '页边参考 · ' + card.title;
+          label.textContent = '页边旁注 · ' + card.title;
           const text = document.createElement('span');
           text.textContent = card.body;
           note.append(label, text);
@@ -839,7 +608,25 @@
           doc.appendChild(sec);
         }
       });
+
+      if (metrics) metrics.textContent = mainCount + ' 节正文 · ' + marginCount + ' 条边注';
     }
+
+    document.querySelectorAll('[data-set-paper]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.getAttribute('data-set-paper');
+        document.documentElement.setAttribute('data-paper', next);
+        document.querySelectorAll('[data-set-paper]').forEach((el) => el.setAttribute('aria-pressed', String(el === btn)));
+      });
+    });
+
+    document.querySelectorAll('[data-set-voice]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.getAttribute('data-set-voice');
+        document.documentElement.setAttribute('data-voice', next);
+        document.querySelectorAll('[data-set-voice]').forEach((el) => el.setAttribute('aria-pressed', String(el === btn)));
+      });
+    });
 
     document.getElementById('btn-reset').addEventListener('click', () => {
       cards = INITIAL_CARDS.map((c) => ({ ...c }));
@@ -851,9 +638,11 @@
       const cur = document.documentElement.getAttribute('data-theme');
       const next = cur === 'dark' ? 'light' : 'dark';
       document.documentElement.setAttribute('data-theme', next);
-      themeBtn.textContent = next === 'dark' ? '宣纸日间' : '松烟夜读';
+      themeBtn.textContent = next === 'dark' ? '浅色日间' : '深色夜读';
+      syncSwatches();
     });
 
+    syncSwatches();
     render();
   </script>
 </body>
