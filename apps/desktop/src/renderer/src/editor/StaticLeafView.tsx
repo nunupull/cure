@@ -7,19 +7,27 @@ import { navigateToCitation } from './transclusionAndCitationBridge';
 import { isElectronRuntime, navigateToWikiLink, resolveBrowserBlobUrl } from './wikiLinkUtils';
 
 /**
- * Zero-EditorView static preview for resting Desk cards.
- * Eliminates `getSelection()` reflows and ProseMirror plugin overhead when hundreds
- * of cards live on the same Desk. Renders offline KaTeX math, GFM tables, GFM callouts,
- * live `![[卡片#小节]]` transclusions, `[@citekey, p. N]` citations, inline `cure-blob://`
- * figures, and clickable `[[卡片#小节|别名]]` WikiLinks safely.
+ * Zero-EditorView static preview for resting Desk cards and resting Manuscript sections/asides.
+ * Eliminates `getSelection()` reflows, ProseMirror plugin overhead, and eager `Y.Doc` hydration
+ * when hundreds of cards live on the same Desk or Continuous Manuscript.
  */
-interface StaticLeafViewProps {
+export interface StaticLeafViewProps {
   markdown: string;
-  variant?: 'card' | 'aside' | 'large';
+  variant?: 'card' | 'aside' | 'manuscript' | 'large';
   leafId?: string;
+  placeholder?: string;
+  interactive?: boolean;
+  onActivateEdit?: (coords?: { clientX: number; clientY: number }) => void;
 }
 
-export function StaticLeafView({ markdown, variant = 'card', leafId }: StaticLeafViewProps) {
+export function StaticLeafView({
+  markdown,
+  variant = 'card',
+  leafId,
+  placeholder,
+  interactive = false,
+  onActivateEdit
+}: StaticLeafViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const hasMath = useMemo(
     () => variant !== 'large' && containsMathSyntax(markdown),
@@ -34,7 +42,6 @@ export function StaticLeafView({ markdown, variant = 'card', leafId }: StaticLea
     }
   }, [hasTransclusion]);
 
-  // Zero cross-card subscription cost unless this specific card actually uses `![[...]]` transclusion
   const transclusionEpoch = useVaultStore((s) => {
     if (!hasTransclusion) return 0;
     let sum = s.leaves.size;
@@ -98,10 +105,33 @@ export function StaticLeafView({ markdown, variant = 'card', leafId }: StaticLea
     );
   }
 
+  const proseVariantClass =
+    variant === 'aside'
+      ? 'cure-prose cure-prose--aside'
+      : variant === 'manuscript'
+        ? 'cure-prose'
+        : 'cure-prose cure-prose--card';
+
+  const isClickableStream = interactive || variant === 'manuscript';
+
   if (!html) {
     return (
-      <div className="cure-prose cure-prose--card text-ink-faint select-none">
-        双击开始书写…
+      <div
+        role={isClickableStream && onActivateEdit ? 'textbox' : undefined}
+        tabIndex={isClickableStream && onActivateEdit ? 0 : undefined}
+        aria-label={placeholder ?? '空白段落，点击开始书写'}
+        onClick={(e) => {
+          if (onActivateEdit) onActivateEdit({ clientX: e.clientX, clientY: e.clientY });
+        }}
+        onKeyDown={(e) => {
+          if ((e.key === 'Enter' || e.key === ' ') && onActivateEdit) {
+            e.preventDefault();
+            onActivateEdit();
+          }
+        }}
+        className={`${proseVariantClass} ${isClickableStream ? 'cursor-text' : 'select-none'} text-ink-faint`}
+      >
+        {placeholder ?? (isClickableStream ? '点击开始书写…' : '双击开始书写…')}
       </div>
     );
   }
@@ -109,10 +139,11 @@ export function StaticLeafView({ markdown, variant = 'card', leafId }: StaticLea
   return (
     <div
       ref={containerRef}
+      tabIndex={isClickableStream && onActivateEdit ? 0 : undefined}
       className={
-        variant === 'aside'
-          ? 'cure-prose cure-prose--aside pointer-events-none select-none'
-          : 'cure-prose cure-prose--card pointer-events-none select-none'
+        isClickableStream
+          ? `${proseVariantClass} cursor-text`
+          : `${proseVariantClass} pointer-events-none select-none`
       }
       onPointerDown={(e) => {
         const t = e.target as HTMLElement | null;
@@ -129,27 +160,39 @@ export function StaticLeafView({ markdown, variant = 'card', leafId }: StaticLea
           return;
         }
         const el = t?.closest<HTMLElement>('[data-wikilink]');
-        if (!el) return;
-        e.stopPropagation();
-        const target = el.dataset.wikilink;
-        if (target) void navigateToWikiLink(target);
-      }}
-      onKeyDown={(e) => {
-        if (e.key !== 'Enter' && e.key !== ' ') return;
-        const t = e.target as HTMLElement | null;
-        const citeEl = t?.closest<HTMLElement>('[data-citekey]');
-        if (citeEl?.dataset.citekey) {
-          e.preventDefault();
+        if (el?.dataset.wikilink) {
           e.stopPropagation();
-          void navigateToCitation(citeEl.dataset.citekey, citeEl.dataset.citeLocator);
+          void navigateToWikiLink(el.dataset.wikilink);
           return;
         }
-        const el = t?.closest<HTMLElement>('[data-wikilink]');
-        if (!el) return;
-        e.preventDefault();
-        e.stopPropagation();
-        const target = el.dataset.wikilink;
-        if (target) void navigateToWikiLink(target);
+        if (onActivateEdit) {
+          const sel = typeof window !== 'undefined' ? window.getSelection?.() : null;
+          if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
+          onActivateEdit({ clientX: e.clientX, clientY: e.clientY });
+        }
+      }}
+      onKeyDown={(e) => {
+        const t = e.target as HTMLElement | null;
+        if (e.key === 'Enter' || e.key === ' ') {
+          const citeEl = t?.closest<HTMLElement>('[data-citekey]');
+          if (citeEl?.dataset.citekey) {
+            e.preventDefault();
+            e.stopPropagation();
+            void navigateToCitation(citeEl.dataset.citekey, citeEl.dataset.citeLocator);
+            return;
+          }
+          const el = t?.closest<HTMLElement>('[data-wikilink]');
+          if (el?.dataset.wikilink) {
+            e.preventDefault();
+            e.stopPropagation();
+            void navigateToWikiLink(el.dataset.wikilink);
+            return;
+          }
+          if (e.key === 'Enter' && onActivateEdit) {
+            e.preventDefault();
+            onActivateEdit();
+          }
+        }
       }}
       dangerouslySetInnerHTML={{ __html: html }}
     />

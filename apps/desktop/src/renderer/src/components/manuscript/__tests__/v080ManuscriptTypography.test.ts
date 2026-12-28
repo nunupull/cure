@@ -159,7 +159,10 @@ describe('v0.8.0 Editorial Manuscript Typography, Two-Pass Marginalia & CJK Mono
     expect(css).not.toMatch(/font-size\s*:\s*(?:0*[1-9]|1[01])(?:\.\d+)?px\b/i);
   });
 
-  it('keeps site/icon.svg and site/index.html synced with the 2-path 2D brand mark and 4 paper stocks', () => {
+  it('keeps site/icon.svg and site/index.html synced with the 2-path 2D brand mark, package version, and 4 paper stocks', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')) as {
+      version: string;
+    };
     const iconSvg = fs.readFileSync(path.join(REPO_ROOT, 'site/icon.svg'), 'utf8');
     const siteHtml = fs.readFileSync(path.join(REPO_ROOT, 'site/index.html'), 'utf8');
     expect(iconSvg).toContain('modular-golden-interlock');
@@ -167,7 +170,7 @@ describe('v0.8.0 Editorial Manuscript Typography, Two-Pass Marginalia & CJK Mono
     expect(iconSvg).toContain('#F59E0B');
     expect((iconSvg.match(/<path\b/g) ?? []).length).toBe(2);
 
-    expect(siteHtml).toContain('"softwareVersion": "0.8.0"');
+    expect(siteHtml).toContain(`"softwareVersion": "${pkg.version}"`);
     expect(siteHtml).toContain('grid-template-columns: 54fr 46fr');
     for (const stock of PAPER_STOCKS) {
       expect(siteHtml).toContain(`data-set-paper="${stock.id}"`);

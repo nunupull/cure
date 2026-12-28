@@ -1,21 +1,35 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Suspense, lazy, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { EditorContent, useEditor, type Editor } from '@tiptap/react';
 import Collaboration from '@tiptap/extension-collaboration';
 import Placeholder from '@tiptap/extension-placeholder';
 import Typography from '@tiptap/extension-typography';
 import * as Y from 'yjs';
 import { Bold, Code, Highlighter, Italic, Strikethrough } from 'lucide-react';
-import { extractTitleFromMarkdown, markdownToPlainText } from '@cure/core';
 import { uint8ToBase64, ydocHub } from '../store/ydocHub';
 import { useVaultStore } from '../store/vaultStore';
 import './editorAcademic.css';
 import { WikiLinkDecorationExtension, createCureEditorSchemaExtensions } from './academicExtensions';
 import {
-  EditorAutocompleteMenu, buildCitationSuggestions, buildSlashSuggestions, buildTagSuggestions,
-  buildWikiLinkSuggestions, detectAutocompleteTrigger, type AutocompleteMenuState, type AutocompleteSuggestionItem
+  EditorAutocompleteMenu,
+  buildCitationSuggestions,
+  buildSlashSuggestions,
+  buildTagSuggestions,
+  buildWikiLinkSuggestions,
+  detectAutocompleteTrigger,
+  getAutocompleteOptionDomId,
+  type AutocompleteMenuState,
+  type AutocompleteSuggestionItem
 } from './EditorAutocompleteMenu';
-import { htmlToMarkdown, markdownToHtml } from './markdownCodec';
+import {
+  applyEditorInitialCaret,
+  useCureEditorPersistence,
+  type EditorInitialCaret
+} from './editorCaretAndPersistence';
+import { isImeComposingEvent, recordViewCompositionEnd } from './imeGuard';
+import { markdownToHtml } from './markdownCodec';
 import { runCausalYjsCardSplit, splitEditorAtSelection } from './splitAtCursor';
+
+export type { EditorInitialCaret };
 
 const MarkdownSourceEditor = lazy(() =>
   import('./MarkdownSourceEditor').then((m) => ({ default: m.MarkdownSourceEditor }))
@@ -25,6 +39,8 @@ export interface CureEditorProps {
   leafId: string;
   variant: 'card' | 'manuscript' | 'aside';
   autoFocus?: boolean;
+  initialCaret?: EditorInitialCaret | null;
+  onInitialCaretConsumed?: () => void;
   sourceMode?: boolean;
   placeholder?: string;
   onFocus?: () => void;
@@ -38,6 +54,8 @@ export function CureEditor({
   leafId,
   variant,
   autoFocus = false,
+  initialCaret = null,
+  onInitialCaretConsumed,
   sourceMode = false,
   placeholder = '写点什么，输入 / 唤出命令…',
   onFocus,
@@ -46,6 +64,8 @@ export function CureEditor({
   onNavigateNext,
   onSplitAtCursor
 }: CureEditorProps) {
+  const reactId = useId().replace(/:/g, '');
+  const listboxId = `cure-ac-${reactId}`;
   const leaf = useVaultStore((s) => s.leaves.get(leafId));
   const updateLeafContentCache = useVaultStore((s) => s.updateLeafContentCache);
   const hubEpoch = useSyncExternalStore(ydocHub.subscribeEpoch, ydocHub.getEpoch);
@@ -55,12 +75,9 @@ export function CureEditor({
   }, [leafId, hubEpoch]);
 
   const wrapperRef = useRef<HTMLDivElement | null>(null);
-  const saveTimerRef = useRef<number | null>(null);
-  const idleHandleRef = useRef<number | null>(null);
-  const sourceTimerRef = useRef<number | null>(null);
-  const pendingSourceMdRef = useRef<string | null>(null);
-  const pendingUpdatesRef = useRef<Uint8Array[]>([]);
+  const editorInstanceRef = useRef<Editor | null>(null);
   const flushPendingNowRef = useRef<() => void>(() => {});
+  const onCompositionEndFlushRef = useRef<() => void>(() => {});
   const seedingRef = useRef(false);
   const [autoState, setAutoState] = useState<AutocompleteMenuState | null>(null);
   const [bubblePos, setBubblePos] = useState<{ top: number; left: number } | null>(null);
@@ -126,7 +143,9 @@ export function CureEditor({
     }
     const rawBefore = $from.parent.textBetween(0, $from.parentOffset, '\n', '\ufffc');
     const lineBefore = rawBefore.split('\n').pop() ?? '';
-    const match = detectAutocompleteTrigger(lineBefore);
+    const match = detectAutocompleteTrigger(lineBefore, {
+      isComposing: Boolean(ed.view?.composing)
+    });
     if (!match) {
       setAutoState(null);
       return;
@@ -165,7 +184,20 @@ export function CureEditor({
                 : 'cure-prose',
           spellcheck: 'false'
         },
+        handleDOMEvents: {
+          compositionend: (view) => {
+            recordViewCompositionEnd(view);
+            onCompositionEndFlushRef.current();
+            queueMicrotask(() => {
+              const ed = editorInstanceRef.current;
+              if (ed && !ed.isDestroyed) syncAutocompleteFromEditor(ed);
+            });
+            return false;
+          }
+        },
         handleKeyDown: (view, event) => {
+          if (isImeComposingEvent(view, event)) return false;
+
           const {
             autoState: curAuto,
             suggestions: curItems,
@@ -188,7 +220,7 @@ export function CureEditor({
               );
               return true;
             }
-            if ((event.key === 'Enter' || event.key === 'Tab') && !event.isComposing) {
+            if (event.key === 'Enter' || event.key === 'Tab') {
               event.preventDefault();
               const chosen = curItems[curAuto.index] ?? curItems[0];
               if (chosen && curEditor) chosen.apply(curEditor, curAuto);
@@ -202,7 +234,7 @@ export function CureEditor({
             }
           }
 
-          if (variant === 'manuscript' && !event.isComposing) {
+          if (variant === 'manuscript') {
             const { selection, doc } = view.state;
             if (
               (event.metaKey || event.ctrlKey) &&
@@ -215,14 +247,21 @@ export function CureEditor({
               const split = splitEditorAtSelection(curEditor);
               if (split) {
                 runCausalYjsCardSplit({
-                  doc: managed.doc, hasBinaryHistory: managed.hasBinaryHistory,
+                  doc: managed.doc,
+                  hasBinaryHistory: managed.hasBinaryHistory,
                   markHasBinaryHistory: () => ydocHub.markHasBinaryHistory(leafId),
-                  beforeMd: split.beforeMd, afterMd: split.afterMd,
+                  beforeMd: split.beforeMd,
+                  afterMd: split.afterMd,
                   flushPendingPreSplitEdits: () => flushPendingNowRef.current(),
                   applyBeforeContentToDoc: () => {
                     seedingRef.current = true;
-                    try { curEditor.commands.setContent(markdownToHtml(split.beforeMd), { emitUpdate: false }); }
-                    finally { seedingRef.current = false; }
+                    try {
+                      curEditor.commands.setContent(markdownToHtml(split.beforeMd), {
+                        emitUpdate: false
+                      });
+                    } finally {
+                      seedingRef.current = false;
+                    }
                   },
                   onSplitPlacement: splitAtCursor,
                   persistBeforeLeafAndYjs: (md, plain, title, upd) => {
@@ -284,6 +323,7 @@ export function CureEditor({
     [leafId, managed.doc, variant]
   );
 
+  editorInstanceRef.current = editor;
   keydownStateRef.current = {
     autoState,
     suggestions,
@@ -309,119 +349,42 @@ export function CureEditor({
   }, [editor, leafId, leaf?.id, managed]);
 
   useEffect(() => {
-    if (editor && autoFocus && !sourceMode) editor.commands.focus('end');
-  }, [editor, autoFocus, sourceMode]);
-
-  useEffect(() => {
-    const flush = (): void => {
-      if (managed.disposed || pendingUpdatesRef.current.length === 0 || !editor) return;
-      const isFirstBinarySave = !managed.hasBinaryHistory;
-      const merged = isFirstBinarySave
-        ? Y.encodeStateAsUpdate(managed.doc)
-        : Y.mergeUpdates(pendingUpdatesRef.current);
-      pendingUpdatesRef.current = [];
-      if (isFirstBinarySave) ydocHub.markHasBinaryHistory(leafId);
-      const md = htmlToMarkdown(editor.getHTML());
-      const plain = markdownToPlainText(md);
-      const title = extractTitleFromMarkdown(md);
-      setSourceDraft(md);
-      updateLeafContentCache(leafId, md, plain, title, uint8ToBase64(merged));
-    };
-
-    const cancelScheduled = (): void => {
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
-      if (idleHandleRef.current !== null && typeof window.cancelIdleCallback === 'function') {
-        window.cancelIdleCallback(idleHandleRef.current);
-        idleHandleRef.current = null;
-      }
-    };
-    flushPendingNowRef.current = () => {
-      cancelScheduled();
-      flush();
-    };
-
-    const onDocUpdate = (update: Uint8Array, origin: unknown): void => {
-      if (
-        seedingRef.current ||
-        origin === 'hydration' ||
-        origin === 'remote-sync' ||
-        origin === 'mindmap-rename' ||
-        origin === 'inspector-wikilink'
-      ) {
-        return;
-      }
-      pendingUpdatesRef.current.push(update);
-      cancelScheduled();
-      saveTimerRef.current = window.setTimeout(() => {
-        saveTimerRef.current = null;
-        if (typeof window.requestIdleCallback === 'function') {
-          idleHandleRef.current = window.requestIdleCallback(
-            () => {
-              idleHandleRef.current = null;
-              flush();
-            },
-            { timeout: 600 }
-          );
-        } else {
-          flush();
-        }
-      }, 360);
-    };
-
-    managed.doc.on('update', onDocUpdate);
-    return () => {
-      managed.doc.off('update', onDocUpdate);
-      const hadPending = saveTimerRef.current !== null || idleHandleRef.current !== null;
-      cancelScheduled();
-      if (managed.disposed) {
-        pendingUpdatesRef.current = [];
-        return;
-      }
-      if (hadPending || pendingUpdatesRef.current.length > 0) flush();
-    };
-  }, [managed, managed.doc, editor, leafId, updateLeafContentCache]);
-
-  const flushSourceEditRef = useRef<() => void>(() => {});
-  flushSourceEditRef.current = () => {
-    const nextMd = pendingSourceMdRef.current;
-    if (managed.disposed) {
-      pendingSourceMdRef.current = null;
-      if (sourceTimerRef.current !== null) { window.clearTimeout(sourceTimerRef.current); sourceTimerRef.current = null; }
+    if (!editor || sourceMode) return;
+    if (initialCaret) {
+      applyEditorInitialCaret(editor, initialCaret);
+      onInitialCaretConsumed?.();
       return;
     }
-    if (nextMd === null || !editor) return;
-    pendingSourceMdRef.current = null;
-    if (sourceTimerRef.current !== null) { window.clearTimeout(sourceTimerRef.current); sourceTimerRef.current = null; }
-    seedingRef.current = true;
-    try { editor.commands.setContent(markdownToHtml(nextMd), { emitUpdate: false }); }
-    finally { seedingRef.current = false; }
-    const plain = markdownToPlainText(nextMd), fullState = ydocHub.encodeFullState(leafId);
-    ydocHub.markHasBinaryHistory(leafId);
-    updateLeafContentCache(leafId, nextMd, plain, extractTitleFromMarkdown(nextMd), fullState);
-  };
+    if (autoFocus) editor.commands.focus('end');
+  }, [editor, autoFocus, initialCaret, onInitialCaretConsumed, sourceMode]);
 
   useEffect(() => {
-    if (sourceMode && editor) setSourceDraft(htmlToMarkdown(editor.getHTML()));
-    return () => { if (sourceMode && pendingSourceMdRef.current !== null) flushSourceEditRef.current(); };
-  }, [sourceMode, editor]);
+    if (!editor || editor.isDestroyed) return;
+    const dom = editor.view?.dom;
+    if (!dom) return;
+    if (autoState && suggestions.length > 0) {
+      const clampedIdx = Math.max(0, Math.min(suggestions.length - 1, autoState.index));
+      dom.setAttribute('aria-expanded', 'true');
+      dom.setAttribute('aria-controls', listboxId);
+      dom.setAttribute('aria-activedescendant', getAutocompleteOptionDomId(listboxId, clampedIdx));
+    } else {
+      dom.removeAttribute('aria-expanded');
+      dom.removeAttribute('aria-controls');
+      dom.removeAttribute('aria-activedescendant');
+    }
+  }, [editor, autoState, suggestions.length, listboxId]);
 
-  useEffect(() => () => {
-    if (sourceTimerRef.current !== null || pendingSourceMdRef.current !== null) flushSourceEditRef.current();
-  }, [leafId]);
-
-  const handleSourceChange = (nextMd: string): void => {
-    setSourceDraft(nextMd);
-    if (!editor) return;
-    pendingSourceMdRef.current = nextMd;
-    if (sourceTimerRef.current !== null) window.clearTimeout(sourceTimerRef.current);
-    sourceTimerRef.current = window.setTimeout(() => {
-      sourceTimerRef.current = null;
-      flushSourceEditRef.current();
-    }, 220);
-  };
+  const { handleSourceChange } = useCureEditorPersistence({
+    leafId,
+    editor,
+    managed,
+    sourceMode,
+    seedingRef,
+    flushPendingNowRef,
+    onCompositionEndFlushRef,
+    setSourceDraft,
+    updateLeafContentCache
+  });
 
   if (sourceMode) {
     return (
@@ -460,6 +423,7 @@ export function CureEditor({
 
       {autoState && editor && (
         <EditorAutocompleteMenu
+          listboxId={listboxId}
           state={autoState}
           items={suggestions}
           editor={editor}

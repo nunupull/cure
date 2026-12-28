@@ -1,5 +1,6 @@
 import { Node, mergeAttributes, type Editor } from '@tiptap/core';
 import { TextSelection } from '@tiptap/pm/state';
+import { isProseMirrorViewComposing } from './imeGuard';
 
 export type TableCellAlignment = 'left' | 'center' | 'right' | null;
 
@@ -154,6 +155,7 @@ export const CureTable = Node.create({
   addKeyboardShortcuts() {
     return {
       Tab: () => {
+        if (isProseMirrorViewComposing(this.editor.view)) return false;
         const ctx = findEnclosingTable(this.editor);
         if (!ctx) return false;
         const next = ctx.cells[ctx.activeCellIndex + 1];
@@ -161,6 +163,7 @@ export const CureTable = Node.create({
         return appendRowAndFocusCell(this.editor, ctx, 0);
       },
       'Shift-Tab': () => {
+        if (isProseMirrorViewComposing(this.editor.view)) return false;
         const ctx = findEnclosingTable(this.editor);
         if (!ctx) return false;
         const prev = ctx.cells[ctx.activeCellIndex - 1];
@@ -168,6 +171,7 @@ export const CureTable = Node.create({
         return true;
       },
       Enter: () => {
+        if (isProseMirrorViewComposing(this.editor.view)) return false;
         const ctx = findEnclosingTable(this.editor);
         if (!ctx) return false;
         const cur = ctx.cells[ctx.activeCellIndex]!;
@@ -178,6 +182,7 @@ export const CureTable = Node.create({
         return appendRowAndFocusCell(this.editor, ctx, cur.colIndex);
       },
       'Mod-Enter': () => {
+        if (isProseMirrorViewComposing(this.editor.view)) return false;
         const ctx = findEnclosingTable(this.editor);
         if (!ctx) return false;
         const { schema, tr } = this.editor.state;
@@ -190,6 +195,7 @@ export const CureTable = Node.create({
         return true;
       },
       Backspace: () => {
+        if (isProseMirrorViewComposing(this.editor.view)) return false;
         const ctx = findEnclosingTable(this.editor);
         if (!ctx || ctx.activeCellIndex !== 0) return false;
         const { selection, doc, schema, tr } = this.editor.state;

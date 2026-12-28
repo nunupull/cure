@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { BookOpen, ChevronDown, Download, FileText, Globe, Loader2, Printer } from 'lucide-react';
 import { toast } from 'sonner';
 import type { Annotation, CitationStyle, Leaf, ManuscriptProjection, Source } from '@cure/core';
+import { isNativeImeComposing, isReactImeComposing } from '../../editor/imeGuard';
 import { runManuscriptExport, type ManuscriptExportFormat } from './manuscriptClientExport';
 
 interface ExportOption {
@@ -47,16 +48,31 @@ export function ManuscriptExportPopover({
   const [open, setOpen] = useState(false);
   const [busyFormat, setBusyFormat] = useState<ManuscriptExportFormat | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const triggerBtnRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  const closeAndRestoreFocus = (): void => {
+    setOpen(false);
+    requestAnimationFrame(() => triggerBtnRef.current?.focus({ preventScroll: true }));
+  };
 
   useEffect(() => {
     if (!open) return;
+    requestAnimationFrame(() => {
+      const firstAction = menuRef.current?.querySelector<HTMLButtonElement>(
+        '[role="menuitem"]:not(:disabled)'
+      );
+      firstAction?.focus({ preventScroll: true });
+    });
     const onPointerDown = (e: PointerEvent): void => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent): void => {
+      if (isNativeImeComposing(e)) return;
       if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
-        setOpen(false);
+        closeAndRestoreFocus();
       }
     };
     window.addEventListener('pointerdown', onPointerDown);
@@ -66,6 +82,25 @@ export function ManuscriptExportPopover({
       window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [open]);
+
+  const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (isReactImeComposing(e)) return;
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+    const items = Array.from(
+      menuRef.current?.querySelectorAll<HTMLButtonElement>(
+        '[role="menuitemradio"]:not(:disabled), [role="menuitem"]:not(:disabled)'
+      ) ?? []
+    );
+    if (items.length === 0) return;
+    e.preventDefault();
+    const curIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+    let nextIdx = 0;
+    if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = items.length - 1;
+    else if (e.key === 'ArrowDown') nextIdx = curIdx < 0 ? 0 : (curIdx + 1) % items.length;
+    else nextIdx = curIdx <= 0 ? items.length - 1 : curIdx - 1;
+    items[nextIdx]?.focus({ preventScroll: true });
+  };
 
   const handleExport = async (format: ManuscriptExportFormat, label: string): Promise<void> => {
     if (busyFormat) return;
@@ -80,7 +115,7 @@ export function ManuscriptExportPopover({
         leaves,
         citationStyle
       });
-      setOpen(false);
+      closeAndRestoreFocus();
       if (res.saved) {
         toast.success(`已导出${label}（${res.filename}）`);
       }
@@ -94,11 +129,18 @@ export function ManuscriptExportPopover({
   return (
     <div ref={rootRef} className="relative shrink-0">
       <button
+        ref={triggerBtnRef}
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
         disabled={busyFormat !== null}
         onClick={() => setOpen((v) => !v)}
+        onKeyDown={(e) => {
+          if (!open && e.key === 'ArrowDown') {
+            e.preventDefault();
+            setOpen(true);
+          }
+        }}
         className="cure-wash inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-xs)] px-2 py-1 text-[12px] font-medium whitespace-nowrap text-ink-secondary disabled:opacity-55"
         style={{ backgroundColor: open ? 'var(--wash-hover)' : undefined }}
       >
@@ -113,21 +155,28 @@ export function ManuscriptExportPopover({
 
       {open && (
         <div
+          ref={menuRef}
           role="menu"
           aria-label="导出笔记文稿"
+          onKeyDown={handleMenuKeyDown}
           className="cure-elevated cure-pop-in absolute top-full right-0 mt-1.5 w-64 min-w-[256px] rounded-[var(--radius-md)] p-1.5"
           style={{ zIndex: 'var(--z-popover)' }}
         >
           <div className="mb-1 border-b border-[var(--hairline)] px-1.5 pb-1.5">
             <div className="mb-1 text-[12px] font-medium text-ink-muted">参考文献格式</div>
-            <div className="grid grid-cols-2 gap-0.5 rounded-[8px] bg-sunken p-[3px]">
+            <div
+              role="group"
+              aria-label="参考文献格式"
+              className="grid grid-cols-2 gap-0.5 rounded-[8px] bg-sunken p-[3px]"
+            >
               {CITATION_STYLES.map((st) => {
                 const active = citationStyle === st.id;
                 return (
                   <button
                     key={st.id}
                     type="button"
-                    aria-pressed={active}
+                    role="menuitemradio"
+                    aria-checked={active}
                     onClick={() => onCitationStyleChange(st.id)}
                     className="rounded-[5px] px-2 py-1 text-center text-[12px] font-medium whitespace-nowrap transition-colors"
                     style={{

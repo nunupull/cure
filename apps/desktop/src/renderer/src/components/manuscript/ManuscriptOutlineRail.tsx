@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, GripVertical } from 'lucide-react';
 import type { ManuscriptProjection } from '@cure/core';
+import { isNativeImeComposing, isReactImeComposing } from '../../editor/imeGuard';
 
 export type OutlineDropPosition = 'before' | 'after';
 
@@ -56,9 +57,23 @@ export function ManuscriptOutlineRail({
   onReorderPlacement
 }: ManuscriptOutlineRailProps) {
   const railRef = useRef<HTMLElement | null>(null);
+  const pendingFocusPlacementIdRef = useRef<string | null>(null);
   const [dragState, setDragState] = useState<DragState | null>(null);
   const dragRef = useRef<DragState | null>(null);
   dragRef.current = dragState;
+
+  useLayoutEffect(() => {
+    const focusTargetId = pendingFocusPlacementIdRef.current;
+    if (!focusTargetId || !railRef.current) return;
+    const btn = railRef.current.querySelector<HTMLButtonElement>(
+      `[data-outline-focus-id="${CSS.escape(focusTargetId)}"]`
+    );
+    if (btn) {
+      pendingFocusPlacementIdRef.current = null;
+      btn.focus({ preventScroll: true });
+      btn.scrollIntoView?.({ block: 'nearest' });
+    }
+  }, [projection]);
 
   useEffect(() => {
     if (!dragState) return;
@@ -102,6 +117,7 @@ export function ManuscriptOutlineRail({
     const onPointerUp = (): void => finishDrag(true);
     const onPointerCancel = (): void => finishDrag(false);
     const onKeyDown = (e: KeyboardEvent): void => {
+      if (isNativeImeComposing(e)) return;
       if (e.key === 'Escape' && dragRef.current?.active) {
         e.preventDefault();
         e.stopPropagation();
@@ -209,6 +225,7 @@ export function ManuscriptOutlineRail({
 
                 <button
                   type="button"
+                  data-outline-focus-id={item.placement.id}
                   aria-current={activePlacementId === item.placement.id ? 'true' : undefined}
                   title={`${item.index + 1}. ${itemTitle}（拖拽或按 Alt+上下方向键调序）`}
                   className="min-w-0 flex-1 truncate text-left"
@@ -217,11 +234,14 @@ export function ManuscriptOutlineRail({
                     onSelectPlacement(item.placement.id);
                   }}
                   onKeyDown={(e) => {
+                    if (isReactImeComposing(e)) return;
                     if (e.altKey && e.key === 'ArrowUp' && item.index > 0) {
                       e.preventDefault();
+                      pendingFocusPlacementIdRef.current = item.placement.id;
                       onReorderPlacement(deskId, item.placement.id, item.index - 1);
                     } else if (e.altKey && e.key === 'ArrowDown' && item.index < totalCount - 1) {
                       e.preventDefault();
+                      pendingFocusPlacementIdRef.current = item.placement.id;
                       onReorderPlacement(deskId, item.placement.id, item.index + 1);
                     }
                   }}

@@ -4,6 +4,7 @@ import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tip
 import { parseWikiLinkTarget, resolveSingleTransclusion } from '@cure/core';
 import { useVaultStore } from '../store/vaultStore';
 import { containsMathSyntax, useKatexReady } from './katexRenderer';
+import { isReactImeComposing } from './imeGuard';
 import { markdownToHtml } from './markdownCodec';
 import { navigateToCitation, normalizeTransclusionRaw } from './transclusionAndCitationBridge';
 import { navigateToWikiLink } from './wikiLinkUtils';
@@ -141,6 +142,7 @@ function TransclusionNodeView({ node, selected, updateAttributes, editor, getPos
             onBlur={() => commit(draft, false)}
             onKeyDown={(e) => {
               e.stopPropagation();
+              if (isReactImeComposing(e)) return;
               if (e.key === 'Enter') {
                 e.preventDefault();
                 commit(draft, true);

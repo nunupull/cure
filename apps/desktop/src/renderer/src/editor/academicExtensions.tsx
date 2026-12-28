@@ -20,6 +20,7 @@ import {
   type CalloutKind
 } from './markdownCodec';
 import { BlockMathExtension, InlineMathExtension } from './mathExtensions';
+import { recordViewCompositionEnd } from './imeGuard';
 import { CureTableExtensions } from './tableExtension';
 import { navigateToCitation } from './transclusionAndCitationBridge';
 import { TransclusionBlockExtension } from './transclusionExtension';
@@ -345,6 +346,25 @@ export const WikiLinkDecorationExtension = Extension.create({
   }
 });
 
+export const ImeCompositionTrackerExtension = Extension.create({
+  name: 'imeCompositionTracker',
+
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        props: {
+          handleDOMEvents: {
+            compositionend: (view) => {
+              recordViewCompositionEnd(view);
+              return false;
+            }
+          }
+        }
+      })
+    ];
+  }
+});
+
 /**
  * Shared schema-bearing extension set used by both `CureEditor` and lossless round-trip Vitest tests.
  */
@@ -352,6 +372,7 @@ export function createCureEditorSchemaExtensions(opts?: {
   currentLeafId?: string | null;
 }): AnyExtension[] {
   return [
+    ImeCompositionTrackerExtension,
     StarterKit.configure({
       undoRedo: false,
       heading: { levels: [1, 2, 3, 4] }

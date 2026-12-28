@@ -6,6 +6,7 @@ import {
   type NodeViewProps
 } from '@tiptap/react';
 import { renderMathWithFallback, useKatexReady } from './katexRenderer';
+import { isReactImeComposing } from './imeGuard';
 
 /* ---------- 1. Inline KaTeX Math Node (`$...$`) ---------- */
 
@@ -54,6 +55,7 @@ function InlineMathView({ node, selected, updateAttributes, editor, getPos }: No
           onBlur={() => commit(draft, false)}
           onKeyDown={(e) => {
             e.stopPropagation();
+            if (isReactImeComposing(e)) return;
             if (e.key === 'Enter') {
               e.preventDefault();
               commit(draft, true);
@@ -202,6 +204,7 @@ function BlockMathView({ node, selected, updateAttributes, editor, getPos }: Nod
             onBlur={() => commit(draft, false)}
             onKeyDown={(e) => {
               e.stopPropagation();
+              if (isReactImeComposing(e)) return;
               if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                 e.preventDefault();
                 commit(draft, true);

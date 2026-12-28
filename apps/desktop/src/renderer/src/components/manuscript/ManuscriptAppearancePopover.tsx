@@ -8,6 +8,7 @@ import {
   type PaperPolarity,
   type ReadingScale
 } from '@cure/design-tokens/paper-stocks';
+import { isNativeImeComposing } from '../../editor/imeGuard';
 import { useUiStore } from '../../store/uiStore';
 
 const SCALE_SEGMENTS: ReadonlyArray<{ id: ReadingScale; label: string }> = [
@@ -33,6 +34,8 @@ function resolveActivePolarity(theme: ThemePreference): PaperPolarity {
 export function ManuscriptAppearancePopover() {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const triggerBtnRef = useRef<HTMLButtonElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
 
   const theme = useUiStore((s) => s.theme);
   const setTheme = useUiStore((s) => s.setTheme);
@@ -47,13 +50,22 @@ export function ManuscriptAppearancePopover() {
 
   useEffect(() => {
     if (!open) return;
+    requestAnimationFrame(() => {
+      const firstActive =
+        dialogRef.current?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]') ??
+        dialogRef.current?.querySelector<HTMLButtonElement>('button');
+      firstActive?.focus({ preventScroll: true });
+    });
     const onPointerDown = (e: PointerEvent): void => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent): void => {
+      if (isNativeImeComposing(e)) return;
       if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
         setOpen(false);
+        requestAnimationFrame(() => triggerBtnRef.current?.focus({ preventScroll: true }));
       }
     };
     window.addEventListener('pointerdown', onPointerDown);
@@ -67,6 +79,7 @@ export function ManuscriptAppearancePopover() {
   return (
     <div ref={rootRef} className="relative shrink-0">
       <button
+        ref={triggerBtnRef}
         type="button"
         aria-label="纸张与排版"
         aria-haspopup="dialog"
@@ -83,6 +96,7 @@ export function ManuscriptAppearancePopover() {
 
       {open && (
         <div
+          ref={dialogRef}
           role="dialog"
           aria-label="纸张与排版"
           className="cure-elevated cure-pop-in absolute top-full right-0 mt-1.5 flex w-72 min-w-[276px] flex-col gap-2 rounded-[var(--radius-md)] p-2.5"

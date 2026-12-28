@@ -1,16 +1,22 @@
+import { useEffect, useRef } from 'react';
 import type { Editor } from '@tiptap/core';
 import {
   CheckSquare, Code, FileSymlink, Heading1, Heading2, Heading3,
   Info, List, ListOrdered, Minus, Quote, Sigma, Table as TableIcon, type LucideIcon
 } from 'lucide-react';
-import { type AutocompleteMenuState, type AutocompleteSuggestionItem } from './autocompleteEngine';
+import {
+  fuzzyScore,
+  type AutocompleteMenuState,
+  type AutocompleteSuggestionItem
+} from './autocompleteEngine';
 import { getAcademicCardTemplates, insertAcademicCardTemplate } from './cardTemplates';
 import { insertDefaultTable } from './tableExtension';
 
 export {
   buildCitationSuggestions, buildTagSuggestions, buildWikiLinkSuggestions,
-  detectAutocompleteTrigger, fuzzyScore, type AutocompleteMenuState,
-  type AutocompleteSuggestionItem, type AutocompleteTriggerKind, type AutocompleteTriggerMatch
+  detectAutocompleteTrigger, fuzzyScore, normalizeImeQuery,
+  type AutocompleteMenuState, type AutocompleteSuggestionItem,
+  type AutocompleteTriggerKind, type AutocompleteTriggerMatch, type DetectAutocompleteOptions
 } from './autocompleteEngine';
 
 export interface SlashCommandDef {
@@ -48,18 +54,23 @@ export const SLASH_ITEMS: readonly SlashCommandDef[] = [
 ];
 
 export function buildSlashSuggestions(rawQuery: string): AutocompleteSuggestionItem[] {
-  const q = rawQuery.trim().toLowerCase();
+  const q = rawQuery.replace(/'+/g, '').trim().toLowerCase();
+  const qCompact = q.replace(/\s+/g, '');
   const templateCommands: SlashCommandDef[] = getAcademicCardTemplates().map((tpl) => ({
     id: tpl.id,
     label: tpl.label,
-    keywords: tpl.keywords,
+    keywords: `${tpl.keywords} moban template`,
     badge: '模板',
     icon: tpl.icon,
     run: (e) => insertAcademicCardTemplate(e, tpl.contentMd)
   }));
   const allCommands = [...SLASH_ITEMS, ...templateCommands];
   return allCommands
-    .filter((item) => !q || item.label.toLowerCase().includes(q) || item.keywords.toLowerCase().includes(q))
+    .filter((item) => {
+      if (!qCompact) return true;
+      const hay = `${item.label} ${item.keywords}`.toLowerCase();
+      return hay.includes(q) || hay.includes(qCompact) || fuzzyScore(item.label, rawQuery) >= 240;
+    })
     .map((item) => ({
       id: `slash:${item.id}`,
       kind: 'slash',
@@ -74,6 +85,10 @@ export function buildSlashSuggestions(rawQuery: string): AutocompleteSuggestionI
     }));
 }
 
+export function getAutocompleteOptionDomId(listboxId: string, index: number): string {
+  return `${listboxId}-opt-${index}`;
+}
+
 const MENU_HEADER_LABELS = {
   slash: '插入块与卡片模板',
   wikilink: '关联卡片与小节（输入 # 选小节）',
@@ -83,23 +98,40 @@ const MENU_HEADER_LABELS = {
 } as const;
 
 export function EditorAutocompleteMenu({
-  state, items, editor, onClose
+  listboxId = 'cure-editor-ac',
+  state,
+  items,
+  editor,
+  onClose
 }: {
+  listboxId?: string;
   state: AutocompleteMenuState;
   items: readonly AutocompleteSuggestionItem[];
   editor: Editor;
   onClose: () => void;
 }) {
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const container = listRef.current;
+    if (!container || items.length === 0) return;
+    const clampedIdx = Math.max(0, Math.min(items.length - 1, state.index));
+    const activeEl = container.querySelector<HTMLElement>(`[data-ac-index="${clampedIdx}"]`);
+    activeEl?.scrollIntoView?.({ block: 'nearest' });
+  }, [state.index, state.kind, items.length]);
+
   if (items.length === 0) return null;
 
   return (
     <div
+      ref={listRef}
+      id={listboxId}
       role="listbox"
       aria-label={MENU_HEADER_LABELS[state.kind]}
       className="cure-elevated cure-pop-in absolute max-h-64 w-72 min-w-[260px] overflow-y-auto rounded-[var(--radius-md)] p-1"
       style={{ top: state.top, left: state.left, zIndex: 'var(--z-popover)' }}
       onMouseDown={(e) => e.preventDefault()}
-      onPointerDown={(e) => e.stopPropagation()}
+      onPointerDown={(e) => e.preventDefault()}
     >
       <div className="mb-0.5 border-b border-[var(--hairline)] px-2 py-1 text-[12px] font-medium text-ink-muted">
         {MENU_HEADER_LABELS[state.kind]}
@@ -110,6 +142,8 @@ export function EditorAutocompleteMenu({
         return (
           <button
             key={item.id}
+            id={getAutocompleteOptionDomId(listboxId, idx)}
+            data-ac-index={idx}
             type="button"
             role="option"
             aria-selected={active}
@@ -126,7 +160,7 @@ export function EditorAutocompleteMenu({
               {item.detail && <span className="truncate text-[12px] text-ink-muted">· {item.detail}</span>}
             </span>
             {item.badge && (
-              <span className="cure-tabular shrink-0 rounded-[var(--radius-xs)] bg-sunken px-1.5 py-0.5 text-[12px] text-ink-muted">
+              <span className="cure-tabular shrink-0 rounded-[var(--radius-xs)] bg-sunken px-1.5 py-0.5 text-[12px] text-ink-muted tabular-nums">
                 {item.badge}
               </span>
             )}

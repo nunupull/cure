@@ -1,22 +1,31 @@
-import { lazy, Suspense } from 'react';
+import { lazy, memo, Suspense } from 'react';
 import { BookOpen } from 'lucide-react';
 import type { ManuscriptAsideItem } from '@cure/core';
 import { useVaultStore } from '../../store/vaultStore';
 import { useUiStore } from '../../store/uiStore';
-import { CureEditor } from '../../editor/CureEditor';
+import { CureEditor, type EditorInitialCaret } from '../../editor/CureEditor';
+import { StaticLeafView } from '../../editor/StaticLeafView';
 import { InteractiveLeafSandbox } from '../widget/InteractiveLeafSandbox';
 
 const AssetCard = lazy(() =>
   import('../desk/AssetCard').then((m) => ({ default: m.AssetCard }))
 );
 
-export function ManuscriptAsideCard({
-  aside,
-  onActivate
-}: {
+export interface ManuscriptAsideCardProps {
   aside: ManuscriptAsideItem;
-  onActivate?: () => void;
-}) {
+  isEditing?: boolean;
+  initialCaret?: EditorInitialCaret | null;
+  onInitialCaretConsumed?: () => void;
+  onActivate?: (coords?: { clientX: number; clientY: number }) => void;
+}
+
+export const ManuscriptAsideCard = memo(function ManuscriptAsideCard({
+  aside,
+  isEditing = false,
+  initialCaret = null,
+  onInitialCaretConsumed,
+  onActivate
+}: ManuscriptAsideCardProps) {
   const sourceTitle = useVaultStore((s) =>
     aside.leaf.sourceId ? s.sources.get(aside.leaf.sourceId)?.title ?? null : null
   );
@@ -24,7 +33,9 @@ export function ManuscriptAsideCard({
   return (
     <div
       data-tint={aside.placement.tint}
-      onFocusCapture={onActivate}
+      onFocusCapture={() => {
+        if (!isEditing && aside.leaf.kind !== 'note') onActivate?.();
+      }}
       className="rounded-[var(--radius-sm)] border-l-2 border-[var(--accent-seal)] px-3 py-2 text-[length:var(--type-aside,13px)] leading-[var(--leading-aside,1.6)]"
       style={{ backgroundColor: 'var(--leaf-bg)', boxShadow: 'var(--shadow-leaf)' }}
     >
@@ -39,8 +50,23 @@ export function ManuscriptAsideCard({
         <Suspense fallback={<div className="py-1 text-[12px] text-ink-faint">载入中…</div>}>
           <AssetCard leaf={aside.leaf} compact={false} />
         </Suspense>
+      ) : isEditing ? (
+        <CureEditor
+          leafId={aside.leaf.id}
+          variant="aside"
+          initialCaret={initialCaret}
+          onInitialCaretConsumed={onInitialCaretConsumed}
+          placeholder="输入旁注内容…"
+        />
       ) : (
-        <CureEditor leafId={aside.leaf.id} variant="aside" placeholder="输入旁注内容…" />
+        <StaticLeafView
+          markdown={aside.leaf.contentMd}
+          variant="aside"
+          leafId={aside.leaf.id}
+          interactive
+          placeholder="输入旁注内容…"
+          onActivateEdit={(coords) => onActivate?.(coords)}
+        />
       )}
       {aside.leaf.kind !== 'asset' && aside.leaf.sourceId && sourceTitle && (
         <button
@@ -62,4 +88,4 @@ export function ManuscriptAsideCard({
       )}
     </div>
   );
-}
+});
