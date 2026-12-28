@@ -9,6 +9,7 @@
 
 import type { Leaf } from './types';
 import { isSubDeskPortalLeaf } from './subdesk';
+import { parseWikiLinkTarget } from './wikilink';
 
 function stripCode(md: string): string {
   return md
@@ -19,25 +20,27 @@ function stripCode(md: string): string {
 export interface ParsedWikiLink {
   raw: string;
   target: string;
+  section: string | null;
   alias: string | null;
   index: number;
 }
 
-const WIKI_LINK_RE = /\[\[([^[\]|#\n]+?)(?:#[^[\]|\n]*)?(?:\|([^[\]\n]+?))?\]\]/g;
+const WIKI_LINK_TOKEN_RE = /\[\[([^[\]\n]+)\]\]/g;
 
 export function extractWikiLinks(contentMd: string): ParsedWikiLink[] {
   const masked = stripCode(contentMd);
   const out: ParsedWikiLink[] = [];
-  WIKI_LINK_RE.lastIndex = 0;
+  WIKI_LINK_TOKEN_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
-  while ((m = WIKI_LINK_RE.exec(masked)) !== null) {
-    const target = (m[1] ?? '').trim();
-    if (!target) continue;
-    const alias = m[2] ? m[2].trim() : null;
+  while ((m = WIKI_LINK_TOKEN_RE.exec(masked)) !== null) {
+    const raw = contentMd.slice(m.index, m.index + m[0].length);
+    const parts = parseWikiLinkTarget(raw);
+    if (!parts.title) continue;
     out.push({
-      raw: contentMd.slice(m.index, m.index + m[0].length),
-      target,
-      alias: alias || null,
+      raw,
+      target: parts.title,
+      section: parts.section,
+      alias: parts.alias,
       index: m.index
     });
   }

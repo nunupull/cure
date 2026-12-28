@@ -15,7 +15,8 @@ import { desktopApi } from '../../store/api';
 import { syncController } from '../../store/syncClient';
 import { useUiStore } from '../../store/uiStore';
 import { useVaultStore } from '../../store/vaultStore';
-import { PdfPageCanvas, type PageExcerptCardRef } from './PdfPageCanvas';
+import { PdfPageCanvas, type PageExcerptCardRef, type PdfAreaSelectPayload } from './PdfPageCanvas';
+import { extractIntersectingOcrCaption, formatPdfAreaSnipQuote } from './pdfAreaSnip';
 import { classifyPdfLoadError, openPdfDocumentFromUrl, type PdfMissingReason } from './pdfBlobTransport';
 import { extractPdfSelectionFromDom } from './pdfColumnSelection';
 import pdfWorkerSource from 'pdfjs-dist/build/pdf.worker.min.mjs?raw';
@@ -29,7 +30,8 @@ export interface PdfReaderProps {
   source: Source;
   annotations: Annotation[];
   activeAnnotationId: string | null;
-  jumpToPageRequest: { page: number; nonce: number } | null;
+  flashAnnotationId?: string | null;
+  jumpToPageRequest: { page: number; annotationId?: string; nonce: number } | null;
   onPageCountResolved: (count: number) => void;
   onCreateHighlight: (payload: {
     kind: 'pdf_text' | 'pdf_area'; page: number; rotation: PageRotation;
@@ -40,7 +42,7 @@ export interface PdfReaderProps {
 }
 
 export default function PdfReader({
-  source, annotations, activeAnnotationId, jumpToPageRequest,
+  source, annotations, activeAnnotationId, flashAnnotationId = null, jumpToPageRequest,
   onPageCountResolved, onCreateHighlight, onSelectAnnotation, onJumpToLeaf
 }: PdfReaderProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -280,6 +282,31 @@ export default function PdfReader({
     });
   };
 
+  const handleAreaSelect = async (pageNum: number, payload: PdfAreaSelectPayload): Promise<void> => {
+    const canonical = unrotateNormalizedRect(payload.viewportRect, rotation);
+    let words = payload.ocrWords;
+    if (words.length === 0) {
+      const cached = await desktopApi.getPdfPageOcr(source.id, pageNum).catch(() => null);
+      if (cached?.ok && cached.words.length > 0) words = cached.words;
+    }
+    const ocrCaption = extractIntersectingOcrCaption(words, canonical);
+    let quote = ocrCaption;
+    if (payload.pngBytes && payload.pngBytes.byteLength > 0) {
+      try {
+        const meta = await desktopApi.writeBlobBytes({
+          filename: `pdf-snip-p${pageNum}.png`,
+          mime: 'image/png',
+          bytes: payload.pngBytes
+        });
+        quote = formatPdfAreaSnipQuote({ pageNum, blobId: meta.blobId, ocrCaption });
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : '保存图表截图失败');
+      }
+    }
+    onCreateHighlight({
+      kind: 'pdf_area', page: pageNum, rotation, rects: [canonical], quote, color: activeColor
+    });
+  };
   const hasSyncTarget = Boolean(syncSession) || syncController.hasActiveTarget();
   const handleJumpCard = (leafId: string): void => {
     if (onJumpToLeaf) onJumpToLeaf(leafId);
@@ -422,14 +449,10 @@ export default function PdfReader({
                 mode={mode}
                 annotations={annsByPage.get(pageNum) ?? []}
                 activeAnnotationId={activeAnnotationId}
+                flashAnnotationId={flashAnnotationId}
                 pageExcerptCards={excerptCardsByPage.get(pageNum)}
                 onTextMouseUp={handleTextMouseUp}
-                onAreaSelect={(rect) => {
-                  const canonical = unrotateNormalizedRect(rect, rotation);
-                  onCreateHighlight({
-                    kind: 'pdf_area', page: pageNum, rotation, rects: [canonical], quote: '', color: activeColor
-                  });
-                }}
+                onAreaSelect={(payload) => void handleAreaSelect(pageNum, payload)}
                 onSelectAnnotation={onSelectAnnotation}
                 onJumpToLeaf={handleJumpCard}
               />

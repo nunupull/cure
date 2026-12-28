@@ -7,6 +7,7 @@ import {
   type Leaf,
   type SourceKind
 } from '@cure/core';
+import { parsePdfAreaSnipQuote } from './pdfAreaSnip';
 
 const HL_VAR: Record<HighlightColor, string> = {
   amber: 'var(--hl-amber)',
@@ -121,9 +122,33 @@ export function ReadingAnnotationRail({
                     </div>
                   </div>
 
-                  <p className="line-clamp-5 text-[12px] leading-relaxed text-ink">
-                    {ann.quote || `（第 ${ann.page} 页区域框选）`}
-                  </p>
+                  {(() => {
+                    const snip = ann.kind === 'pdf_area' ? parsePdfAreaSnipQuote(ann.quote) : null;
+                    if (snip?.imageUrl) {
+                      return (
+                        <div className="mt-1 flex flex-col gap-1.5">
+                          <div className="overflow-hidden rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-white p-1.5">
+                            <img
+                              src={snip.imageUrl}
+                              alt={snip.alt || `第 ${ann.page} 页图表摘录`}
+                              loading="lazy"
+                              className="max-h-40 w-full object-contain"
+                            />
+                          </div>
+                          {snip.caption && (
+                            <p className="line-clamp-3 text-[12px] leading-relaxed text-ink-secondary">
+                              {snip.caption}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    }
+                    return (
+                      <p className="line-clamp-5 text-[12px] leading-relaxed text-ink">
+                        {ann.quote || `（第 ${ann.page} 页区域框选）`}
+                      </p>
+                    );
+                  })()}
 
                   {validLeaf && (
                     <button

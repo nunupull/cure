@@ -25,8 +25,8 @@
         "name": "Cure",
         "alternateName": "Cure 本地优先二维白板与连续长文实时同步写作软件",
         "applicationCategory": "ProductivityApplication",
-        "operatingSystem": "Windows 10/11 (Electron), Android Native APK, Mobile & Web PWA, WebDAV & Docker Self-Hosted Sync",
-        "softwareVersion": "0.3.0",
+        "operatingSystem": "Windows 10/11 (Electron), Android Native APK, Mobile & Web PWA, Serverless S3 / R2 / MinIO, WebDAV & Docker Self-Hosted Sync",
+        "softwareVersion": "0.4.0",
         "url": "https://nunupull.github.io/cure/",
         "downloadUrl": "https://github.com/nunupull/cure/releases/latest",
         "installUrl": "https://github.com/nunupull/cure/releases/latest",
@@ -39,13 +39,13 @@
           "priceCurrency": "USD"
         },
         "screenshot": "https://nunupull.github.io/cure/social-preview.png",
-        "description": "Open-source local-first spatial whiteboard and continuous long-form manuscript writer built on Node 24 built-in node:sqlite WAL and Yjs CRDT, paired with a signed native Android APK, offline-first mobile PWA, conflict-free append-only WebDAV sync, and single-container Docker self-hosted sync server.",
+        "description": "Open-source local-first spatial whiteboard and continuous long-form manuscript writer built on Node 24 built-in node:sqlite WAL and Yjs CRDT, featuring a lossless academic block editor (GFM tables, offline KaTeX math, callouts), 2x DPR PDF figure snipping, a signed native Android APK, offline-first mobile PWA, serverless S3/R2/MinIO and append-only WebDAV sync, and a single-container Docker self-hosted sync server.",
         "featureList": [
-          "Four live synchronized projections (Whiteboard, Split View, Continuous Manuscript, Mind Map) with nested Sub-Board Portals and multi-board atomic card reuse",
-          "Hybrid multi-LOD canvas using rbush R-Tree (10,000 cards indexed in 47 ms, 8.00 ms/frame at 9,200 visible cards)",
-          "Two-column academic PDF smart text selection, HTTP 206 Range LRU PDF reader, and Windows WinRT offline OCR indexed into SQLite FTS5",
-          "Signed native Android APK and offline-first mobile PWA (@cure/mobile) with 3-page LRU offline PDF reader, system Share-to-Cure, and WYSIWYG editing",
-          "Three user-configurable sync modes: LAN QR bridge, conflict-free append-only WebDAV (Nextcloud, Synology NAS, Nutstore, Alist), and single-container Docker server with optional AES-256-GCM E2EE",
+          "Four live synchronized projections (Whiteboard, Split View, Continuous Manuscript, drag-reparentable Mind Map) with spatial clipboard, nested Sub-Board Portals, and multi-board atomic card reuse",
+          "Lossless academic block editor with GFM tables, lazy offline KaTeX math, cure-blob:// images, 5 callout types, and inline [[Card#Section]] & #parent/child tag autocomplete",
+          "Two-column academic PDF smart selection, 2x DPR area figure/formula snipping with local WinRT OCR captions, and HTTP 206 Range LRU PDF reader",
+          "Signed native Android APK and offline-first mobile PWA (@cure/mobile) with system Share-to-Cure for PDFs/images, offline voice notes, and 3-page LRU offline PDF reader",
+          "Four user-configurable sync modes: LAN QR bridge, serverless S3 / Cloudflare R2 / MinIO / Aliyun OSS direct sync, conflict-free WebDAV with O(1) heads/ idle polling, and single-container Docker server with optional AES-256-GCM E2EE",
           "Offline Word .docx export (with native Word footnotes and embedded images), print-ready .html, .zip Markdown bundles, .curebak archives, and 50-revision per-card history"
         ],
         "author": {
@@ -86,7 +86,7 @@
             "name": "不搭建服务器可以离线使用和同步 Cure 吗？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "可以。桌面端与 Android 原生端默认离线保存在本机，局域网 Wi-Fi 下可直接扫码连接同步，也可直接填写坚果云、Nextcloud 或群晖 NAS 的 WebDAV 地址进行追加式增量同步，或用单容器 Docker 一键自托管 apps/sync-server。"
+              "text": "可以。桌面端与 Android 原生端默认离线保存在本机，局域网 Wi-Fi 下可直接扫码连接同步，也可直接填写 Cloudflare R2 / MinIO / 阿里云 OSS 对象存储或坚果云、Nextcloud、群晖 NAS 的 WebDAV 地址进行追加式增量同步，或用单容器 Docker 一键自托管 apps/sync-server。"
             }
           }
         ]
@@ -660,10 +660,10 @@
       <div>
         <h1>在二维白板上铺开卡片，<br />长文初稿同步成型</h1>
         <p class="lead">
-          同一份本地 SQLite 与 Yjs 数据同时驱动无限白板、分屏对照、连续长文与思维导图四种视图，配套签名 Android 原生客户端、WebDAV 网盘 / NAS 增量同步与单容器自托管服务，离线直出带脚注的 Word .docx、HTML 与开放 Markdown。
+          同一份本地 SQLite 与 Yjs 数据同时驱动无限白板、分屏对照、连续长文与思维导图四种视图，支持无损公式/表格/提示块编辑、PDF 图表框选截屏、签名 Android 原生客户端、S3 对象存储（R2 / MinIO / OSS）与 WebDAV 网盘增量同步，离线直出带脚注的 Word .docx、HTML 与开放 Markdown。
         </p>
         <div class="hero-actions">
-          <a class="btn-primary" href="https://github.com/nunupull/cure/releases/latest">下载 Windows 与 Android 版 (v0.3.0)</a>
+          <a class="btn-primary" href="https://github.com/nunupull/cure/releases/latest">下载 Windows 与 Android 版 (v0.4.0)</a>
           <a class="btn-secondary" href="./mobile/">在线打开手机离线端</a>
         </div>
       </div>

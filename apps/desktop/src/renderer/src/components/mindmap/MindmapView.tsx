@@ -2,17 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronRight,
   Compass,
+  FileText,
   Folder,
   GitBranchPlus,
   Link2,
   Maximize,
   Minus,
-  Plus
+  Plus,
+  Trash2
 } from 'lucide-react';
-import { toast } from 'sonner';
 import {
-  markdownToPlainText,
-  parseLeafAssetData,
   projectDeskToMindmap,
   type Folio,
   type MindmapLayoutNode,
@@ -20,8 +19,9 @@ import {
   type Thread
 } from '@cure/core';
 import { useVaultStore } from '../../store/vaultStore';
-import { ydocHub } from '../../store/ydocHub';
 import { useUiStore } from '../../store/uiStore';
+import { MindmapProsePanel } from './MindmapProsePanel';
+import { useMindmapInteractions } from './useMindmapInteractions';
 
 export function MindmapView({ deskId }: { deskId: string }) {
   const desk = useVaultStore((s) => s.desks.get(deskId));
@@ -33,44 +33,38 @@ export function MindmapView({ deskId }: { deskId: string }) {
   const allFolios = useVaultStore((s) => s.folios);
   const allThreads = useVaultStore((s) => s.threads);
 
-  const renameDesk = useVaultStore((s) => s.renameDesk);
-  const updateFolio = useVaultStore((s) => s.updateFolio);
-  const updateLeafMeta = useVaultStore((s) => s.updateLeafMeta);
-  const updateLeafContentCache = useVaultStore((s) => s.updateLeafContentCache);
-  const createFolio = useVaultStore((s) => s.createFolio);
-  const createLeafOnDesk = useVaultStore((s) => s.createLeafOnDesk);
-  const createThread = useVaultStore((s) => s.createThread);
-
   const setViewMode = useUiStore((s) => s.setViewMode);
   const selectSinglePlacement = useUiStore((s) => s.selectSinglePlacement);
   const requestScrollToPlacement = useUiStore((s) => s.requestScrollToPlacement);
-  const setInspectorLeafId = useUiStore((s) => s.setInspectorLeafId);
+  const inspectorLeafId = useUiStore((s) => s.inspectorLeafId);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [cam, setCam] = useState({ x: 80, y: 360, zoom: 1 });
   const [selectedId, setSelectedId] = useState<string>(`desk:${deskId}`);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editDraft, setEditDraft] = useState('');
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
   const panRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
 
-  const projection = useMemo(() => {
-    if (!desk) return null;
-    const placements: Placement[] = [];
+  const { folios, placements, threads } = useMemo(() => {
+    const pList: Placement[] = [];
     for (const id of placementIds ?? []) {
       const p = allPlacements.get(id);
-      if (p) placements.push(p);
+      if (p) pList.push(p);
     }
-    const folios: Folio[] = [];
+    const fList: Folio[] = [];
     for (const id of folioIds ?? []) {
       const f = allFolios.get(id);
-      if (f) folios.push(f);
+      if (f) fList.push(f);
     }
-    const threads: Thread[] = [];
+    const tList: Thread[] = [];
     for (const id of threadIds ?? []) {
       const t = allThreads.get(id);
-      if (t) threads.push(t);
+      if (t) tList.push(t);
     }
+    return { folios: fList, placements: pList, threads: tList };
+  }, [placementIds, folioIds, threadIds, allPlacements, allFolios, allThreads]);
+
+  const projection = useMemo(() => {
+    if (!desk) return null;
     return projectDeskToMindmap({
       desk,
       folios,
@@ -79,7 +73,7 @@ export function MindmapView({ deskId }: { deskId: string }) {
       leavesById: leaves,
       collapsedIds
     });
-  }, [desk, placementIds, folioIds, threadIds, allPlacements, allFolios, allThreads, leaves, collapsedIds]);
+  }, [desk, folios, placements, threads, leaves, collapsedIds]);
 
   const nodeMap = useMemo(() => {
     const m = new Map<string, MindmapLayoutNode>();
@@ -107,7 +101,10 @@ export function MindmapView({ deskId }: { deskId: string }) {
     const bw = Math.max(200, maxX - minX);
     const bh = Math.max(120, maxY - minY);
     const pad = 80;
-    const zoom = Math.max(0.25, Math.min(1.15, Math.min((rect.width - pad * 2) / bw, (rect.height - pad * 2) / bh)));
+    const zoom = Math.max(
+      0.25,
+      Math.min(1.15, Math.min((rect.width - pad * 2) / bw, (rect.height - pad * 2) / bh))
+    );
     const cx = (minX + maxX) / 2;
     const cy = (minY + maxY) / 2;
     setCam({
@@ -117,193 +114,51 @@ export function MindmapView({ deskId }: { deskId: string }) {
     });
   }, [projection]);
 
+  const selectedNode = nodeMap.get(selectedId) ?? nodeMap.get(`desk:${deskId}`) ?? null;
+
+  const {
+    editingId,
+    setEditingId,
+    editDraft,
+    setEditDraft,
+    proseLeafId,
+    setProseLeafId,
+    dragState,
+    toggleCollapse,
+    beginEdit,
+    commitEdit,
+    addChildOf,
+    addSiblingOf,
+    deleteNode,
+    openInspectorInSitu,
+    handleNodePointerDown
+  } = useMindmapInteractions({
+    deskId,
+    folios,
+    placements,
+    threads,
+    nodeMap,
+    parentMap,
+    selectedNode,
+    setSelectedId,
+    setCollapsedIds,
+    fitView
+  });
+
   useEffect(() => {
     setSelectedId(`desk:${deskId}`);
     setEditingId(null);
+    setProseLeafId(null);
     const id = requestAnimationFrame(fitView);
     return () => cancelAnimationFrame(id);
-    // Fit on desk switch only
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deskId]);
-
-  const toggleCollapse = useCallback((id: string) => {
-    setCollapsedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
-
-  const beginEdit = useCallback((node: MindmapLayoutNode) => {
-    setEditingId(node.id);
-    setEditDraft(node.label);
-  }, []);
-
-  const commitEdit = useCallback(() => {
-    if (!editingId) return;
-    const node = nodeMap.get(editingId);
-    const trimmed = editDraft.trim();
-    if (node && trimmed && trimmed !== node.label) {
-      if (node.kind === 'desk') renameDesk(node.entityId, trimmed);
-      else if (node.kind === 'folio') updateFolio(node.entityId, { title: trimmed });
-      else if (node.leafId) {
-        const leaf = useVaultStore.getState().leaves.get(node.leafId);
-        if (leaf) {
-          if (leaf.kind === 'asset') {
-            const asset = parseLeafAssetData(leaf.widgetData);
-            const ocrText = typeof leaf.widgetData.ocrText === 'string' ? leaf.widgetData.ocrText : '';
-            const preservedPlain = asset
-              ? [trimmed, asset.filename ?? '', asset.url ?? '', asset.caption ?? '', asset.previewText ?? '', ocrText]
-                  .map((s) => s.trim())
-                  .filter(Boolean)
-                  .join('\n')
-              : [trimmed, leaf.plainText].filter(Boolean).join('\n');
-            useVaultStore.getState().updateAssetLeaf(leaf.id, {
-              title: trimmed,
-              plainText: preservedPlain
-            });
-          } else {
-            const lines = leaf.contentMd.split(/\r?\n/);
-            const firstIdx = lines.findIndex((l) => l.trim().length > 0);
-            if (firstIdx === -1) {
-              lines.splice(0, lines.length, `## ${trimmed}`, '');
-            } else {
-              const prefixMatch = /^(#{1,6}\s+)/.exec(lines[firstIdx]!.trimStart());
-              lines[firstIdx] = `${prefixMatch ? prefixMatch[1] : '## '}${trimmed}`;
-            }
-            const nextMd = lines.join('\n').trimEnd();
-            const nextPlain = markdownToPlainText(nextMd);
-            updateLeafMeta(leaf.id, { title: trimmed, contentMd: nextMd, plainText: nextPlain });
-            void ydocHub.replaceFirstBlockTextAsync(leaf.id, trimmed).then((yjsB64) => {
-              if (yjsB64) {
-                updateLeafContentCache(leaf.id, nextMd, nextPlain, trimmed, yjsB64);
-              }
-            });
-          }
-        } else {
-          updateLeafMeta(node.leafId, { title: trimmed });
-        }
-      }
-    }
-    setEditingId(null);
-  }, [editingId, editDraft, nodeMap, renameDesk, updateFolio, updateLeafMeta, updateLeafContentCache]);
-
-  const addChildOf = useCallback(
-    (target: MindmapLayoutNode) => {
-      // Ensure expanded so the new node is immediately visible
-      setCollapsedIds((prev) => {
-        if (!prev.has(target.id)) return prev;
-        const next = new Set(prev);
-        next.delete(target.id);
-        return next;
-      });
-
-      if (target.kind === 'desk') {
-        const existingCount = folioIds?.size ?? 0;
-        const folio = createFolio(
-          deskId,
-          { x: 80, y: 120 + existingCount * 400, width: 680, height: 320 },
-          '新分组'
-        );
-        const nid = `folio:${folio.id}`;
-        setSelectedId(nid);
-        setEditingId(nid);
-        setEditDraft(folio.title);
-        toast.success('已在白板同步新建分组');
-        return;
-      }
-
-      if (target.kind === 'folio') {
-        const folio = allFolios.get(target.entityId);
-        const created = createLeafOnDesk(deskId, {
-          x: (folio?.x ?? 100) + 40,
-          y: (folio?.y ?? 100) + 72,
-          folioId: target.entityId,
-          initialMd: '## 新节点\n\n',
-          focus: false
-        });
-        const nid = `place:${created.placement.id}`;
-        setSelectedId(nid);
-        setEditingId(nid);
-        setEditDraft(created.leaf.title);
-        return;
-      }
-
-      // Placement child: create new card to the right and link with a `spine` thread
-      const parentP = allPlacements.get(target.entityId);
-      const created = createLeafOnDesk(deskId, {
-        x: (parentP?.x ?? 100) + (parentP?.width ?? 300) + 56,
-        y: (parentP?.y ?? 100) + 20,
-        folioId: parentP?.folioId ?? null,
-        initialMd: '## 新子节点\n\n',
-        tint: parentP?.tint ?? 'default',
-        focus: false
-      });
-      createThread({
-        deskId,
-        kind: 'spine',
-        fromType: 'placement',
-        fromId: target.entityId,
-        toType: 'placement',
-        toId: created.placement.id
-      });
-      const nid = `place:${created.placement.id}`;
-      setSelectedId(nid);
-      setEditingId(nid);
-      setEditDraft(created.leaf.title);
-    },
-    [deskId, folioIds, allFolios, allPlacements, createFolio, createLeafOnDesk, createThread]
-  );
-
-  const addSiblingOf = useCallback(
-    (target: MindmapLayoutNode) => {
-      if (target.kind === 'desk') {
-        addChildOf(target);
-        return;
-      }
-      const pid = parentMap.get(target.id);
-      const parentNode = pid ? nodeMap.get(pid) : nodeMap.get(`desk:${deskId}`);
-      if (parentNode) addChildOf(parentNode);
-    },
-    [deskId, parentMap, nodeMap, addChildOf]
-  );
-
-  const selectedNode = nodeMap.get(selectedId) ?? nodeMap.get(`desk:${deskId}`) ?? null;
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent): void => {
-      if (editingId) return;
-      const ui = useUiStore.getState();
-      if (ui.settingsOpen || ui.commandPaletteOpen || ui.assistantOpen) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement | null)?.isContentEditable) return;
-      if (!selectedNode) return;
-      if (e.key === 'Tab') {
-        e.preventDefault();
-        addChildOf(selectedNode);
-      } else if (e.key === 'Enter') {
-        e.preventDefault();
-        addSiblingOf(selectedNode);
-      } else if (e.key === 'F2') {
-        e.preventDefault();
-        beginEdit(selectedNode);
-      } else if (e.key === ' ' && selectedNode.kind !== 'desk') {
-        e.preventDefault();
-        toggleCollapse(selectedNode.id);
-      } else if (e.shiftKey && e.key === '!') {
-        e.preventDefault();
-        fitView();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [editingId, selectedNode, addChildOf, addSiblingOf, beginEdit, toggleCollapse, fitView]);
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent): void => {
+      if ((e.target as HTMLElement | null)?.closest('[data-mm-ui]')) return;
       e.preventDefault();
       const middleHeld = (e.buttons & 4) !== 0;
       if (e.ctrlKey || e.metaKey || middleHeld) {
@@ -348,7 +203,6 @@ export function MindmapView({ deskId }: { deskId: string }) {
         panRef.current = null;
       }}
     >
-      {/* World plane */}
       <div
         className="absolute top-0 left-0 origin-top-left"
         style={{ transform: `translate(${cam.x}px, ${cam.y}px) scale(${cam.zoom})` }}
@@ -370,26 +224,29 @@ export function MindmapView({ deskId }: { deskId: string }) {
         {projection.nodes.map((node) => {
           const isSelected = selectedNode?.id === node.id;
           const isEditing = editingId === node.id;
+          const isDraggingSelf = dragState?.dragNodeId === node.id;
+          const isDropHover = dragState?.hoverTargetId === node.id;
           const hasKids = (childCountMap.get(node.id) ?? 0) > 0 || node.hiddenChildCount > 0;
           return (
             <div
               key={node.id}
               data-mm-node="true"
+              data-mm-node-id={node.id}
               data-tint={node.tint}
-              onClick={(e) => {
-                e.stopPropagation();
-                setSelectedId(node.id);
-              }}
+              onPointerDown={(e) => handleNodePointerDown(e, node)}
               onDoubleClick={(e) => {
                 e.stopPropagation();
                 beginEdit(node);
               }}
-              className="absolute flex items-center gap-1.5 rounded-[var(--radius-sm)] px-3 transition-shadow"
+              className={`absolute flex items-center gap-1.5 rounded-[var(--radius-sm)] px-3 transition-shadow ${
+                node.kind !== 'desk' ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
+              }`}
               style={{
                 left: node.x,
                 top: node.y,
                 width: node.width,
                 minHeight: node.height,
+                opacity: isDraggingSelf ? 0.45 : 1,
                 backgroundColor:
                   node.kind === 'desk'
                     ? 'var(--ink-primary)'
@@ -403,11 +260,15 @@ export function MindmapView({ deskId }: { deskId: string }) {
                     : node.kind === 'folio'
                       ? '3px solid var(--accent-indigo)'
                       : undefined,
-                boxShadow: isSelected
-                  ? '0 0 0 2px var(--accent-seal), 0 0 0 5px var(--accent-seal-ring)'
-                  : node.kind === 'desk'
-                    ? 'var(--shadow-float)'
-                    : 'var(--shadow-leaf)'
+                boxShadow: isDropHover
+                  ? dragState.hoverValid
+                    ? '0 0 0 2px var(--accent-indigo), 0 0 0 6px var(--accent-indigo-soft)'
+                    : '0 0 0 2px var(--sem-danger)'
+                  : isSelected
+                    ? '0 0 0 2px var(--accent-seal), 0 0 0 5px var(--accent-seal-ring)'
+                    : node.kind === 'desk'
+                      ? 'var(--shadow-float)'
+                      : 'var(--shadow-leaf)'
               }}
             >
               {node.kind === 'folio' && (
@@ -458,14 +319,33 @@ export function MindmapView({ deskId }: { deskId: string }) {
         })}
       </div>
 
-      {/* Compact top-left live action pill */}
+      {dragState && (
+        <div
+          className="pointer-events-none fixed rounded-[var(--radius-sm)] border px-2.5 py-1 text-[12px] font-medium shadow-lg"
+          style={{
+            left: dragState.clientX + 12,
+            top: dragState.clientY + 12,
+            zIndex: 'var(--z-popover)',
+            backgroundColor: 'var(--surface-paper)',
+            borderColor: dragState.hoverTargetId
+              ? dragState.hoverValid
+                ? 'var(--accent-indigo)'
+                : 'var(--sem-danger)'
+              : 'var(--hairline-strong)',
+            color: 'var(--ink-primary)'
+          }}
+        >
+          移动：{dragState.label}
+        </div>
+      )}
+
       <div
         data-mm-ui="true"
         className="cure-elevated cure-no-print absolute top-3.5 left-3.5 flex items-center gap-1 rounded-[var(--radius-sm)] px-2 py-1 text-[12px] text-ink-secondary"
         style={{ zIndex: 'var(--z-rail)' }}
       >
         <span className="mr-1 px-1 text-[12px] font-medium text-ink-muted">
-          脑图（与白板、笔记实时同步）
+          脑图（可拖拽重组层级，与白板实时同步）
         </span>
         <div className="h-3.5 w-px bg-[var(--hairline-strong)]" />
         <button
@@ -490,6 +370,43 @@ export function MindmapView({ deskId }: { deskId: string }) {
         </button>
         {selectedNode?.kind === 'placement' && (
           <>
+            {selectedNode.leafId && (
+              <>
+                <button
+                  type="button"
+                  title="在脑图侧边直接编辑卡片正文 (Ctrl+Enter)"
+                  onClick={() =>
+                    setProseLeafId((cur) =>
+                      cur === selectedNode.leafId ? null : selectedNode.leafId!
+                    )
+                  }
+                  className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-2 py-1"
+                  style={{
+                    backgroundColor:
+                      proseLeafId === selectedNode.leafId ? 'var(--wash-hover)' : undefined,
+                    color: proseLeafId === selectedNode.leafId ? 'var(--accent-seal)' : undefined
+                  }}
+                >
+                  <FileText size={13} />
+                  <span>编辑正文</span>
+                </button>
+                <button
+                  type="button"
+                  title="在脑图侧栏打开双向链接与卡片详情"
+                  onClick={() => openInspectorInSitu(selectedNode.leafId!)}
+                  className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-2 py-1"
+                  style={{
+                    backgroundColor:
+                      inspectorLeafId === selectedNode.leafId ? 'var(--wash-hover)' : undefined,
+                    color:
+                      inspectorLeafId === selectedNode.leafId ? 'var(--accent-indigo)' : undefined
+                  }}
+                >
+                  <Link2 size={13} />
+                  <span>双链详情</span>
+                </button>
+              </>
+            )}
             <button
               type="button"
               title="回到白板定位此卡片"
@@ -503,21 +420,25 @@ export function MindmapView({ deskId }: { deskId: string }) {
               <Compass size={13} />
               <span>定位白板</span>
             </button>
-            {selectedNode.leafId && (
-              <button
-                type="button"
-                title="查看双向链接"
-                onClick={() => setInspectorLeafId(selectedNode.leafId!)}
-                className="cure-wash rounded-[var(--radius-xs)] p-1 text-ink-muted"
-              >
-                <Link2 size={13} />
-              </button>
-            )}
           </>
+        )}
+        {selectedNode && selectedNode.kind !== 'desk' && (
+          <button
+            type="button"
+            title="移除选中节点 (Delete)"
+            aria-label="移除选中节点"
+            onClick={() => deleteNode(selectedNode)}
+            className="cure-wash rounded-[var(--radius-xs)] p-1 text-ink-muted hover:text-[var(--sem-danger)]"
+          >
+            <Trash2 size={13} />
+          </button>
         )}
       </div>
 
-      {/* Bottom-right zoom pill */}
+      {proseLeafId && (
+        <MindmapProsePanel leafId={proseLeafId} onClose={() => setProseLeafId(null)} />
+      )}
+
       <div
         data-mm-ui="true"
         className="cure-elevated cure-no-print cure-tabular absolute right-3.5 bottom-3 flex items-center gap-0.5 rounded-[var(--radius-sm)] px-1 py-0.5 text-[12px] text-ink-secondary"

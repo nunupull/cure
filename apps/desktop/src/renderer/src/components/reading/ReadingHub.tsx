@@ -7,7 +7,6 @@ import { toast } from 'sonner';
 import { classifyFile, formatFileSize, getSourceKindBadge, type Annotation, type BlobMeta, type Leaf } from '@cure/core';
 import type { ParsedDocumentPayload } from '../../../../shared/ipc';
 import { desktopApi } from '../../store/api';
-import { uint8ToBase64 } from '../../store/ydocHub';
 import { useVaultStore } from '../../store/vaultStore';
 import { useUiStore } from '../../store/uiStore';
 import { ReadingAnnotationRail } from './ReadingAnnotationRail';
@@ -43,13 +42,19 @@ export function ReadingHub() {
   const [importingDoc, setImportingDoc] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const [activeAnnId, setActiveAnnId] = useState<string | null>(null);
-  const [jumpToPage, setJumpToPage] = useState<{ page: number; nonce: number } | null>(null);
+  const [flashAnnId, setFlashAnnId] = useState<string | null>(null);
+  const [jumpToPage, setJumpToPage] = useState<{ page: number; annotationId?: string; nonce: number } | null>(null);
   const [leftRailOpen, setLeftRailOpen] = useState(true);
   const [rightRailOpen, setRightRailOpen] = useState(true);
 
+  const triggerAnnotationFlash = (annId: string): void => { setActiveAnnId(annId); setFlashAnnId(annId); };
   useEffect(() => {
-    void useVaultStore.getState().ensureAllLeavesLoaded();
-  }, [activeSourceId]);
+    if (!flashAnnId) return;
+    const t = window.setTimeout(() => setFlashAnnId((cur) => (cur === flashAnnId ? null : cur)), 2400);
+    return () => window.clearTimeout(t);
+  }, [flashAnnId]);
+
+  useEffect(() => { void useVaultStore.getState().ensureAllLeavesLoaded(); }, [activeSourceId]);
 
   const sourceList = useMemo(() => {
     return [...sources.values()]
@@ -89,15 +94,17 @@ export function ReadingHub() {
     if (!readingJumpRequest) return;
     if (activeSource && readingJumpRequest.sourceId !== activeSource.id) return;
     if (readingJumpRequest.annotationId) {
-      setActiveAnnId(readingJumpRequest.annotationId);
+      triggerAnnotationFlash(readingJumpRequest.annotationId);
       const ann = useVaultStore.getState().annotations.get(readingJumpRequest.annotationId);
       if (ann && ann.page > 0) {
-        setJumpToPage({ page: ann.page, nonce: readingJumpRequest.nonce });
+        setJumpToPage({ page: ann.page, annotationId: ann.id, nonce: readingJumpRequest.nonce });
       }
     } else if (readingJumpRequest.page) {
+      const pageAnns = activeAnnotations.filter((a) => a.page === readingJumpRequest.page);
+      if (pageAnns.length === 1) triggerAnnotationFlash(pageAnns[0]!.id);
       setJumpToPage({ page: readingJumpRequest.page, nonce: readingJumpRequest.nonce });
     }
-  }, [readingJumpRequest, activeSource?.id]);
+  }, [readingJumpRequest, activeSource?.id, activeAnnotations]);
 
   const commitImportedDocument = (blob: BlobMeta, parsed: ParsedDocumentPayload | null): void => {
     if (!parsed || parsed.sourceKind === 'pdf') {
@@ -147,8 +154,8 @@ export function ReadingHub() {
           toast.info(`「${file.name}」为非文档格式，请直接拖放到无限白板作为附件卡片使用`);
           continue;
         }
-        const meta = await desktopApi.saveBlobBytes({
-          filename: file.name, mime: info.mime, base64: uint8ToBase64(new Uint8Array(await file.arrayBuffer()))
+        const meta = await desktopApi.writeBlobBytes({
+          filename: file.name, mime: info.mime, bytes: new Uint8Array(await file.arrayBuffer())
         });
         const parsed =
           info.sourceKind === 'pdf'
@@ -235,25 +242,17 @@ export function ReadingHub() {
             </div>
             <div className="grid grid-cols-2 gap-1.5">
               <button
-                type="button"
-                disabled={importingDoc}
-                onClick={() => void handleImportDocument()}
+                type="button" disabled={importingDoc} onClick={() => void handleImportDocument()}
                 className="cure-wash inline-flex items-center justify-center gap-1 rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper px-1.5 py-1.5 text-[12px] font-medium whitespace-nowrap text-ink disabled:opacity-50"
               >
-                {importingDoc ? (
-                  <Loader2 size={12.5} className="shrink-0 animate-spin" />
-                ) : (
-                  <FileUp size={12.5} className="shrink-0" />
-                )}
+                {importingDoc ? <Loader2 size={12.5} className="shrink-0 animate-spin" /> : <FileUp size={12.5} className="shrink-0" />}
                 <span>导入文档</span>
               </button>
               <button
-                type="button"
-                onClick={() => setClipModalOpen(true)}
+                type="button" onClick={() => setClipModalOpen(true)}
                 className="cure-wash inline-flex items-center justify-center gap-1 rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper px-1.5 py-1.5 text-[12px] font-medium whitespace-nowrap text-ink"
               >
-                <Globe size={12.5} className="shrink-0" />
-                <span>网页剪藏</span>
+                <Globe size={12.5} className="shrink-0" /><span>网页剪藏</span>
               </button>
             </div>
             <div className="flex items-center gap-1 rounded-[var(--radius-xs)] bg-sunken p-0.5 text-[12px]">
@@ -420,12 +419,13 @@ export function ReadingHub() {
               source={activeSource}
               annotations={activeAnnotations}
               activeAnnotationId={activeAnnId}
+              flashAnnotationId={flashAnnId}
               jumpToPageRequest={jumpToPage}
               onPageCountResolved={(cnt) => updateSource(activeSource.id, { pageCount: cnt })}
               onCreateHighlight={(payload) => {
                 const ann = createAnnotation({ sourceId: activeSource.id, ...payload });
                 setActiveAnnId(ann.id);
-                toast.success('已保存 PDF 高亮');
+                toast.success(payload.kind === 'pdf_area' ? '已保存图表区域摘录' : '已保存 PDF 高亮');
               }}
               onSelectAnnotation={(id) => setActiveAnnId(id)}
               onJumpToLeaf={(leafId) => void handleJumpToLeaf(leafId)}
@@ -464,8 +464,8 @@ export function ReadingHub() {
           leafByAnnotationId={leafByAnnotationId}
           onCloseRail={() => setRightRailOpen(false)}
           onSelectAnnotation={(ann) => {
-            setActiveAnnId(ann.id);
-            if (ann.page > 0) setJumpToPage({ page: ann.page, nonce: Date.now() });
+            triggerAnnotationFlash(ann.id);
+            if (ann.page > 0) setJumpToPage({ page: ann.page, annotationId: ann.id, nonce: Date.now() });
           }}
           onUpdateAnnotation={(id, patch) => updateAnnotation(id, patch)}
           onDeleteAnnotation={(id) => deleteAnnotation(id)}
@@ -479,14 +479,9 @@ export function ReadingHub() {
         onClose={() => setClipModalOpen(false)}
         onClipped={(clipped) => {
           const src = createSource({
-            kind: 'web',
-            title: clipped.title,
-            url: clipped.url,
-            contentHtml: clipped.contentHtml,
-            contentMd: clipped.contentMd,
-            excerpt: clipped.excerpt,
-            author: clipped.author,
-            siteName: clipped.siteName
+            kind: 'web', title: clipped.title, url: clipped.url,
+            contentHtml: clipped.contentHtml, contentMd: clipped.contentMd,
+            excerpt: clipped.excerpt, author: clipped.author, siteName: clipped.siteName
           });
           openSource(src.id);
           toast.success(`已离线剪藏《${src.title}》`);

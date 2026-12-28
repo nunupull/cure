@@ -1,31 +1,27 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { EditorContent, useEditor, type Editor } from '@tiptap/react';
-import StarterKit from '@tiptap/starter-kit';
 import Collaboration from '@tiptap/extension-collaboration';
 import Placeholder from '@tiptap/extension-placeholder';
-import TaskList from '@tiptap/extension-task-list';
-import TaskItem from '@tiptap/extension-task-item';
-import Highlight from '@tiptap/extension-highlight';
 import Typography from '@tiptap/extension-typography';
 import * as Y from 'yjs';
-import {
-  Bold,
-  CheckSquare,
-  Code,
-  Heading1,
-  Heading2,
-  Heading3,
-  Highlighter,
-  Italic,
-  List,
-  ListOrdered,
-  Minus,
-  Quote,
-  Strikethrough
-} from 'lucide-react';
+import { Bold, Code, Highlighter, Italic, Strikethrough } from 'lucide-react';
 import { extractTitleFromMarkdown, markdownToPlainText } from '@cure/core';
 import { uint8ToBase64, ydocHub } from '../store/ydocHub';
 import { useVaultStore } from '../store/vaultStore';
+import './editorAcademic.css';
+import {
+  WikiLinkDecorationExtension,
+  createCureEditorSchemaExtensions
+} from './academicExtensions';
+import {
+  EditorAutocompleteMenu,
+  buildSlashSuggestions,
+  buildTagSuggestions,
+  buildWikiLinkSuggestions,
+  detectAutocompleteTrigger,
+  type AutocompleteMenuState,
+  type AutocompleteSuggestionItem
+} from './EditorAutocompleteMenu';
 import { htmlToMarkdown, markdownToHtml } from './markdownCodec';
 
 const MarkdownSourceEditor = lazy(() =>
@@ -44,26 +40,6 @@ export interface CureEditorProps {
   onNavigateNext?: () => void;
   onSplitAtCursor?: (beforeMd: string, afterMd: string) => void;
 }
-
-interface SlashItem {
-  id: string;
-  label: string;
-  keywords: string;
-  icon: typeof Heading1;
-  run: (editor: NonNullable<ReturnType<typeof useEditor>>) => void;
-}
-
-const SLASH_ITEMS: SlashItem[] = [
-  { id: 'h1', label: '一级标题', keywords: 'h1 heading 标题', icon: Heading1, run: (e) => e.chain().focus().toggleHeading({ level: 1 }).run() },
-  { id: 'h2', label: '二级标题', keywords: 'h2 heading 标题', icon: Heading2, run: (e) => e.chain().focus().toggleHeading({ level: 2 }).run() },
-  { id: 'h3', label: '三级标题', keywords: 'h3 heading 标题', icon: Heading3, run: (e) => e.chain().focus().toggleHeading({ level: 3 }).run() },
-  { id: 'bullet', label: '无序列表', keywords: 'ul bullet list 列表', icon: List, run: (e) => e.chain().focus().toggleBulletList().run() },
-  { id: 'ordered', label: '有序列表', keywords: 'ol ordered list 编号', icon: ListOrdered, run: (e) => e.chain().focus().toggleOrderedList().run() },
-  { id: 'task', label: '待办清单', keywords: 'todo task check 待办', icon: CheckSquare, run: (e) => e.chain().focus().toggleTaskList().run() },
-  { id: 'quote', label: '引用块', keywords: 'quote blockquote 引用', icon: Quote, run: (e) => e.chain().focus().toggleBlockquote().run() },
-  { id: 'code', label: '代码块', keywords: 'code pre 代码', icon: Code, run: (e) => e.chain().focus().toggleCodeBlock().run() },
-  { id: 'hr', label: '分隔线', keywords: 'hr divider 分隔', icon: Minus, run: (e) => e.chain().focus().setHorizontalRule().run() }
-];
 
 export function CureEditor({
   leafId,
@@ -84,58 +60,87 @@ export function CureEditor({
     ydocHub.attachYjs(Y);
     return ydocHub.getOrCreate(leafId, Y);
   }, [leafId, hubEpoch]);
+
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const idleHandleRef = useRef<number | null>(null);
   const sourceTimerRef = useRef<number | null>(null);
   const pendingSourceMdRef = useRef<string | null>(null);
   const pendingUpdatesRef = useRef<Uint8Array[]>([]);
-  const [slashState, setSlashState] = useState<{ query: string; index: number; top: number; left: number } | null>(null);
+  const seedingRef = useRef(false);
+  const [autoState, setAutoState] = useState<AutocompleteMenuState | null>(null);
   const [bubblePos, setBubblePos] = useState<{ top: number; left: number } | null>(null);
   const [sourceDraft, setSourceDraft] = useState(leaf?.contentMd ?? '');
 
-  const filteredSlash = useMemo(() => {
-    if (!slashState) return [];
-    const q = slashState.query.toLowerCase();
-    if (!q) return SLASH_ITEMS;
-    return SLASH_ITEMS.filter(
-      (item) => item.label.toLowerCase().includes(q) || item.keywords.toLowerCase().includes(q)
-    );
-  }, [slashState]);
+  const suggestions = useMemo<AutocompleteSuggestionItem[]>(() => {
+    if (!autoState) return [];
+    if (autoState.kind === 'slash') return buildSlashSuggestions(autoState.query);
+    const leaves = useVaultStore.getState().leaves.values();
+    if (autoState.kind === 'wikilink') {
+      return buildWikiLinkSuggestions(leaves, autoState.query, leafId);
+    }
+    return buildTagSuggestions(leaves, autoState.query);
+  }, [autoState, leafId]);
 
   const keydownStateRef = useRef<{
-    slashState: { query: string; index: number; top: number; left: number } | null;
-    filteredSlash: typeof SLASH_ITEMS;
+    autoState: AutocompleteMenuState | null;
+    suggestions: AutocompleteSuggestionItem[];
     editor: Editor | null;
     onNavigatePrev?: () => void;
     onNavigateNext?: () => void;
     onSplitAtCursor?: (beforeMd: string, afterMd: string) => void;
   }>({
-    slashState: null,
-    filteredSlash: [],
+    autoState: null,
+    suggestions: [],
     editor: null,
     onNavigatePrev,
     onNavigateNext,
     onSplitAtCursor
   });
 
+  const syncAutocompleteFromEditor = (ed: Editor): void => {
+    if (!ed.isFocused || !wrapperRef.current || !ed.state.selection.empty) {
+      setAutoState(null);
+      return;
+    }
+    const { $from } = ed.state.selection;
+    if (
+      $from.parent.type.name === 'codeBlock' ||
+      $from.marks().some((m) => m.type.name === 'code')
+    ) {
+      setAutoState(null);
+      return;
+    }
+    const rawBefore = $from.parent.textBetween(0, $from.parentOffset, '\n', '\ufffc');
+    const lineBefore = rawBefore.split('\n').pop() ?? '';
+    const match = detectAutocompleteTrigger(lineBefore);
+    if (!match) {
+      setAutoState(null);
+      return;
+    }
+    try {
+      const wrapRect = wrapperRef.current.getBoundingClientRect();
+      const coords = ed.view.coordsAtPos($from.pos);
+      setAutoState((prev) => ({
+        ...match,
+        index: prev && prev.kind === match.kind && prev.query === match.query ? prev.index : 0,
+        top: coords.bottom - wrapRect.top + 6,
+        left: Math.max(0, Math.min(Math.max(0, wrapRect.width - 252), coords.left - wrapRect.left))
+      }));
+    } catch {
+      setAutoState(null);
+    }
+  };
+
   const editor = useEditor(
     {
       immediatelyRender: false,
       extensions: [
-        StarterKit.configure({
-          undoRedo: false,
-          heading: { levels: [1, 2, 3, 4] }
-        }),
-        Collaboration.configure({
-          document: managed.doc,
-          field: 'content'
-        }),
+        ...createCureEditorSchemaExtensions(),
+        Collaboration.configure({ document: managed.doc, field: 'content' }),
         Placeholder.configure({ placeholder }),
-        TaskList,
-        TaskItem.configure({ nested: true }),
-        Highlight.configure({ multicolor: true }),
-        Typography
+        Typography,
+        WikiLinkDecorationExtension
       ],
       editorProps: {
         attributes: {
@@ -149,46 +154,43 @@ export function CureEditor({
         },
         handleKeyDown: (view, event) => {
           const {
-            slashState: curSlash,
-            filteredSlash: curFiltered,
+            autoState: curAuto,
+            suggestions: curItems,
             editor: curEditor,
             onNavigatePrev: navPrev,
             onNavigateNext: navNext,
             onSplitAtCursor: splitAtCursor
           } = keydownStateRef.current;
 
-          if (curSlash && curFiltered.length > 0) {
+          if (curAuto && curItems.length > 0) {
             if (event.key === 'ArrowDown') {
               event.preventDefault();
-              setSlashState((s) => (s ? { ...s, index: (s.index + 1) % curFiltered.length } : null));
+              setAutoState((s) => (s ? { ...s, index: (s.index + 1) % curItems.length } : null));
               return true;
             }
             if (event.key === 'ArrowUp') {
               event.preventDefault();
-              setSlashState((s) =>
-                s ? { ...s, index: (s.index - 1 + curFiltered.length) % curFiltered.length } : null
+              setAutoState((s) =>
+                s ? { ...s, index: (s.index - 1 + curItems.length) % curItems.length } : null
               );
               return true;
             }
-            if (event.key === 'Enter' && !event.isComposing) {
+            if ((event.key === 'Enter' || event.key === 'Tab') && !event.isComposing) {
               event.preventDefault();
-              const chosen = curFiltered[curSlash.index] ?? curFiltered[0];
+              const chosen = curItems[curAuto.index] ?? curItems[0];
               if (chosen && curEditor) {
-                const { from } = view.state.selection;
-                const deleteFrom = Math.max(0, from - curSlash.query.length - 1);
-                curEditor.chain().focus().deleteRange({ from: deleteFrom, to: from }).run();
-                chosen.run(curEditor);
+                chosen.apply(curEditor, curAuto);
               }
-              setSlashState(null);
+              setAutoState(null);
               return true;
             }
             if (event.key === 'Escape') {
-              setSlashState(null);
+              event.preventDefault();
+              setAutoState(null);
               return true;
             }
           }
 
-          // Cross-leaf keyboard seam navigation in Manuscript view
           if (variant === 'manuscript' && !event.isComposing) {
             const { selection, doc } = view.state;
             if (
@@ -228,13 +230,11 @@ export function CureEditor({
           return false;
         }
       },
-      onFocus: () => {
-        onFocus?.();
-      },
+      onFocus: () => onFocus?.(),
       onBlur: () => {
         setTimeout(() => {
           setBubblePos(null);
-          setSlashState(null);
+          setAutoState(null);
         }, 140);
         onBlur?.();
       },
@@ -258,68 +258,51 @@ export function CureEditor({
           setBubblePos(null);
         }
       },
-      onUpdate: ({ editor: ed }) => {
-        const { $from } = ed.state.selection;
-        const textBefore = $from.parent.textBetween(0, $from.parentOffset, undefined, '\ufffc');
-        const m = /(?:^|\s)\/([a-zA-Z0-9\u4e00-\u9fff]*)$/.exec(textBefore);
-        if (m && ed.isFocused && wrapperRef.current) {
-          const wrapRect = wrapperRef.current.getBoundingClientRect();
-          const coords = ed.view.coordsAtPos($from.pos);
-          setSlashState({
-            query: m[1] ?? '',
-            index: 0,
-            top: coords.bottom - wrapRect.top + 6,
-            left: Math.max(0, coords.left - wrapRect.left)
-          });
-        } else {
-          setSlashState(null);
-        }
-      }
+      onUpdate: ({ editor: ed }) => syncAutocompleteFromEditor(ed)
     },
     [leafId, managed.doc, variant]
   );
 
   keydownStateRef.current = {
-    slashState,
-    filteredSlash,
+    autoState,
+    suggestions,
     editor,
     onNavigatePrev,
     onNavigateNext,
     onSplitAtCursor
   };
 
-  // Seed initial Y.Doc fragment from persisted Markdown exactly once when no binary history exists
   useEffect(() => {
     if (!editor || !leaf || managed.disposed) return;
     if (ydocHub.needsMarkdownSeed(leafId)) {
       ydocHub.markSeeded(leafId);
       if (leaf.contentMd.trim()) {
-        editor.commands.setContent(markdownToHtml(leaf.contentMd), { emitUpdate: false });
+        seedingRef.current = true;
+        try {
+          editor.commands.setContent(markdownToHtml(leaf.contentMd), { emitUpdate: false });
+        } finally {
+          seedingRef.current = false;
+        }
       }
     }
   }, [editor, leafId, leaf?.id, managed]);
 
-  // Auto-focus when requested
   useEffect(() => {
     if (editor && autoFocus && !sourceMode) {
       editor.commands.focus('end');
     }
   }, [editor, autoFocus, sourceMode]);
 
-  // Observe Y.Doc updates and persist merged binary deltas with 320ms debounce
   useEffect(() => {
     const flush = (): void => {
       if (managed.disposed || pendingUpdatesRef.current.length === 0 || !editor) return;
-      // On the very first binary save after seeding from Markdown, persist the complete Y.Doc state
-      // (seed + user edit) so reloading or syncing never receives an orphaned delta missing its base.
       const isFirstBinarySave = !managed.hasBinaryHistory;
       const merged = isFirstBinarySave
         ? Y.encodeStateAsUpdate(managed.doc)
         : Y.mergeUpdates(pendingUpdatesRef.current);
       pendingUpdatesRef.current = [];
       if (isFirstBinarySave) ydocHub.markHasBinaryHistory(leafId);
-      const html = editor.getHTML();
-      const md = htmlToMarkdown(html);
+      const md = htmlToMarkdown(editor.getHTML());
       const plain = markdownToPlainText(md);
       const title = extractTitleFromMarkdown(md);
       setSourceDraft(md);
@@ -338,9 +321,15 @@ export function CureEditor({
     };
 
     const onDocUpdate = (update: Uint8Array, origin: unknown): void => {
-      if (origin === 'hydration' || origin === 'remote-sync') return;
-      // Only the focused instance persists when multiple views (Desk + Manuscript) share the same Y.Doc
-      if (editor && !editor.isFocused) return;
+      if (
+        seedingRef.current ||
+        origin === 'hydration' ||
+        origin === 'remote-sync' ||
+        origin === 'mindmap-rename' ||
+        origin === 'inspector-wikilink'
+      ) {
+        return;
+      }
       pendingUpdatesRef.current.push(update);
       cancelScheduled();
       saveTimerRef.current = window.setTimeout(() => {
@@ -368,9 +357,7 @@ export function CureEditor({
         pendingUpdatesRef.current = [];
         return;
       }
-      if (hadPending || pendingUpdatesRef.current.length > 0) {
-        flush();
-      }
+      if (hadPending || pendingUpdatesRef.current.length > 0) flush();
     };
   }, [managed, managed.doc, editor, leafId, updateLeafContentCache]);
 
@@ -391,32 +378,27 @@ export function CureEditor({
       window.clearTimeout(sourceTimerRef.current);
       sourceTimerRef.current = null;
     }
-    editor.commands.setContent(markdownToHtml(nextMd), { emitUpdate: false });
+    seedingRef.current = true;
+    try {
+      editor.commands.setContent(markdownToHtml(nextMd), { emitUpdate: false });
+    } finally {
+      seedingRef.current = false;
+    }
     const plain = markdownToPlainText(nextMd);
     const fullState = ydocHub.encodeFullState(leafId);
     ydocHub.markHasBinaryHistory(leafId);
-    updateLeafContentCache(
-      leafId,
-      nextMd,
-      plain,
-      extractTitleFromMarkdown(nextMd),
-      fullState
-    );
+    updateLeafContentCache(leafId, nextMd, plain, extractTitleFromMarkdown(nextMd), fullState);
   };
 
-  // Sync draft when toggling into Markdown source mode; flush pending source edits when leaving source mode
   useEffect(() => {
     if (sourceMode && editor) {
       setSourceDraft(htmlToMarkdown(editor.getHTML()));
     }
     return () => {
-      if (sourceMode && pendingSourceMdRef.current !== null) {
-        flushSourceEditRef.current();
-      }
+      if (sourceMode && pendingSourceMdRef.current !== null) flushSourceEditRef.current();
     };
   }, [sourceMode, editor]);
 
-  // Flush pending source edits on unmount so rapid date switches or tab closes never drop typing
   useEffect(() => {
     return () => {
       if (sourceTimerRef.current !== null || pendingSourceMdRef.current !== null) {
@@ -471,36 +453,13 @@ export function CureEditor({
         </div>
       )}
 
-      {slashState && filteredSlash.length > 0 && editor && (
-        <div
-          className="cure-elevated cure-pop-in absolute w-44 rounded-[var(--radius-md)] py-1"
-          style={{ top: slashState.top, left: slashState.left, zIndex: 'var(--z-popover)' }}
-          onMouseDown={(e) => e.preventDefault()}
-          onPointerDown={(e) => e.stopPropagation()}
-        >
-          {filteredSlash.map((item, idx) => {
-            const Icon = item.icon;
-            const active = idx === slashState.index;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[13px] text-ink"
-                style={{ backgroundColor: active ? 'var(--wash-hover)' : 'transparent' }}
-                onClick={() => {
-                  const { from } = editor.state.selection;
-                  const deleteFrom = Math.max(0, from - slashState.query.length - 1);
-                  editor.chain().focus().deleteRange({ from: deleteFrom, to: from }).run();
-                  item.run(editor);
-                  setSlashState(null);
-                }}
-              >
-                <Icon size={14} strokeWidth={1.6} className="text-ink-muted" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </div>
+      {autoState && editor && (
+        <EditorAutocompleteMenu
+          state={autoState}
+          items={suggestions}
+          editor={editor}
+          onClose={() => setAutoState(null)}
+        />
       )}
 
       <EditorContent editor={editor} />

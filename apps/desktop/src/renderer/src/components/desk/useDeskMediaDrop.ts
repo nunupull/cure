@@ -16,6 +16,11 @@ import { cameraStore } from '../../store/dragStore';
 import { useUiStore } from '../../store/uiStore';
 import { effectivePlacementHeight, useVaultStore } from '../../store/vaultStore';
 import { uint8ToBase64 } from '../../store/ydocHub';
+import {
+  canPasteInternalCards,
+  getRecentCanvasPointerWorld,
+  pasteInternalCardsIfMatching
+} from './deskClipboard';
 import { embedExistingSubDeskPortal } from './subDeskActions';
 
 export const CURE_DRAG_LEAF_MIME = 'application/x-cure-leaf-id';
@@ -452,7 +457,7 @@ export function useDeskMediaDrop(
         }
       }
 
-      const centerWorld = getViewportCenterWorld();
+      const targetWorld = getRecentCanvasPointerWorld(deskId) ?? getViewportCenterWorld();
 
       if (pastedFiles.length > 0) {
         e.preventDefault();
@@ -464,19 +469,41 @@ export function useDeskMediaDrop(
             type: f.type || 'image/png'
           });
         });
-        void importFilesToDesk(namedFiles, centerWorld);
+        void importFilesToDesk(namedFiles, targetWorld);
         return;
       }
 
-      const pastedText = (cd.getData('text/plain') || '').trim();
+      const rawText = cd.getData('text/plain') || '';
+      if (canPasteInternalCards(rawText)) {
+        e.preventDefault();
+        void pasteInternalCardsIfMatching(deskId, {
+          mode: 'clone',
+          pastedText: rawText,
+          anchorWorld: targetWorld
+        });
+        return;
+      }
+
+      const pastedText = rawText.trim();
       if (/^https?:\/\/\S+$/i.test(pastedText)) {
         e.preventDefault();
-        insertUrlToDesk(pastedText, centerWorld);
+        insertUrlToDesk(pastedText, targetWorld);
+        return;
+      }
+      if (pastedText.length > 0) {
+        e.preventDefault();
+        createLeafOnDesk(deskId, {
+          x: Math.round(targetWorld.x - 150),
+          y: Math.round(targetWorld.y - 40),
+          initialMd: pastedText,
+          focus: false
+        });
+        toast.success('已粘贴文本为白板卡片');
       }
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [getViewportCenterWorld, importFilesToDesk, insertUrlToDesk]);
+  }, [createLeafOnDesk, deskId, getViewportCenterWorld, importFilesToDesk, insertUrlToDesk]);
 
   return {
     dragOverlayKind,

@@ -1,0 +1,204 @@
+/* ---------- Cure v0.4.0 Academic Block Editor Typography & Surfaces ---------- */
+
+/* KaTeX theme inheritance (light & dark OKLCH ink tokens) */
+.cure-prose .katex {
+  color: inherit;
+  font-size: 1.04em;
+  line-height: 1.35;
+}
+
+.cure-prose .katex-display {
+  margin: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.2em 0;
+}
+
+.cure-math-inline {
+  display: inline-flex;
+  align-items: baseline;
+  border-radius: var(--radius-xs);
+  padding: 0 0.16em;
+  transition: background-color 110ms var(--ease-out-silk);
+}
+
+.cure-math-inline--editable {
+  cursor: pointer;
+}
+
+.cure-math-inline--editable:hover,
+.cure-math-inline--selected {
+  background-color: color-mix(in oklch, var(--accent-indigo) 12%, transparent);
+}
+
+.cure-math-block {
+  margin: 0.72em 0;
+  padding: 0.65em 0.9em;
+  border-radius: var(--radius-sm);
+  background-color: color-mix(in oklch, var(--surface-sunken) 58%, transparent);
+  border: 1px solid var(--hairline);
+  text-align: center;
+  overflow-x: auto;
+}
+
+.cure-math-block--editable {
+  cursor: pointer;
+  transition:
+    border-color 120ms var(--ease-out-silk),
+    background-color 120ms var(--ease-out-silk);
+}
+
+.cure-math-block--editable:hover,
+.cure-math-block--selected {
+  border-color: color-mix(in oklch, var(--accent-indigo) 46%, var(--hairline-strong));
+  background-color: color-mix(in oklch, var(--surface-sunken) 78%, transparent);
+}
+
+.cure-math-fallback,
+.cure-math-empty {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+/* ---------- GFM Callouts (`> [!NOTE|TIP|IMPORTANT|WARNING|CAUTION]`) ---------- */
+.cure-callout {
+  --callout-accent: var(--accent-indigo);
+  margin: 0.68em 0;
+  padding: 0.56em 0.85em;
+  border-left: 3px solid var(--callout-accent);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background-color: color-mix(in oklch, var(--callout-accent) 7.5%, var(--surface-paper));
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--callout-accent) 16%, transparent);
+}
+
+.cure-callout[data-callout='TIP'] {
+  --callout-accent: var(--sem-success);
+}
+
+.cure-callout[data-callout='IMPORTANT'] {
+  --callout-accent: var(--accent-seal);
+}
+
+.cure-callout[data-callout='WARNING'] {
+  --callout-accent: var(--sem-warning);
+}
+
+.cure-callout[data-callout='CAUTION'] {
+  --callout-accent: var(--sem-danger);
+}
+
+.cure-callout-header {
+  display: flex;
+  align-items: center;
+  gap: 0.48em;
+  margin-bottom: 0.28em;
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.cure-callout-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--radius-xs);
+  padding: 0.08em 0.46em;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--callout-accent);
+  background-color: color-mix(in oklch, var(--callout-accent) 15%, transparent);
+  user-select: none;
+}
+
+.cure-callout-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.cure-callout-body > *:first-child {
+  margin-top: 0;
+}
+
+.cure-callout-body > *:last-child {
+  margin-bottom: 0;
+}
+
+/* ---------- Editable GFM Tables in ProseMirror ---------- */
+.cure-prose table.cure-editor-table {
+  display: table;
+  width: 100%;
+  table-layout: auto;
+  border-collapse: collapse;
+  margin: 0.78em 0;
+  font-size: 0.92em;
+  font-variant-numeric: tabular-nums;
+}
+
+.cure-prose table.cure-editor-table th,
+.cure-prose table.cure-editor-table td {
+  min-width: 68px;
+  border: 1px solid var(--hairline-strong);
+  padding: 0.42em 0.65em;
+  vertical-align: top;
+}
+
+.cure-prose table.cure-editor-table th {
+  background-color: var(--surface-sunken);
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.cure-prose table.cure-editor-table th:focus-within,
+.cure-prose table.cure-editor-table td:focus-within {
+  background-color: color-mix(in oklch, var(--accent-indigo) 6.5%, transparent);
+  box-shadow: inset 0 0 0 1.5px color-mix(in oklch, var(--accent-indigo) 45%, transparent);
+}
+
+/* ---------- Inline `cure-blob://` & External Figures ---------- */
+.cure-prose img.cure-inline-figure,
+.cure-inline-figure-wrap img {
+  display: block;
+  max-width: 100%;
+  max-height: 420px;
+  height: auto;
+  margin: 0.5em 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--hairline);
+  background-color: var(--surface-sunken);
+  object-fit: contain;
+}
+
+.cure-prose--card img.cure-inline-figure,
+.cure-prose--card .cure-inline-figure-wrap img {
+  max-height: 240px;
+}
+
+/* ---------- Editable WikiLink Decoration & Jump Pill inside CureEditor ---------- */
+.cure-prose .cure-wikilink--editable {
+  cursor: text;
+}
+
+.cure-wikilink-jump {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 2px;
+  margin-right: 2px;
+  padding: 0 4px;
+  height: 18px;
+  border-radius: var(--radius-xs);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 1;
+  color: var(--accent-indigo);
+  background-color: var(--accent-indigo-soft);
+  cursor: pointer;
+  vertical-align: baseline;
+  user-select: none;
+  transition: background-color 110ms var(--ease-out-silk);
+}
+
+.cure-wikilink-jump:hover {
+  background-color: color-mix(in oklch, var(--accent-indigo) 24%, transparent);
+}

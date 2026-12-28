@@ -1,6 +1,6 @@
 # Cure — Full Technical Context (`llms-full.txt`)
 
-> Open-source (MIT) local-first knowledge and long-form writing workspace (`v0.3.0`) combining a 2D spatial whiteboard (with nested sub-boards, multi-board atomic card reuse, and collapsible sections), real-time synced linear manuscripts with offline Word `.docx` / `.html` / `.zip` publishing, a two-column academic PDF reader with Windows WinRT offline OCR, a signed native Android `.apk` & offline-first mobile PWA (`@cure/mobile`), conflict-free append-only WebDAV sync, and a single-container self-hosted sync server on Node 24 `node:sqlite` WAL and Yjs CRDT.
+> Open-source (MIT) local-first knowledge and long-form writing workspace (`v0.4.0`) combining a 2D spatial whiteboard (with cross-board clipboard, mindmap drag-reparenting, nested sub-boards, multi-board atomic card reuse, and collapsible sections), a lossless academic block editor (GFM tables, lazy offline KaTeX math, `cure-blob://` images, callouts, `[[Card#Section]]` & `#tag` autocomplete), real-time synced linear manuscripts with offline Word `.docx` / `.html` / `.zip` publishing, a two-column academic PDF reader with `2x DPR` figure snipping & Windows WinRT offline OCR, a signed native Android `.apk` & offline-first mobile PWA (`@cure/mobile`), serverless S3 / Cloudflare R2 / MinIO / Aliyun OSS direct sync, conflict-free append-only WebDAV sync, and a single-container self-hosted sync server on Node 24 `node:sqlite` WAL and Yjs CRDT.
 
 ## Canonical Endpoints
 - Live Website & Mobile Sandbox: https://nunupull.github.io/cure/
@@ -18,51 +18,53 @@ Deep literature synthesis and long-form writing break across three disconnected 
 2. General infinite whiteboards help organize spatially but force manual copy-out to draft continuous prose, and desktop pan-and-drag interfaces are awkward on 6-inch phone screens.
 3. Closed-source cloud visual card tools lock research notes inside subscription servers without straightforward self-hosting, WebDAV NAS compatibility, or open plaintext formats.
 
-| Dimension | Linear / Backlink Note Apps | General Whiteboards & Mind Maps | Cloud Subscription Visual Note Apps | Cure (`v0.3.0`) |
+| Dimension | Linear / Backlink Note Apps | General Whiteboards & Mind Maps | Cloud Subscription Visual Note Apps | Cure (`v0.4.0`) |
 | --- | --- | --- | --- | --- |
-| Spatial layout to linear manuscript | Linear single-column editing only | Ideation only; manual copy-out to draft | Rare live manuscript projection & transition notes | Four live synchronized views (Whiteboard / Split / Manuscript / Mind Map) on one Yjs `Y.Doc`, plus offline `.docx` (native Word footnotes & images), print-ready `.html`, and `.zip` export |
-| Mobile capture & offline PDF reading | Typing raw Markdown on phones is slow | Clumsy desktop canvas dragging | Often light viewer or inbox-only | Signed native Android `.apk` (`~4.54 MB`) & offline PWA: system `ACTION_SEND` Share, home-screen shortcuts, 3-page LRU offline PDF reader, WYSIWYG editor, edge margin notes, pinch-to-spatial overview |
-| Academic PDF reading to writing | External PDF tools + copy-paste | Static screenshots or file links | Cloud-dependent parsing | Abort-safe HTTP `206 Range` PDF reader, 2-column academic gutter detection & hyphen repair, Windows WinRT offline OCR -> SQLite FTS5, bidirectional margin citation jumps to whiteboard cards |
-| Scale, data ownership & sync | Local Markdown or paid cloud | Cloud workspaces | Closed cloud subscription | Node 24 `node:sqlite` WAL (`8.00 ms` frame at `10,000` cards, `3.84 ms` P50 batch commit) + `.curebak` archive + 50-revision card JSONL history; LAN QR + append-only WebDAV + single-container Docker sync with optional E2EE |
+| Spatial layout to linear manuscript | Linear single-column editing only | Ideation only; manual copy-out to draft | Rare live manuscript projection & transition notes | Four live synchronized views (Whiteboard / Split / Manuscript / Mind Map) on one Yjs `Y.Doc` with lossless GFM tables, lazy offline KaTeX, images, callouts, `[[` & `#` autocomplete, plus offline `.docx` (native Word footnotes & images), `.html`, and `.zip` export |
+| Mobile capture & offline PDF reading | Typing raw Markdown on phones is slow | Clumsy desktop canvas dragging | Often light viewer or inbox-only | Signed native Android `.apk` & offline PWA: system `ACTION_SEND` / `ACTION_SEND_MULTIPLE` Share for text, PDFs & images, offline `MediaRecorder` voice notes, 3-page LRU offline PDF reader, sub-board breadcrumbs, code-split lazy views |
+| Academic PDF reading to writing | External PDF tools + copy-paste | Static screenshots or file links | Cloud-dependent parsing | Abort-safe HTTP `206 Range` PDF reader, 2-column academic gutter detection & hyphen repair, `2x DPR` area figure/formula PNG snipping + local WinRT OCR captions, bidirectional flashing rect jumps |
+| Scale, data ownership & sync | Local Markdown or paid cloud | Cloud workspaces | Closed cloud subscription | Node 24 `node:sqlite` WAL (`8.00 ms` frame at `10,000` cards, `3.84 ms` P50 batch commit) + `.curebak` archive + 50-revision card JSONL history; 4 sync modes: LAN QR, serverless S3/R2/MinIO/OSS, append-only WebDAV (`heads/` `O(1)` idle poll), and single-container Docker sync with optional E2EE |
 
 ---
 
 ## 2. Monorepo Architecture & Verified Benchmarks
 
-- **Workspaces**:
-  - `apps/desktop/`: Electron desktop app with `node:sqlite` WAL worker pool, `blobProtocol.ts` (`64 KiB` abort-safe `206 Range` `cure-blob://` streaming), `webdavProxy.ts` (LAN-compatible SSRF-safe Node WebDAV executor), `manuscriptExport.ts` (offline OOXML `.docx` with Word footnotes, `.html`, `.zip`), `leafHistory.ts` (`vault/history/<leafId>.jsonl` 50-revision store & Myers diff), LAN QR mobile bridge, two-column academic PDF reader, `#parent/child` Table/Kanban (`Ctrl/Cmd + L`), and React 19 UI.
-  - `apps/mobile/`: Signed native Android app (`apps/mobile/android/`, Capacitor 7 + `CureNativeHttpPlugin.java` OkHttp3 zero-CORS HTTP/WebDAV bridge, `ACTION_SEND` share receiver, `@xml/shortcuts`, 11-level hardware back stack) and offline-first PWA (`@cure/mobile`) with `MobilePdfViewer.tsx` (strict 3-page canvas LRU & `DPR <= 2`) and IndexedDB SHA-256 verified blob cache.
+- **Workspaces (`270` production source files, `0` files `> 800` lines, max `792` lines)**:
+  - `apps/desktop/`: Electron desktop app with `node:sqlite` WAL worker pool, domain-split zero-copy `Uint8Array` IPC (`ipc/*.ts`), `blobProtocol.ts` (`64 KiB` abort-safe `206 Range` `cure-blob://` streaming), `webdavProxy.ts` & `s3Proxy.ts` (LAN-compatible SSRF-safe Node HTTP/HTTPS executors), modular `parsers/{epubParser,pptxParser,xlsxCsvParser,rtfParser}.ts`, `manuscriptExport.ts` (offline OOXML `.docx` with Word footnotes, `.html`, `.zip`), `leafHistory.ts` (`vault/history/<leafId>.jsonl` 50-revision store & Myers diff), LAN QR mobile bridge, two-column academic PDF reader with `pdfAreaSnip.ts` (`2x DPR` figure snipping), lossless academic ProseMirror/Yjs block editor (`editor/*`), `#parent/child` Table/Kanban (`Ctrl/Cmd + L`), and React 19 UI.
+  - `apps/mobile/`: Signed native Android app (`apps/mobile/android/`, Capacitor 7 + `CureNativeHttpPlugin.java` OkHttp3 zero-CORS HTTP/WebDAV/S3 bridge, `ACTION_SEND` / `ACTION_SEND_MULTIPLE` text/PDF/image share receiver, offline `MediaRecorder` voice notes, `@xml/shortcuts`, 11-level hardware back stack) and offline-first PWA (`@cure/mobile`) with `MobilePdfViewer.tsx` (strict 3-page canvas LRU & `DPR <= 2`), unified 4-mode offline pending blob outbox, and code-split lazy views.
   - `apps/sync-server/`: Single Docker container (`Fastify` + `WebSocket` `/v1/ws` + `node:sqlite` + optional SigV4 S3 presigned blob offloading) serving incremental sync, enriched `/health` diagnostics, and the same-origin HTTPS mobile PWA (`~40.5 kB` server bundle).
-  - `packages/core/`: Entities, `rbush` R-Tree spatial index (`upsertMany` STR bulk reload), 2D-to-1D topology projection, nested Sub-Board Portals & BFS DAG cycle guard (`subdesk.ts`), `#parent/child` tag hierarchies & unlinked mentions (`graph.ts`), HLC clock, hybrid search, Markdown (`.md`) and JSON Canvas 1.0 (`.canvas`) import/export.
+  - `packages/core/`: Entities, `rbush` R-Tree spatial index (`upsertMany` STR bulk reload), 2D-to-1D topology projection, nested Sub-Board Portals & BFS DAG cycle guard (`subdesk.ts`), `[[Card#Section|Alias]]` parser, topological multi-card arrangement & mindmap reparenting, `#parent/child` tag hierarchies & unlinked mentions (`graph.ts`), two-column PDF text reconstruction, HLC clock, hybrid search, Markdown (`.md`) and JSON Canvas 1.0 (`.canvas`) import/export.
   - `packages/design-tokens/`: OKLCH light/dark palettes with automated WCAG 2.1 contrast verification.
-  - `packages/sync-protocol/`: Zod contracts, target isolation keys (`buildSyncTargetKey`, `buildWebDavSyncTargetKey`), AIMD adaptive `SyncEngine`, append-only `WebDavVaultClient` & `WebDavSyncEngine` (namespace-agnostic `PROPFIND` XML parser across Nextcloud, Nutstore, Synology NAS, Alist), WebCrypto AES-256-GCM E2EE, connection diagnostics, `cure-sync://v1/` pairing codec, and Docker Compose generator.
+  - `packages/sync-protocol/`: Zod contracts, 4-mode target isolation keys (`buildSyncTargetKey`, `buildWebDavSyncTargetKey`, `buildS3SyncTargetKey`), AIMD adaptive `SyncEngine`, append-only `WebDavVaultClient` & `WebDavSyncEngine` (`heads/<deviceId>.json` `O(1)` idle poll, Nutstore concurrency=1 & `429`/`503` `Retry-After` backoff, NFC normalization), zero-dependency WebCrypto SigV4 `S3VaultClient` & `S3SyncEngine` (`ListObjectsV2` `start-after` `O(unseen)` pulls across Cloudflare R2, MinIO, Aliyun OSS, AWS S3), WebCrypto AES-256-GCM E2EE, connection diagnostics (`diagnoseCureSyncServer`, `diagnoseWebDavEndpoint`, `diagnoseS3Endpoint`), `cure-sync://v1/` 4-mode pairing codec, and Docker Compose generator.
   - `packages/cli/`: Local CLI interface.
 
 - **Measured Performance & Memory Specs**:
-  - Renderer initial bundle: `579.14 kB` (`170.5 kB` gzip).
+  - Desktop renderer initial bundle: `579.14 kB` (`170.5 kB` gzip); Mobile entry JS chunk: `191.22 kB` (`60.35 kB` gzip, reduced `-85.4%` from `1,305.41 kB` via lazy overlays & `750 ms` idle pre-warming); Signed Android APK: `~5.51 MB`.
   - `10,000`-card spatial indexing (`rbush` STR bulk load): `47 ms`; overview zoom (`3%`, `9,200` visible cards): `8.00 ms/frame` with `0` mounted DOM cards via batched `<canvas>` LOD pass; reading zoom (`90%`): ~`63` viewport-culled native DOM cards.
   - SQLite batch move (`360` cards / `1,800` SQL statements with `StatementSync` LRU cache): `3.84 ms` P50 (`3.95x` faster than uncached prepare).
   - PDF memory ceiling: HTTP `206 Range` streaming with `current +/- 3` (7-page) desktop LRU window and strict `current - 1 / current / current + 1` (3-page, `DPR <= 2`, zeroed evicted canvas backing store) Android mobile LRU window.
 
 ---
 
-## 3. Verified Architecture Decisions (Shipped ADRs 0001–0004)
+## 3. Verified Architecture Decisions (Shipped ADRs 0001–0005)
 
 - **ADR 0001 — Per-Target Vault Isolation & Attachment SHA-256 Integrity**:
-  - Partition local SQLite vaults, outbox queues, attachment blobs, and cursors by normalized `(serverOrigin, vaultId, userId)` or WebDAV `(origin, normalizedRemotePath, username)`. Abort in-flight sync via monotonic `sessionGen` & post-`cancel()` fences on switch; require SHA-256 digest verification for every referenced attachment before reporting `'synced'` (otherwise surface `'warning'`).
+  - Partition local SQLite vaults, outbox queues, attachment blobs, and cursors by normalized `(serverOrigin, vaultId, userId)`, WebDAV `(origin, normalizedRemotePath, username)`, or S3 `(origin, bucket, normalizedPrefix, accessKeyId)`. Abort in-flight sync via monotonic `sessionGen` & post-`cancel()` fences on switch; require SHA-256 digest verification for every referenced attachment before reporting `'synced'` (otherwise surface `'warning'`).
 - **ADR 0002 — Staged Entity Fields Across Sync Pages & Yjs Projection Reconciliation**:
   - Stage partial entity fields across 400-op pagination boundaries in `staged_remote_fields` (Schema v5) before committing `field_clocks`, and replay merged `yjs_updates` back into `leaves.content_md`, `plain_text`, and `search_fts`.
 - **ADR 0003 — Streaming `.curebak` Verified Archive & Large-Board Hotpaths**:
   - Stream `VACUUM INTO` SQLite snapshots and `vault/blobs/` with `64 KiB` SHA-256 manifests into `.curebak` archives (stripping host `device_id` on restore to prevent multi-device ID collisions) with 4-stage atomic verification and NTFS transient lock backoff; cache `128` prepared SQL statements per worker and isolate scalar `ThreadItem` props.
 - **ADR 0004 — Immutable Append-Only WebDAV Op-Log, Native Android Offline PDF & Offline `.docx` Publishing**:
   - Store WebDAV sync data as immutable append-only batches under `cure-vault-v1/{manifest.json, ops/<device>/<ts>-<batchId>.json, blobs/<sha256>}` with `.curebak` backup-restore same-device unseen batch recovery (`skipBatchKeys`) and `-300s` clock-rollback remote max-timestamp seeding; route desktop `cure-blob://` via `FileHandle` range streams + `PDFDataRangeTransport` and reconstruct two-column academic PDF selections; bridge Android native HTTP/WebDAV via `OkHttp3` and keep per-card 50-revision history in sidecar JSONL files without altering SQLite Schema v5.
+- **ADR 0005 — Serverless S3 Direct Sync, WebDAV `heads/` Index, Lossless Academic Block Editor & Zero Monoliths**:
+  - Implement zero-dependency WebCrypto AWS SigV4 `S3VaultClient` / `S3SyncEngine` (`ListObjectsV2` `delimiter=/` + `start-after` `O(unseen)` pulls across Cloudflare R2, MinIO, Aliyun OSS, AWS S3), WebDAV `heads/<deviceId>.json` `O(1)` idle polling with Nutstore single-concurrency & `429`/`503` backoff, cross-device HMAC E2EE blob lookup with `v0.3.0` plaintext fallback, and zero-copy `Uint8Array` attachment IPC; add `2x DPR` PDF area figure snipping + lossless ProseMirror/Yjs GFM table/KaTeX/image/callout round-trip + `[[` / `#` inline autocomplete, native Android PDF/image Share ingestion & offline voice notes, and split all `270` production files under `<= 800` lines (`>800L = 0`).
 
 ---
 
 ## 4. Quick Start, Self-Hosting & Verification
 
 ### Prebuilt Windows & Android Binaries
-Download `Cure-Setup-0.3.0-x64.exe`, `Cure-Portable-0.3.0-x64.exe`, or `Cure-Android-0.3.0.apk` from https://github.com/nunupull/cure/releases/latest.
+Download `Cure-Setup-0.4.0-x64.exe`, `Cure-Portable-0.4.0-x64.exe`, or `Cure-Android-0.4.0.apk` from https://github.com/nunupull/cure/releases/latest.
 
 ### Self-Hosted Sync Server (Docker, Single Container)
 ```bash
@@ -89,8 +91,8 @@ npm run verify:release
 
 ## 5. Bilingual FAQ & Data Boundaries
 
-- **Q: Can I sync across Windows and Android using my home NAS or Nextcloud WebDAV without deploying a cloud server?**
-  A: Yes. Cure v0.3.0 includes a built-in append-only WebDAV sync engine (`cure-vault-v1/`) compatible with Nextcloud, Synology NAS, Nutstore, and Alist, supporting optional zero-knowledge AES-256-GCM E2EE and SHA-256 verified attachments.
+- **Q: Can I sync across Windows and Android using Cloudflare R2, MinIO, or Nextcloud/Nutstore WebDAV without deploying a cloud server?**
+  A: Yes. Cure v0.4.0 includes both a serverless S3-compatible sync engine (Cloudflare R2, MinIO, Aliyun OSS, AWS S3 via WebCrypto SigV4 and `ListObjectsV2` `start-after`) and an append-only WebDAV sync engine (`heads/<device>.json` `O(1)` idle poll + `429`/`503` backoff), supporting optional zero-knowledge AES-256-GCM E2EE and SHA-256 verified attachments.
 - **Q: How does two-column academic PDF selection work in Cure?**
   A: Cure detects dual-column vertical gutters while preserving full-width headers, abstracts, and figure captions, orders spans down the left column before the right column, repairs soft line-wrap hyphens (`algo-\nrithm -> algorithm`) while keeping compound hyphens (`SHA-256`), and provides 1-click margin jumps to excerpted whiteboard cards.
 - **Q: 拖入大型 PDF 文献或几千张卡片时，桌面端和 Android 手机端的内存会不会爆掉？**

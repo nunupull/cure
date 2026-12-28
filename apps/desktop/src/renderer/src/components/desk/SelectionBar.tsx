@@ -1,11 +1,14 @@
 import {
   AlignHorizontalJustifyCenter,
+  AlignHorizontalSpaceAround,
   AlignStartHorizontal,
   AlignStartVertical,
+  AlignVerticalSpaceAround,
   ArrowDownToLine,
   ArrowUpToLine,
   ChevronsDownUp,
   ChevronsUpDown,
+  Copy,
   FolderPlus,
   LayoutGrid,
   Spline,
@@ -14,13 +17,16 @@ import {
 import {
   LEAF_TINT_LIST,
   alignRects,
-  arrangeAsGrid,
+  arrangeSelectionTopology,
+  distributeRects,
   type LeafTint,
   type Placement,
+  type Thread,
   type ThreadRouteStyle
 } from '@cure/core';
 import { useUiStore } from '../../store/uiStore';
 import { effectivePlacementHeight, useVaultStore } from '../../store/vaultStore';
+import { duplicateSelectedPlacementsOffset } from './deskClipboard';
 
 const TINT_DOT: Record<LeafTint, string> = {
   default: 'var(--surface-paper)',
@@ -41,6 +47,7 @@ export function SelectionBar({ deskId }: { deskId: string }) {
   const placements = useVaultStore((s) => s.placements);
   const folios = useVaultStore((s) => s.folios);
   const threads = useVaultStore((s) => s.threads);
+  const threadIdsOnDesk = useVaultStore((s) => s.threadIdsByDesk.get(deskId));
   const updatePlacement = useVaultStore((s) => s.updatePlacement);
   const updateFolio = useVaultStore((s) => s.updateFolio);
   const batchMoveObjects = useVaultStore((s) => s.batchMoveObjects);
@@ -127,6 +134,9 @@ export function SelectionBar({ deskId }: { deskId: string }) {
     id: p.id,
     rect: { x: p.x, y: p.y, width: p.width, height: effectivePlacementHeight(p) }
   }));
+  const deskThreads = [...(threadIdsOnDesk ?? [])]
+    .map((tid) => threads.get(tid))
+    .filter((t): t is Thread => Boolean(t));
 
   return (
     <div
@@ -176,9 +186,43 @@ export function SelectionBar({ deskId }: { deskId: string }) {
           >
             <AlignStartHorizontal size={14} />
           </BarBtn>
+          {pList.length >= 3 && (
+            <>
+              <BarBtn
+                title="水平等距分布"
+                onClick={() =>
+                  batchMoveObjects({
+                    placements: distributeRects(rects, 'x'),
+                    folios: [],
+                    label: '水平等距分布'
+                  })
+                }
+              >
+                <AlignHorizontalSpaceAround size={14} />
+              </BarBtn>
+              <BarBtn
+                title="垂直等距分布"
+                onClick={() =>
+                  batchMoveObjects({
+                    placements: distributeRects(rects, 'y'),
+                    folios: [],
+                    label: '垂直等距分布'
+                  })
+                }
+              >
+                <AlignVerticalSpaceAround size={14} />
+              </BarBtn>
+            </>
+          )}
           <BarBtn
-            title="自动网格整理"
-            onClick={() => batchMoveObjects({ placements: arrangeAsGrid(rects, 28), folios: [], label: '网格整理' })}
+            title="按顺序线拓扑与网格自动整理"
+            onClick={() =>
+              batchMoveObjects({
+                placements: arrangeSelectionTopology(rects, deskThreads, { gap: 28 }),
+                folios: [],
+                label: '自动拓扑整理'
+              })
+            }
           >
             <LayoutGrid size={14} />
           </BarBtn>
@@ -189,6 +233,23 @@ export function SelectionBar({ deskId }: { deskId: string }) {
             }}
           >
             <FolderPlus size={14} />
+          </BarBtn>
+        </>
+      )}
+
+      {pList.length >= 1 && (
+        <>
+          <div className="mx-0.5 h-4 w-px bg-[var(--hairline-strong)]" />
+          <BarBtn
+            title="创建副本 (Ctrl+D)"
+            onClick={() => {
+              void duplicateSelectedPlacementsOffset(
+                deskId,
+                pList.map((p) => p.id)
+              );
+            }}
+          >
+            <Copy size={13.5} />
           </BarBtn>
         </>
       )}

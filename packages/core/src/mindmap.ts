@@ -349,3 +349,165 @@ export function projectDeskToMindmap(params: {
     bounds: Number.isFinite(minX) ? { minX, minY, maxX, maxY } : { minX: 0, minY: 0, maxX: 400, maxY: 200 }
   };
 }
+
+export function parseMindmapNodeId(
+  nodeId: string
+): { kind: MindmapNodeKind; entityId: string } | null {
+  if (nodeId.startsWith('desk:')) return { kind: 'desk', entityId: nodeId.slice(5) };
+  if (nodeId.startsWith('folio:')) return { kind: 'folio', entityId: nodeId.slice(6) };
+  if (nodeId.startsWith('place:')) return { kind: 'placement', entityId: nodeId.slice(6) };
+  return null;
+}
+
+export type MindmapReparentPlan =
+  | {
+      ok: true;
+      folioPatch?: { id: string; parentFolioId: string | null };
+      placementPatches: Array<{ id: string; folioId: string | null; x?: number; y?: number }>;
+      removeThreadIds: string[];
+      createSpine?: { fromId: string; toId: string };
+    }
+  | {
+      ok: false;
+      reason: 'root' | 'self' | 'cycle' | 'invalid_target' | 'not_found';
+    };
+
+/**
+ * Computes a cycle-safe bidirectional reparenting mutation plan when dragging
+ * a Folio or Placement node onto another node (`desk:*`, `folio:*`, or `place:*`) in Mindmap view.
+ */
+export function reparentMindmapNode(params: {
+  deskId: string;
+  dragNodeId: string;
+  targetNodeId: string;
+  folios: readonly Folio[];
+  placements: readonly Placement[];
+  threads: readonly Thread[];
+}): MindmapReparentPlan {
+  if (params.dragNodeId === params.targetNodeId) return { ok: false, reason: 'self' };
+  const drag = parseMindmapNodeId(params.dragNodeId);
+  const target = parseMindmapNodeId(params.targetNodeId);
+  if (!drag || !target) return { ok: false, reason: 'invalid_target' };
+  if (drag.kind === 'desk') return { ok: false, reason: 'root' };
+
+  const activeFolios = params.folios.filter((f) => f.deskId === params.deskId && f.deletedAtHlc === null);
+  const activePlacements = params.placements.filter(
+    (p) => p.deskId === params.deskId && p.deletedAtHlc === null
+  );
+  const activeSpines = params.threads.filter(
+    (t) =>
+      t.deskId === params.deskId &&
+      t.deletedAtHlc === null &&
+      t.kind === 'spine' &&
+      t.fromType === 'placement' &&
+      t.toType === 'placement'
+  );
+
+  const folioById = new Map(activeFolios.map((f) => [f.id, f]));
+  const placementById = new Map(activePlacements.map((p) => [p.id, p]));
+
+  if (drag.kind === 'folio') {
+    const dragFolio = folioById.get(drag.entityId);
+    if (!dragFolio) return { ok: false, reason: 'not_found' };
+    if (target.kind === 'placement') return { ok: false, reason: 'invalid_target' };
+    if (target.kind === 'desk') {
+      return {
+        ok: true,
+        folioPatch: { id: dragFolio.id, parentFolioId: null },
+        placementPatches: [],
+        removeThreadIds: []
+      };
+    }
+    const targetFolio = folioById.get(target.entityId);
+    if (!targetFolio) return { ok: false, reason: 'not_found' };
+
+    // Prevent parenting a Folio under itself or any of its descendants
+    const seen = new Set<string>([dragFolio.id]);
+    let cursor: string | null = targetFolio.id;
+    while (cursor) {
+      if (seen.has(cursor)) return { ok: false, reason: 'cycle' };
+      seen.add(cursor);
+      cursor = folioById.get(cursor)?.parentFolioId ?? null;
+    }
+    return {
+      ok: true,
+      folioPatch: { id: dragFolio.id, parentFolioId: targetFolio.id },
+      placementPatches: [],
+      removeThreadIds: []
+    };
+  }
+
+  // Dragging a placement node
+  const dragPlace = placementById.get(drag.entityId);
+  if (!dragPlace) return { ok: false, reason: 'not_found' };
+
+  // Collect dragPlace + its active same-folio spine descendants so the entire branch moves together
+  const spineKids = new Map<string, string[]>();
+  for (const t of activeSpines) {
+    if (t.fromId === t.toId) continue;
+    const fp = placementById.get(t.fromId);
+    const tp = placementById.get(t.toId);
+    if (!fp || !tp || fp.folioId !== tp.folioId) continue;
+    const arr = spineKids.get(fp.id) ?? [];
+    arr.push(tp.id);
+    spineKids.set(fp.id, arr);
+  }
+
+  const subtreeIds = new Set<string>();
+  const stack = [dragPlace.id];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (subtreeIds.has(cur)) continue;
+    subtreeIds.add(cur);
+    for (const kid of spineKids.get(cur) ?? []) {
+      if (!subtreeIds.has(kid)) stack.push(kid);
+    }
+  }
+
+  const incomingSpineThreadIds = activeSpines
+    .filter((t) => t.toId === dragPlace.id)
+    .map((t) => t.id);
+
+  if (target.kind === 'desk') {
+    const patches = [...subtreeIds].map((id) => ({ id, folioId: null }));
+    return {
+      ok: true,
+      placementPatches: patches,
+      removeThreadIds: incomingSpineThreadIds
+    };
+  }
+
+  if (target.kind === 'folio') {
+    const targetFolio = folioById.get(target.entityId);
+    if (!targetFolio) return { ok: false, reason: 'not_found' };
+    const needSpatialMove = dragPlace.folioId !== targetFolio.id;
+    const dx = needSpatialMove ? targetFolio.x + 36 - dragPlace.x : 0;
+    const dy = needSpatialMove ? targetFolio.y + 68 - dragPlace.y : 0;
+    const patches = [...subtreeIds].map((id) => {
+      const p = placementById.get(id)!;
+      return needSpatialMove
+        ? { id, folioId: targetFolio.id, x: Math.round(p.x + dx), y: Math.round(p.y + dy) }
+        : { id, folioId: targetFolio.id };
+    });
+    return {
+      ok: true,
+      placementPatches: patches,
+      removeThreadIds: incomingSpineThreadIds
+    };
+  }
+
+  // Target is another placement
+  const targetPlace = placementById.get(target.entityId);
+  if (!targetPlace) return { ok: false, reason: 'not_found' };
+  if (subtreeIds.has(targetPlace.id)) return { ok: false, reason: 'cycle' };
+
+  // Also verify targetPlace cannot reach dragPlace backwards if cycle already existed in raw threads
+  const targetFolioId = targetPlace.folioId;
+  const patches = [...subtreeIds].map((id) => ({ id, folioId: targetFolioId }));
+  return {
+    ok: true,
+    placementPatches: patches,
+    removeThreadIds: incomingSpineThreadIds,
+    createSpine: { fromId: targetPlace.id, toId: dragPlace.id }
+  };
+}

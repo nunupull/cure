@@ -11,6 +11,7 @@ import {
 } from '@cure/core';
 import { desktopApi, isElectronEnv } from '../../store/api';
 import type { OcrWordBoxPayload } from '../../../../shared/ipc';
+import { cropCanvasRegionToPngBytes } from './pdfAreaSnip';
 
 const HL_VAR: Record<HighlightColor, string> = {
   amber: 'var(--hl-amber)',
@@ -25,6 +26,12 @@ export interface PageExcerptCardRef {
   title: string;
 }
 
+export interface PdfAreaSelectPayload {
+  viewportRect: NormalizedRect;
+  pngBytes: Uint8Array | null;
+  ocrWords: ReadonlyArray<OcrWordBoxPayload>;
+}
+
 export interface PdfPageCanvasProps {
   refCb: (el: HTMLDivElement | null) => void;
   sourceId: string;
@@ -36,9 +43,10 @@ export interface PdfPageCanvasProps {
   mode: 'text' | 'area';
   annotations: Annotation[];
   activeAnnotationId: string | null;
+  flashAnnotationId?: string | null;
   pageExcerptCards?: ReadonlyArray<PageExcerptCardRef>;
   onTextMouseUp: (pageNum: number, el: HTMLDivElement) => void;
-  onAreaSelect: (rect: NormalizedRect) => void;
+  onAreaSelect: (payload: PdfAreaSelectPayload) => void;
   onSelectAnnotation: (id: string) => void;
   onJumpToLeaf?: (leafId: string) => void;
 }
@@ -54,6 +62,7 @@ export function PdfPageCanvas({
   mode,
   annotations,
   activeAnnotationId,
+  flashAnnotationId = null,
   pageExcerptCards = [],
   onTextMouseUp,
   onAreaSelect,
@@ -155,6 +164,13 @@ export function PdfPageCanvas({
     };
   }, [sourceId, pdfDoc, pageNum, scale, rotation, shouldRender]);
 
+  useEffect(() => {
+    if (!shouldRender || !flashAnnotationId || !wrapRef.current) return;
+    if (!annotations.some((a) => a.id === flashAnnotationId)) return;
+    const target = wrapRef.current.querySelector<HTMLElement>(`[data-ann-rect="${flashAnnotationId}-0"]`);
+    target?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+  }, [shouldRender, flashAnnotationId, annotations]);
+
   return (
     <div
       ref={(el) => { wrapRef.current = el; refCb(el); }}
@@ -204,7 +220,12 @@ export function PdfPageCanvas({
         dragStartRef.current = null;
         draftBoxRef.current = null;
         setDraftBox(null);
-        if (finalBox && finalBox.width > 0.015 && finalBox.height > 0.01) onAreaSelect(finalBox);
+        if (finalBox && finalBox.width > 0.015 && finalBox.height > 0.01) {
+          const wordsSnap = ocrWords;
+          void cropCanvasRegionToPngBytes(canvasRef.current, finalBox).then((pngBytes) => {
+            onAreaSelect({ viewportRect: finalBox, pngBytes, ocrWords: wordsSnap });
+          });
+        }
       }}
       onPointerCancel={() => {
         dragStartRef.current = null;
@@ -217,20 +238,23 @@ export function PdfPageCanvas({
       <div className="pointer-events-none absolute inset-0" style={{ zIndex: 2 }}>
         {annotations.map((ann) => {
           const isActive = ann.id === activeAnnotationId;
+          const isFlashing = ann.id === flashAnnotationId;
           const baseColor = HL_VAR[ann.color] ?? 'var(--hl-amber)';
           return ann.rects.map((raw, idx) => {
             const rect = rotateNormalizedRect(raw, rotation);
             return (
               <div
                 key={`${ann.id}-${idx}`}
+                data-ann-rect={`${ann.id}-${idx}`}
                 onClick={(e) => { e.stopPropagation(); onSelectAnnotation(ann.id); }}
-                className="pointer-events-auto absolute cursor-pointer rounded-[2px] transition-all"
+                className={`pointer-events-auto absolute cursor-pointer rounded-[2px] transition-all ${isFlashing ? 'animate-pulse' : ''}`}
                 style={{
                   left: `${rect.x * 100}%`, top: `${rect.y * 100}%`,
                   width: `${rect.width * 100}%`, height: `${rect.height * 100}%`,
-                  backgroundColor: `color-mix(in oklch, ${baseColor} ${isActive ? '46%' : '28%'}, transparent)`,
-                  boxShadow:
-                    ann.kind === 'pdf_area' || isActive
+                  backgroundColor: `color-mix(in oklch, ${baseColor} ${isFlashing ? '52%' : isActive ? '46%' : '28%'}, transparent)`,
+                  boxShadow: isFlashing
+                    ? 'inset 0 0 0 2.5px var(--accent-seal), 0 0 0 5px color-mix(in oklch, var(--accent-seal) 30%, transparent)'
+                    : ann.kind === 'pdf_area' || isActive
                       ? `inset 0 0 0 ${isActive ? '2px' : '1.5px'} ${isActive ? 'var(--accent-seal)' : baseColor}`
                       : undefined
                 }}
