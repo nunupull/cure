@@ -107,10 +107,12 @@ export function computeVirtualWindowRange(params: {
 }
 
 export function MobileVirtualStream({
+  deskKey,
   rows,
   scrollRef,
   renderCard
 }: {
+  deskKey?: string;
   rows: MobileStreamFlatRow[];
   scrollRef: RefObject<HTMLDivElement | null>;
   renderCard: (
@@ -121,6 +123,13 @@ export function MobileVirtualStream({
   const heightMapRef = useRef<Map<string, number>>(new Map());
   const [measureVersion, setMeasureVersion] = useState(0);
   const [scrollState, setScrollState] = useState({ scrollTop: 0, viewportHeight: 820 });
+
+  useLayoutEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+    }
+    setScrollState((prev) => (prev.scrollTop === 0 ? prev : { ...prev, scrollTop: 0 }));
+  }, [deskKey, scrollRef]);
 
   useEffect(() => {
     const el = scrollRef.current;

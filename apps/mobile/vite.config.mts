@@ -26,6 +26,7 @@ function stripLegacyKatexFontFallbacks(): Plugin {
 }
 
 export default defineConfig({
+  base: './',
   plugins: [stripLegacyKatexFontFallbacks(), react(), tailwindcss()],
   server: {
     host: '0.0.0.0',

@@ -1,6 +1,6 @@
 {
   "name": "@cure/desktop",
-  "version": "0.9.0",
+  "version": "1.0.0",
   "description": "Cure local-first spatial whiteboard and continuous writing desktop app",
   "author": "Cure Contributors",
   "private": true,

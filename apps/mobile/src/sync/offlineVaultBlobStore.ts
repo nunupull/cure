@@ -41,26 +41,38 @@ export const memoryBlobMetaFallback = new Map<string, OfflineBlobMetaRecord>();
 let cachedDbPromise: Promise<IDBDatabase | null> | null = null;
 let metaBackfillPromise: Promise<void> | null = null;
 
-function toMetaRecord(rec: {
-  blobId: string;
-  mime?: string;
-  size?: number;
-  bytes?: Uint8Array;
-  sha256?: string;
-  filename?: string;
-  uploadedTargets?: string[];
-  cachedAt?: number;
-  lastAccessedAt?: number;
-}): OfflineBlobMetaRecord {
+function toMetaRecord(
+  rec: {
+    blobId: string;
+    mime?: string;
+    size?: number;
+    bytes?: Uint8Array;
+    sha256?: string;
+    filename?: string;
+    uploadedTargets?: string[];
+    protectUntilUploaded?: boolean;
+    cachedAt?: number;
+    lastAccessedAt?: number;
+  },
+  options?: { fromLegacyMigration?: boolean }
+): OfflineBlobMetaRecord {
   const now = Date.now();
   const sz = rec.size ?? rec.bytes?.byteLength ?? 0;
+  const isLegacyCached =
+    Boolean(options?.fromLegacyMigration) &&
+    rec.uploadedTargets === undefined &&
+    !rec.protectUntilUploaded;
+  const uploadedTargets = isLegacyCached
+    ? ['legacy-cached']
+    : [...(rec.uploadedTargets ?? [])];
   return {
     blobId: rec.blobId,
     mime: rec.mime || 'application/octet-stream',
     size: sz,
     sha256: rec.sha256 || rec.blobId,
     ...(rec.filename !== undefined ? { filename: rec.filename } : {}),
-    uploadedTargets: [...(rec.uploadedTargets ?? [])],
+    uploadedTargets,
+    ...(rec.protectUntilUploaded ? { protectUntilUploaded: true } : {}),
     cachedAt: rec.cachedAt ?? now,
     lastAccessedAt: rec.lastAccessedAt ?? now
   };
@@ -101,9 +113,11 @@ export function openVaultDb(): Promise<IDBDatabase | null> {
             db.close();
           } catch {}
           cachedDbPromise = null;
+          metaBackfillPromise = null;
         };
         db.onclose = () => {
           cachedDbPromise = null;
+          metaBackfillPromise = null;
         };
         resolve(db);
       };
@@ -124,8 +138,9 @@ export function openVaultDb(): Promise<IDBDatabase | null> {
 }
 
 /**
- * Non-destructive one-time cursor backfill from v3 `STORE_BLOBS` into v4 `STORE_BLOB_META`,
- * streaming 1 record at a time via `openCursor()` so 50+ PDFs never accumulate in heap.
+ * Non-destructive self-healing cursor backfill from `v1/v2/v3` `STORE_BLOBS` into v4 `STORE_BLOB_META`,
+ * streaming 1 record at a time via `openCursor()` whenever `metaCount < blobCount` so partial/historical
+ * upgrades recover cleanly and 50+ PDFs never accumulate in V8 heap.
  */
 async function ensureBlobMetaBackfilled(db: IDBDatabase): Promise<void> {
   if (
@@ -140,23 +155,52 @@ async function ensureBlobMetaBackfilled(db: IDBDatabase): Promise<void> {
       const tx = db.transaction([STORE_BLOB_META, STORE_BLOBS], 'readwrite');
       const metaStore = tx.objectStore(STORE_BLOB_META);
       const blobStore = tx.objectStore(STORE_BLOBS);
-      const countReq = metaStore.count();
-      countReq.onsuccess = () => {
-        if ((countReq.result ?? 0) > 0) return;
-        const cursorReq = blobStore.openCursor();
-        cursorReq.onsuccess = () => {
-          const cursor = cursorReq.result;
-          if (!cursor) return;
-          const val = cursor.value as Partial<OfflineCachedBlobRecord> & { blobId?: string };
-          if (val?.blobId) {
-            metaStore.put(toMetaRecord({ ...val, blobId: val.blobId }));
-          }
-          cursor.continue();
+      let metaCount = -1;
+      let blobCount = -1;
+      const maybeRunBackfill = () => {
+        if (metaCount < 0 || blobCount < 0) return;
+        if (metaCount >= blobCount) return;
+        const keysReq = metaStore.getAllKeys();
+        keysReq.onsuccess = () => {
+          const existingKeys = new Set(
+            ((keysReq.result as IDBValidKey[] | undefined) ?? []).map((k) => String(k))
+          );
+          const cursorReq = blobStore.openCursor();
+          cursorReq.onsuccess = () => {
+            const cursor = cursorReq.result;
+            if (!cursor) return;
+            const val = cursor.value as Partial<OfflineCachedBlobRecord> & {
+              blobId?: string;
+              protectUntilUploaded?: boolean;
+            };
+            const bid = val?.blobId || String(cursor.primaryKey ?? '');
+            if (bid && !existingKeys.has(bid)) {
+              existingKeys.add(bid);
+              metaStore.put(
+                toMetaRecord({ ...val, blobId: bid }, { fromLegacyMigration: true })
+              );
+            }
+            cursor.continue();
+          };
         };
       };
+      const metaCountReq = metaStore.count();
+      metaCountReq.onsuccess = () => {
+        metaCount = metaCountReq.result ?? 0;
+        maybeRunBackfill();
+      };
+      const blobCountReq = blobStore.count();
+      blobCountReq.onsuccess = () => {
+        blobCount = blobCountReq.result ?? 0;
+        maybeRunBackfill();
+      };
       tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
+      tx.onerror = () => {
+        metaBackfillPromise = null;
+        resolve();
+      };
     } catch {
+      metaBackfillPromise = null;
       resolve();
     }
   });
@@ -249,10 +293,12 @@ async function idbDeleteBlobsAndMetas(db: IDBDatabase, ids: string[]): Promise<v
 }
 
 export function isBlobMetaSafelyUploaded(
-  meta: Pick<OfflineBlobMetaRecord, 'uploadedTargets'>,
+  meta: Pick<OfflineBlobMetaRecord, 'uploadedTargets' | 'protectUntilUploaded'>,
   activeTargetKey?: string | null
 ): boolean {
+  if (meta.protectUntilUploaded) return false;
   const uploaded = meta.uploadedTargets ?? [];
+  if (uploaded.includes('legacy-cached')) return true;
   if (activeTargetKey) {
     return uploaded.includes(activeTargetKey);
   }

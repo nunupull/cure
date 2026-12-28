@@ -138,6 +138,7 @@ export function MobileStreamColumn({
         <div className={wideLayout ? 'mx-auto max-w-[580px] space-y-6' : 'mx-auto max-w-[540px] space-y-6'}>
           {flatRows.length > 0 ? (
             <MobileVirtualStream
+              deskKey={projection?.desk.id ?? 'empty'}
               rows={flatRows}
               scrollRef={scrollRef}
               renderCard={(item) => {
