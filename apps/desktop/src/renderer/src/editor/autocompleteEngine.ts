@@ -1,37 +1,31 @@
 import type { Editor } from '@tiptap/core';
 import {
+  buildSourceBibliographyIndex,
   buildTagHierarchy,
   flattenTagHierarchy,
   getMergedLeafTags,
   isSubDeskPortalLeaf,
   normalizeTag,
-  type Leaf
+  type Leaf,
+  type Source
 } from '@cure/core';
 import {
-  CheckSquare,
-  Code,
+  BookOpen,
+  FileSymlink,
   FileText,
   Hash,
-  Heading1,
-  Heading2,
-  Heading3,
-  Info,
-  List,
-  ListOrdered,
-  Minus,
-  Quote,
-  Sigma,
-  Table as TableIcon
+  type LucideIcon
 } from 'lucide-react';
-import { insertDefaultTable } from './tableExtension';
 import { extractMarkdownHeadings } from './wikiLinkUtils';
 
-export type AutocompleteTriggerKind = 'slash' | 'wikilink' | 'tag';
+export type AutocompleteTriggerKind = 'slash' | 'wikilink' | 'transclusion' | 'tag' | 'citation';
 
 export interface AutocompleteTriggerMatch {
   kind: AutocompleteTriggerKind;
   query: string;
   replaceLength: number;
+  hasLeadingBracket?: boolean;
+  inCitationCluster?: boolean;
 }
 
 export interface AutocompleteMenuState extends AutocompleteTriggerMatch {
@@ -46,54 +40,9 @@ export interface AutocompleteSuggestionItem {
   label: string;
   detail?: string;
   badge?: string;
-  icon: typeof Heading1;
+  icon: LucideIcon;
   apply: (editor: Editor, trigger: AutocompleteTriggerMatch) => void;
 }
-
-export interface SlashCommandDef {
-  id: string;
-  label: string;
-  keywords: string;
-  icon: typeof Heading1;
-  run: (editor: Editor) => void;
-}
-
-export const SLASH_ITEMS: readonly SlashCommandDef[] = [
-  { id: 'h1', label: '一级标题', keywords: 'h1 heading 标题', icon: Heading1, run: (e) => e.chain().focus().toggleHeading({ level: 1 }).run() },
-  { id: 'h2', label: '二级标题', keywords: 'h2 heading 标题', icon: Heading2, run: (e) => e.chain().focus().toggleHeading({ level: 2 }).run() },
-  { id: 'h3', label: '三级标题', keywords: 'h3 heading 标题', icon: Heading3, run: (e) => e.chain().focus().toggleHeading({ level: 3 }).run() },
-  { id: 'bullet', label: '无序列表', keywords: 'ul bullet list 列表', icon: List, run: (e) => e.chain().focus().toggleBulletList().run() },
-  { id: 'ordered', label: '有序列表', keywords: 'ol ordered list 编号', icon: ListOrdered, run: (e) => e.chain().focus().toggleOrderedList().run() },
-  { id: 'task', label: '待办清单', keywords: 'todo task check 待办', icon: CheckSquare, run: (e) => e.chain().focus().toggleTaskList().run() },
-  {
-    id: 'math',
-    label: '公式',
-    keywords: 'math formula latex katex equation 公式 数学',
-    icon: Sigma,
-    run: (e) => {
-      const { $from } = e.state.selection;
-      const lineHasText = $from.parent.textContent.trim().length > 0;
-      const type = lineHasText ? 'inlineMath' : 'blockMath';
-      e.chain().focus().insertContent({ type, attrs: { latex: '', autoEdit: true } }).run();
-    }
-  },
-  { id: 'table', label: '表格', keywords: 'table grid gfm 表格', icon: TableIcon, run: (e) => insertDefaultTable(e, 3, 3) },
-  {
-    id: 'callout',
-    label: '提示块',
-    keywords: 'callout note tip warning important admonition 提示块 标注 说明 注意',
-    icon: Info,
-    run: (e) =>
-      e.chain().focus().insertContent({
-        type: 'callout',
-        attrs: { calloutType: 'NOTE', title: '' },
-        content: [{ type: 'paragraph' }]
-      }).run()
-  },
-  { id: 'quote', label: '引用块', keywords: 'quote blockquote 引用', icon: Quote, run: (e) => e.chain().focus().toggleBlockquote().run() },
-  { id: 'code', label: '代码块', keywords: 'code pre 代码', icon: Code, run: (e) => e.chain().focus().toggleCodeBlock().run() },
-  { id: 'hr', label: '分隔线', keywords: 'hr divider 分隔', icon: Minus, run: (e) => e.chain().focus().setHorizontalRule().run() }
-];
 
 export function fuzzyScore(candidate: string, query: string): number {
   const q = query.trim().toLowerCase();
@@ -115,9 +64,49 @@ export function fuzzyScore(candidate: string, query: string): number {
 export function detectAutocompleteTrigger(textBefore: string): AutocompleteTriggerMatch | null {
   if (!textBefore) return null;
 
-  const wikiMatch = /\[\[([^\[\]\n]*)$/.exec(textBefore);
+  const transMatch = /!\[\[([^\[\]\n]*)$/.exec(textBefore);
+  if (transMatch) {
+    return { kind: 'transclusion', query: transMatch[1] ?? '', replaceLength: transMatch[0].length };
+  }
+
+  const wikiMatch = /(?<!\!)\[\[([^\[\]\n]*)$/.exec(textBefore);
   if (wikiMatch) {
     return { kind: 'wikilink', query: wikiMatch[1] ?? '', replaceLength: wikiMatch[0].length };
+  }
+
+  const multiCiteMatch = /\[[^\[\]\n]*[;；][ \t]*(@([A-Za-z0-9_.:-\u4e00-\u9fff]{0,48}))$/u.exec(
+    textBefore
+  );
+  if (multiCiteMatch) {
+    return {
+      kind: 'citation',
+      query: multiCiteMatch[2] ?? '',
+      replaceLength: multiCiteMatch[1]!.length,
+      hasLeadingBracket: false,
+      inCitationCluster: true
+    };
+  }
+
+  const bracketCiteMatch = /(?<!\[)(\[@([A-Za-z0-9_.:-\u4e00-\u9fff]{0,48}))$/u.exec(textBefore);
+  if (bracketCiteMatch) {
+    return {
+      kind: 'citation',
+      query: bracketCiteMatch[2] ?? '',
+      replaceLength: bracketCiteMatch[1]!.length,
+      hasLeadingBracket: true
+    };
+  }
+
+  const bareCiteMatch = /(?<![A-Za-z0-9._%+\-\[])(@([A-Za-z0-9_.:-\u4e00-\u9fff]{0,48}))$/u.exec(
+    textBefore
+  );
+  if (bareCiteMatch) {
+    return {
+      kind: 'citation',
+      query: bareCiteMatch[2] ?? '',
+      replaceLength: bareCiteMatch[1]!.length,
+      hasLeadingBracket: false
+    };
   }
 
   const slashMatch = /(?:^|\s)(\/([a-zA-Z0-9\u4e00-\u9fff]*))$/.exec(textBefore);
@@ -137,7 +126,7 @@ export function detectAutocompleteTrigger(textBefore: string): AutocompleteTrigg
   return null;
 }
 
-function replaceTriggerWithText(
+export function replaceTriggerWithText(
   editor: Editor,
   trigger: AutocompleteTriggerMatch,
   replacement: string,
@@ -160,12 +149,55 @@ function replaceTriggerWithText(
   editor.chain().focus().insertContentAt({ from: deleteFrom, to: deleteTo }, replacement).run();
 }
 
+function applyWikiOrTransclusionTarget(
+  editor: Editor,
+  trigger: AutocompleteTriggerMatch,
+  target: string,
+  isTransclusion: boolean
+): void {
+  if (!isTransclusion) {
+    replaceTriggerWithText(editor, trigger, `[[${target}]]`, true);
+    return;
+  }
+  const { selection } = editor.state;
+  const parent = selection.$from.parent;
+  const after = parent.textBetween(
+    selection.$from.parentOffset,
+    Math.min(parent.content.size, selection.$from.parentOffset + 2),
+    undefined,
+    '\ufffc'
+  );
+  const closeLen = after.startsWith(']]') ? 2 : after.startsWith(']') ? 1 : 0;
+  const remainingText = (
+    parent.textBetween(0, Math.max(0, selection.$from.parentOffset - trigger.replaceLength)) +
+    parent.textBetween(Math.min(parent.content.size, selection.$from.parentOffset + closeLen), parent.content.size)
+  ).trim();
+
+  if (parent.type.name === 'paragraph' && remainingText.length === 0) {
+    const blockFrom = selection.$from.before(selection.$from.depth);
+    const blockTo = selection.$from.after(selection.$from.depth);
+    editor
+      .chain()
+      .focus()
+      .insertContentAt({ from: blockFrom, to: blockTo }, [
+        { type: 'transclusion', attrs: { raw: target } },
+        { type: 'paragraph' }
+      ])
+      .run();
+    return;
+  }
+  replaceTriggerWithText(editor, trigger, `![[${target}]]`, true);
+}
+
 export function buildWikiLinkSuggestions(
   leaves: Iterable<Leaf>,
   rawQuery: string,
   currentLeafId?: string,
-  limit = 9
+  limit = 9,
+  isTransclusion = false
 ): AutocompleteSuggestionItem[] {
+  const kind: AutocompleteTriggerKind = isTransclusion ? 'transclusion' : 'wikilink';
+  const itemIcon = isTransclusion ? FileSymlink : FileText;
   const active = [...leaves].filter(
     (l) =>
       l.deletedAtHlc === null &&
@@ -192,12 +224,12 @@ export function buildWikiLinkSuggestions(
           updatedAt: leaf.updatedAt,
           item: {
             id: `sec:${leaf.id}:${h.level}:${h.text}`,
-            kind: 'wikilink',
+            kind,
             label: `# ${h.text}`,
             detail: title,
-            badge: `H${h.level}`,
-            icon: FileText,
-            apply: (ed, tr) => replaceTriggerWithText(ed, tr, `[[${target}]]`, true)
+            badge: isTransclusion ? `嵌入 H${h.level}` : `H${h.level}`,
+            icon: itemIcon,
+            apply: (ed, tr) => applyWikiOrTransclusionTarget(ed, tr, target, isTransclusion)
           }
         });
       }
@@ -222,11 +254,11 @@ export function buildWikiLinkSuggestions(
         updatedAt: leaf.updatedAt,
         item: {
           id: `card:${leaf.id}`,
-          kind: 'wikilink',
+          kind,
           label: title,
-          badge: headings.length > 0 ? `#${headings.length}节` : undefined,
-          icon: FileText,
-          apply: (ed, tr) => replaceTriggerWithText(ed, tr, `[[${title}]]`, true)
+          badge: isTransclusion ? '嵌入整卡' : headings.length > 0 ? `#${headings.length}节` : undefined,
+          icon: itemIcon,
+          apply: (ed, tr) => applyWikiOrTransclusionTarget(ed, tr, title, isTransclusion)
         }
       });
     }
@@ -240,11 +272,11 @@ export function buildWikiLinkSuggestions(
             updatedAt: leaf.updatedAt,
             item: {
               id: `sec:${leaf.id}:${h.level}:${h.text}`,
-              kind: 'wikilink',
+              kind,
               label: `${title} · #${h.text}`,
-              badge: `H${h.level}`,
-              icon: FileText,
-              apply: (ed, tr) => replaceTriggerWithText(ed, tr, `[[${target}]]`, true)
+              badge: isTransclusion ? `嵌入 H${h.level}` : `H${h.level}`,
+              icon: itemIcon,
+              apply: (ed, tr) => applyWikiOrTransclusionTarget(ed, tr, target, isTransclusion)
             }
           });
         }
@@ -254,21 +286,60 @@ export function buildWikiLinkSuggestions(
 
   cardRanked.sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt);
   headingRanked.sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt);
-  const merged = [...cardRanked.slice(0, 6), ...headingRanked.slice(0, 3)]
-    .slice(0, limit)
-    .map((s) => s.item);
+  const merged = [...cardRanked.slice(0, 6), ...headingRanked.slice(0, 3)].slice(0, limit).map((s) => s.item);
 
   if (cleanQ && !hasExact) {
     merged.push({
       id: `create-ref:${cleanQ}`,
-      kind: 'wikilink',
-      label: `引用「${cleanQ}」`,
-      badge: '双链',
-      icon: FileText,
-      apply: (ed, tr) => replaceTriggerWithText(ed, tr, `[[${cleanQ}]]`, true)
+      kind,
+      label: isTransclusion ? `嵌入「${cleanQ}」` : `引用「${cleanQ}」`,
+      badge: isTransclusion ? '嵌入' : '双链',
+      icon: itemIcon,
+      apply: (ed, tr) => applyWikiOrTransclusionTarget(ed, tr, cleanQ, isTransclusion)
     });
   }
   return merged;
+}
+
+export function buildCitationSuggestions(
+  sources: Iterable<Source>,
+  rawQuery: string,
+  limit = 8
+): AutocompleteSuggestionItem[] {
+  const index = buildSourceBibliographyIndex(sources);
+  const cleanQ = rawQuery.trim();
+  const scored: Array<{ score: number; updatedAt: number; item: AutocompleteSuggestionItem }> = [];
+
+  for (const { source, meta } of index.values()) {
+    const sc = Math.max(
+      fuzzyScore(meta.citekey, cleanQ),
+      fuzzyScore(meta.title, cleanQ),
+      meta.authorText ? fuzzyScore(meta.authorText, cleanQ) : -1,
+      meta.year ? fuzzyScore(meta.year, cleanQ) : -1,
+      meta.containerTitle ? fuzzyScore(meta.containerTitle, cleanQ) : -1
+    );
+    if (sc < 0) continue;
+    const authorYear = [meta.authors[0]?.family || meta.authorText, meta.year].filter(Boolean).join(' ');
+    scored.push({
+      score: sc,
+      updatedAt: source.updatedAt,
+      item: {
+        id: `cite:${source.id}:${meta.citekey}`,
+        kind: 'citation',
+        label: meta.title,
+        detail: authorYear || undefined,
+        badge: `@${meta.citekey}`,
+        icon: BookOpen,
+        apply: (ed, tr) =>
+          tr.inCitationCluster
+            ? replaceTriggerWithText(ed, tr, `@${meta.citekey}`, false)
+            : replaceTriggerWithText(ed, tr, `[@${meta.citekey}]`, Boolean(tr.hasLeadingBracket))
+      }
+    });
+  }
+
+  scored.sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt);
+  return scored.slice(0, limit).map((s) => s.item);
 }
 
 export function buildTagSuggestions(
@@ -317,22 +388,4 @@ export function buildTagSuggestions(
     });
   }
   return out;
-}
-
-export function buildSlashSuggestions(rawQuery: string): AutocompleteSuggestionItem[] {
-  const q = rawQuery.trim().toLowerCase();
-  return SLASH_ITEMS.filter(
-    (item) => !q || item.label.toLowerCase().includes(q) || item.keywords.toLowerCase().includes(q)
-  ).map((item) => ({
-    id: `slash:${item.id}`,
-    kind: 'slash',
-    label: item.label,
-    icon: item.icon,
-    apply: (ed, tr) => {
-      const { from } = ed.state.selection;
-      const deleteFrom = Math.max(0, from - tr.replaceLength);
-      ed.chain().focus().deleteRange({ from: deleteFrom, to: from }).run();
-      item.run(ed);
-    }
-  }));
 }

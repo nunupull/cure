@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Download, FileText, Globe, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
-import type { Annotation, ManuscriptProjection, Source } from '@cure/core';
+import type { Annotation, CitationStyle, Leaf, ManuscriptProjection, Source } from '@cure/core';
 import { runManuscriptExport, type ManuscriptExportFormat } from './manuscriptClientExport';
 
 interface ExportOption {
@@ -18,18 +18,29 @@ const EXPORT_OPTIONS: readonly ExportOption[] = [
   { format: 'md', label: '纯文本 Markdown', extLabel: '.md', icon: FileText }
 ];
 
+const CITATION_STYLES: ReadonlyArray<{ id: CitationStyle; label: string }> = [
+  { id: 'gbt7714', label: 'GB/T 7714' },
+  { id: 'apa7', label: 'APA 7' }
+];
+
 export interface ManuscriptExportPopoverProps {
   projection: ManuscriptProjection;
   title: string;
   sources: ReadonlyMap<string, Source>;
   annotations: ReadonlyMap<string, Annotation>;
+  leaves?: ReadonlyMap<string, Leaf>;
+  citationStyle: CitationStyle;
+  onCitationStyleChange: (next: CitationStyle) => void;
 }
 
 export function ManuscriptExportPopover({
   projection,
   title,
   sources,
-  annotations
+  annotations,
+  leaves,
+  citationStyle,
+  onCitationStyleChange
 }: ManuscriptExportPopoverProps) {
   const [open, setOpen] = useState(false);
   const [busyFormat, setBusyFormat] = useState<ManuscriptExportFormat | null>(null);
@@ -38,9 +49,7 @@ export function ManuscriptExportPopover({
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (e: PointerEvent): void => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
@@ -65,7 +74,9 @@ export function ManuscriptExportPopover({
         projection,
         title,
         sources,
-        annotations
+        annotations,
+        leaves,
+        citationStyle
       });
       setOpen(false);
       if (res.saved) {
@@ -102,9 +113,34 @@ export function ManuscriptExportPopover({
         <div
           role="menu"
           aria-label="导出笔记文稿"
-          className="cure-elevated cure-pop-in absolute top-full right-0 mt-1.5 w-56 min-w-[236px] rounded-[var(--radius-md)] py-1"
+          className="cure-elevated cure-pop-in absolute top-full right-0 mt-1.5 w-60 min-w-[244px] rounded-[var(--radius-md)] py-1.5"
           style={{ zIndex: 'var(--z-popover)' }}
         >
+          <div className="mb-1 border-b border-[var(--hairline)] px-3 pb-1.5">
+            <div className="mb-1 text-[12px] font-medium text-ink-muted">参考文献格式</div>
+            <div className="grid grid-cols-2 gap-1 rounded-[var(--radius-xs)] bg-sunken p-0.5">
+              {CITATION_STYLES.map((st) => {
+                const active = citationStyle === st.id;
+                return (
+                  <button
+                    key={st.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onCitationStyleChange(st.id)}
+                    className="rounded-[var(--radius-xs)] px-2 py-1 text-center text-[12px] font-medium whitespace-nowrap transition-colors"
+                    style={{
+                      backgroundColor: active ? 'var(--surface-paper)' : 'transparent',
+                      color: active ? 'var(--ink-primary)' : 'var(--ink-muted)',
+                      boxShadow: active ? 'var(--shadow-leaf)' : 'none'
+                    }}
+                  >
+                    {st.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {EXPORT_OPTIONS.map((opt) => {
             const Icon = opt.icon;
             const isBusy = busyFormat === opt.format;

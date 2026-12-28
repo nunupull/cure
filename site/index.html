@@ -26,7 +26,7 @@
         "alternateName": "Cure 本地优先二维白板与连续长文实时同步写作软件",
         "applicationCategory": "ProductivityApplication",
         "operatingSystem": "Windows 10/11 (Electron), Android Native APK, Mobile & Web PWA, Serverless S3 / R2 / MinIO, WebDAV & Docker Self-Hosted Sync",
-        "softwareVersion": "0.4.0",
+        "softwareVersion": "0.5.0",
         "url": "https://nunupull.github.io/cure/",
         "downloadUrl": "https://github.com/nunupull/cure/releases/latest",
         "installUrl": "https://github.com/nunupull/cure/releases/latest",
@@ -39,14 +39,14 @@
           "priceCurrency": "USD"
         },
         "screenshot": "https://nunupull.github.io/cure/social-preview.png",
-        "description": "Open-source local-first spatial whiteboard and continuous long-form manuscript writer built on Node 24 built-in node:sqlite WAL and Yjs CRDT, featuring a lossless academic block editor (GFM tables, offline KaTeX math, callouts), 2x DPR PDF figure snipping, a signed native Android APK, offline-first mobile PWA, serverless S3/R2/MinIO and append-only WebDAV sync, and a single-container Docker self-hosted sync server.",
+        "description": "Open-source local-first spatial whiteboard and continuous long-form manuscript writer built on Node 24 built-in node:sqlite WAL and Yjs CRDT, featuring a lossless academic block editor across desktop and mobile (GFM tables, offline KaTeX math, callouts, live ![[Card#Section]] transclusion, BibTeX/RIS @citekey citations with GB/T 7714 & APA 7 bibliography), native OOXML Word .docx table and footnote export, 2x DPR PDF figure snipping and full-corpus source_fts search, a 4.95 MB signed native Android APK, serverless S3/R2/MinIO and append-only WebDAV auto-sync, and a single-container Docker self-hosted sync server.",
         "featureList": [
-          "Four live synchronized projections (Whiteboard, Split View, Continuous Manuscript, drag-reparentable Mind Map) with spatial clipboard, nested Sub-Board Portals, and multi-board atomic card reuse",
-          "Lossless academic block editor with GFM tables, lazy offline KaTeX math, cure-blob:// images, 5 callout types, and inline [[Card#Section]] & #parent/child tag autocomplete",
-          "Two-column academic PDF smart selection, 2x DPR area figure/formula snipping with local WinRT OCR captions, and HTTP 206 Range LRU PDF reader",
-          "Signed native Android APK and offline-first mobile PWA (@cure/mobile) with system Share-to-Cure for PDFs/images, offline voice notes, and 3-page LRU offline PDF reader",
-          "Four user-configurable sync modes: LAN QR bridge, serverless S3 / Cloudflare R2 / MinIO / Aliyun OSS direct sync, conflict-free WebDAV with O(1) heads/ idle polling, and single-container Docker server with optional AES-256-GCM E2EE",
-          "Offline Word .docx export (with native Word footnotes and embedded images), print-ready .html, .zip Markdown bundles, .curebak archives, and 50-revision per-card history"
+          "Four live synchronized projections (Whiteboard with 4-edge quick-connect ports & semantic relation labels, Split View, Continuous Manuscript, drag-reparentable Mind Map) with spatial clipboard and nested Sub-Board Portals",
+          "Lossless academic block editor across desktop and Android with GFM tables, lazy offline KaTeX math, cure-blob:// images, 5 callout types, live ![[Card#Section]] transclusion, and BibTeX/RIS @citekey citations (GB/T 7714 & APA 7)",
+          "Two-column academic PDF smart selection, 2x DPR area figure/formula snipping with local WinRT OCR captions, full-corpus source_fts search across digital PDFs & annotations, and HTTP 206 Range LRU PDF reader",
+          "Signed 4.95 MB native Android APK and offline-first mobile PWA (@cure/mobile) with 1:1 lossless academic Yjs parity, 30-revision card history, inbound & outbound Share sheet, offline voice notes, and 60fps pinch-zoom 3-page LRU offline PDF reader",
+          "Four user-configurable auto-sync modes: LAN QR bridge, serverless S3 / Cloudflare R2 / MinIO / Aliyun OSS direct sync, conflict-free WebDAV with O(1) heads/ idle polling, and single-container Docker server with 25s WebSocket heartbeats & optional AES-256-GCM E2EE",
+          "Offline Word .docx export (with native OOXML <w:tbl> tables, Word footnotes, expanded transclusions, and bibliographies), print-ready .html, .zip Markdown bundles, streaming Markdown folder importer, full-history .curebak archives, and @cure/cli"
         ],
         "author": {
           "@type": "Person",
@@ -660,10 +660,10 @@
       <div>
         <h1>在二维白板上铺开卡片，<br />长文初稿同步成型</h1>
         <p class="lead">
-          同一份本地 SQLite 与 Yjs 数据同时驱动无限白板、分屏对照、连续长文与思维导图四种视图，支持无损公式/表格/提示块编辑、PDF 图表框选截屏、签名 Android 原生客户端、S3 对象存储（R2 / MinIO / OSS）与 WebDAV 网盘增量同步，离线直出带脚注的 Word .docx、HTML 与开放 Markdown。
+          同一份本地 SQLite 与 Yjs 数据同时驱动无限白板、分屏对照、连续长文与思维导图四种视图，支持双端无损公式/表格/提示块编辑、跨卡实时嵌入、BibTeX/RIS 引文自动汇总参考文献、PDF 图表框选截屏与全文检索、签名 Android 原生客户端、S3 对象存储（R2 / MinIO / OSS）与 WebDAV 网盘自动同步，离线直出带原生表格与脚注的 Word .docx、HTML 与开放 Markdown。
         </p>
         <div class="hero-actions">
-          <a class="btn-primary" href="https://github.com/nunupull/cure/releases/latest">下载 Windows 与 Android 版 (v0.4.0)</a>
+          <a class="btn-primary" href="https://github.com/nunupull/cure/releases/latest">下载 Windows 与 Android 版 (v0.5.0)</a>
           <a class="btn-secondary" href="./mobile/">在线打开手机离线端</a>
         </div>
       </div>

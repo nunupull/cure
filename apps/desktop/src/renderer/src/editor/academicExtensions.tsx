@@ -12,6 +12,7 @@ import {
 } from '@tiptap/react';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
+import { extractInlineCitations } from '@cure/core';
 import {
   CALLOUT_LABELS,
   CALLOUT_ORDER,
@@ -20,6 +21,8 @@ import {
 } from './markdownCodec';
 import { BlockMathExtension, InlineMathExtension } from './mathExtensions';
 import { CureTableExtensions } from './tableExtension';
+import { navigateToCitation } from './transclusionAndCitationBridge';
+import { TransclusionBlockExtension } from './transclusionExtension';
 import {
   isElectronRuntime,
   navigateToWikiLink,
@@ -29,7 +32,7 @@ import {
   sanitizeEditorImageSrc
 } from './wikiLinkUtils';
 
-export { BlockMathExtension, InlineMathExtension };
+export { BlockMathExtension, InlineMathExtension, TransclusionBlockExtension };
 
 /* ---------- 1. GFM Callout Block (`> [!NOTE|TIP|IMPORTANT|WARNING|CAUTION]`) ---------- */
 
@@ -211,7 +214,7 @@ export const CureImageExtension = Node.create({
   }
 });
 
-/* ---------- 3. Editable WikiLink Decoration & Jump Pill (`[[卡片#小节|别名]]`) ---------- */
+/* ---------- 3. Editable WikiLink (`[[卡片#小节]]`) & Citation (`[@citekey, p. 12]`) Decorations ---------- */
 
 const wikiLinkPluginKey = new PluginKey<DecorationSet>('cureWikiLinkDecorations');
 
@@ -239,21 +242,20 @@ function buildWikiLinkDecorations(doc: Parameters<typeof DecorationSet.create>[0
     if (!node.isText || !node.text) return;
     if (node.marks.some((m) => m.type.name === 'code')) return;
 
-    const re = /\[\[([^\[\]\n]+)\]\]/g;
+    const wikiRe = /(!?)\[\[([^\[\]\n]+)\]\]/g;
     let m: RegExpExecArray | null;
-    while ((m = re.exec(node.text)) !== null) {
-      const parsed = parseEditorWikiLink(m[1] ?? '');
+    while ((m = wikiRe.exec(node.text)) !== null) {
+      const parsed = parseEditorWikiLink(m[2] ?? '');
       if (!parsed) continue;
+      const isEmbed = m[1] === '!';
       const from = pos + m.index;
       const to = from + m[0].length;
       const attrs: Record<string, string> = {
         class: 'cure-wikilink cure-wikilink--editable',
         'data-wikilink': parsed.rawTarget,
-        title: `按住 Ctrl 点击或点右侧按钮跳转至：${parsed.rawTarget}`
+        title: `${isEmbed ? '嵌入' : '双链'}：按住 Ctrl 点击或点右侧按钮跳转至 ${parsed.rawTarget}`
       };
-      if (parsed.section) {
-        attrs['data-wikilink-section'] = parsed.section;
-      }
+      if (parsed.section) attrs['data-wikilink-section'] = parsed.section;
       decos.push(Decoration.inline(from, to, attrs));
       const target = parsed.rawTarget;
       decos.push(
@@ -273,6 +275,21 @@ function buildWikiLinkDecorations(doc: Parameters<typeof DecorationSet.create>[0
           { side: -1, stopEvent: () => true }
         )
       );
+    }
+
+    if (node.text.includes('@')) {
+      for (const cl of extractInlineCitations(node.text)) {
+        const first = cl.items[0]!;
+        const from = pos + cl.index;
+        const to = from + cl.length;
+        const attrs: Record<string, string> = {
+          class: 'cure-citation-chip cure-citation-chip--editable',
+          'data-citekey': first.citekey,
+          title: `按住 Ctrl 点击打开文献 @${first.citekey}`
+        };
+        if (first.locator) attrs['data-cite-locator'] = first.locator;
+        decos.push(Decoration.inline(from, to, attrs));
+      }
     }
   });
   return DecorationSet.create(doc, decos);
@@ -295,19 +312,23 @@ export const WikiLinkDecorationExtension = Extension.create({
           },
           handleDOMEvents: {
             mousedown: (_view, event) => {
-              const el = (event.target as HTMLElement | null)?.closest<HTMLElement>(
-                '.cure-wikilink-jump'
-              );
-              if (el?.dataset.wikilink) {
+              const targetEl = event.target as HTMLElement | null;
+              const jumpBtn = targetEl?.closest<HTMLElement>('.cure-wikilink-jump');
+              if (jumpBtn?.dataset.wikilink) {
                 event.preventDefault();
                 event.stopPropagation();
-                void navigateToWikiLink(el.dataset.wikilink);
+                void navigateToWikiLink(jumpBtn.dataset.wikilink);
                 return true;
               }
               if ((event.metaKey || event.ctrlKey) && event.button === 0) {
-                const linkEl = (event.target as HTMLElement | null)?.closest<HTMLElement>(
-                  '[data-wikilink]'
-                );
+                const citeEl = targetEl?.closest<HTMLElement>('[data-citekey]');
+                if (citeEl?.dataset.citekey) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  void navigateToCitation(citeEl.dataset.citekey, citeEl.dataset.citeLocator);
+                  return true;
+                }
+                const linkEl = targetEl?.closest<HTMLElement>('[data-wikilink]');
                 if (linkEl?.dataset.wikilink) {
                   event.preventDefault();
                   event.stopPropagation();
@@ -327,7 +348,9 @@ export const WikiLinkDecorationExtension = Extension.create({
 /**
  * Shared schema-bearing extension set used by both `CureEditor` and lossless round-trip Vitest tests.
  */
-export function createCureEditorSchemaExtensions(): AnyExtension[] {
+export function createCureEditorSchemaExtensions(opts?: {
+  currentLeafId?: string | null;
+}): AnyExtension[] {
   return [
     StarterKit.configure({
       undoRedo: false,
@@ -340,6 +363,9 @@ export function createCureEditorSchemaExtensions(): AnyExtension[] {
     InlineMathExtension,
     BlockMathExtension,
     CalloutExtension,
-    CureImageExtension
+    CureImageExtension,
+    TransclusionBlockExtension.configure({
+      currentLeafId: opts?.currentLeafId ?? null
+    })
   ];
 }

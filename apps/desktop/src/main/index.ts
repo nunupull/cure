@@ -16,6 +16,7 @@ import { loadAiConfigFile } from './aiRunner';
 import { LocalEmbeddingIndexer } from './embeddings';
 import { NativeOcrService } from './ocr';
 import { exportVaultBackupFile, extractAndVerifyVaultBackup, restoreVaultBackupFile } from './vaultBackup';
+import { importMarkdownFolderToVault } from './vaultFolderImporter';
 import { VaultMirrorManager } from './vaultMirror';
 import {
   buildEntityUpserts, buildFieldOpStmts, groupYjsRows, loadDeskSlice,
@@ -30,10 +31,14 @@ import {
   seedBaselineLeafHistoryIfEmpty
 } from './manuscriptHistoryIpc';
 import { registerBlobClipperIpc } from './ipc/blobClipperIpc';
-import { registerSearchOcrIpc } from './ipc/searchOcrIpc';
+import {
+  extractAffectedSourceIdsFromCommit,
+  registerSearchOcrIpc,
+  syncSourceAndAnnotationFtsInDb
+} from './ipc/searchOcrIpc';
 import { registerSyncAiBridgeIpc } from './ipc/syncAiBridgeIpc';
 import type {
-  ExportVaultBackupResult, FieldMutation, RestoreVaultBackupResult, UpsertEntityPayload
+  ExportVaultBackupResult, FieldMutation, ImportMarkdownFolderResult, RestoreVaultBackupResult, UpsertEntityPayload
 } from '../shared/ipc';
 
 protocol.registerSchemesAsPrivileged(CURE_BLOB_PRIVILEGED_SCHEMES);
@@ -233,6 +238,37 @@ function promptRestoreVaultBackup(): Promise<RestoreVaultBackupResult> {
   });
 }
 
+async function promptImportMarkdownFolder(): Promise<ImportMarkdownFolderResult> {
+  if (!mainWindow || mainWindow.isDestroyed()) return { imported: false, canceled: true };
+  const pick = await dialog.showOpenDialog(mainWindow, {
+    title: '选择要导入的 Markdown 知识文件夹',
+    properties: ['openDirectory']
+  });
+  if (pick.canceled || pick.filePaths.length === 0) return { imported: false, canceled: true };
+  const folderPath = path.resolve(pick.filePaths[0]!);
+  if (
+    isSameOrInsidePath(normalizeFsPath(vaultDir), normalizeFsPath(folderPath)) ||
+    isSameOrInsidePath(normalizeFsPath(folderPath), normalizeFsPath(vaultDir))
+  ) {
+    throw new Error('请选择应用内部文库目录之外的 Markdown 文件夹');
+  }
+  const out = await importMarkdownFolderToVault({ folderPath, db: getPool(), blobsDir });
+  vaultMirror.scheduleExport();
+  embeddingIndexer.scheduleBackgroundIndex();
+  notifyExternalVaultChange();
+  return {
+    imported: true,
+    rootDeskId: out.rootDeskId,
+    deskTitle: out.rootDeskTitle,
+    deskCount: out.createdDesks,
+    folioCount: out.createdFolios,
+    leafCount: out.importedLeaves,
+    blobCount: out.importedBlobs,
+    sourceCount: out.importedPdfSources,
+    threadCount: out.createdThreads
+  };
+}
+
 function registerIpc(): void {
   ipcMain.on('cure:zoom:get-sync', (event) => { event.returnValue = config.zoomPercent / 100; });
   ipcMain.handle('cure:zoom:get', (event) => {
@@ -312,6 +348,8 @@ function registerIpc(): void {
       ];
       await db.execute(stmts);
       if (stmts.length > 0) {
+        const touchedSources = await extractAffectedSourceIdsFromCommit(db, params);
+        if (touchedSources.size > 0) await syncSourceAndAnnotationFtsInDb(db, touchedSources);
         void captureCommitLeafHistory(db, vaultDir, params, 'after');
         broadcastLocalMutation();
       }
@@ -446,7 +484,8 @@ function registerIpc(): void {
       writeAppConfig(userDataPath, config);
     },
     promptExportVaultBackup,
-    promptRestoreVaultBackup
+    promptRestoreVaultBackup,
+    promptImportMarkdownFolder
   });
 
   registerSyncAiBridgeIpc({
@@ -640,6 +679,7 @@ if (!gotLock) {
     pool = new SqlitePool(dbPath);
     await pool.open();
     await ensureVaultSeeded(pool);
+    void syncSourceAndAnnotationFtsInDb(pool).catch(() => {});
     if (config.mirrorDir && fs.existsSync(config.mirrorDir)) {
       void vaultMirror.start(config.mirrorDir).catch((err) => console.warn('[cure] vault mirror failed:', err));
     }

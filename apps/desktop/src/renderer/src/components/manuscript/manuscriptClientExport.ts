@@ -1,19 +1,25 @@
 /**
- * Client-side manuscript metrics & multi-format export bridge (`.md`, `.zip`, `.docx`, `.html`).
- *
- * Prefers native Electron `desktopApi.exportManuscript` once wired in Phase 2, and provides
- * a complete offline browser/unwired fallback using `desktopApi.readBlobBase64` + `fflate`
- * so `.docx`, `.html`, `.zip`, and `.md` exports work end-to-end in both desktop and web modes.
+ * Client-side manuscript metrics, transclusion/citation compilation & multi-format export bridge.
+ * Expands `![[卡片#小节]]` transclusions, compiles `[@citekey]` bibliographies (`GB/T 7714` & `APA 7`),
+ * delegates to native `desktopApi.exportManuscript` when applicable, and provides a full offline
+ * fallback producing OOXML `<w:tbl>` `.docx`, print-ready `.html`, `.zip` media bundles, and `.md`.
  */
 
 import { zipSync, type Zippable } from 'fflate';
 import {
-  assembleManuscriptMarkdown, countMixedText, parseLeafAssetData, sanitizeFilename,
-  shiftMarkdownHeadings, type Annotation, type ManuscriptAsideItem,
-  type ManuscriptProjection, type Source
+  compileManuscriptCitations, countMixedText, expandMarkdownTransclusions,
+  parseLeafAssetData, sanitizeFilename, shiftMarkdownHeadings,
+  type Annotation, type CitationStyle, type CompiledBibliographyEntry,
+  type CompiledManuscriptCitations, type Leaf, type ManuscriptProjection, type Source
 } from '@cure/core';
+import { marked } from 'marked';
 import { desktopApi, isElectronEnv } from '../../store/api';
+import { useVaultStore } from '../../store/vaultStore';
 import { base64ToUint8 } from '../../store/ydocHub';
+import {
+  buildClientDocxBytes, escHtml, parseBlobIdFromUrl,
+  type ClientBlobMedia, type PreparedClientChapter
+} from './manuscriptClientDocx';
 
 export type ManuscriptExportFormat = 'docx' | 'html' | 'zip' | 'md';
 
@@ -23,7 +29,6 @@ export interface ManuscriptLiveMetrics {
 }
 
 const CJK_CHARS_PER_MINUTE = 380, LATIN_WORDS_PER_MINUTE = 220, MAX_CLIENT_INLINE_BYTES = 8 * 1024 * 1024;
-const XML_CTRL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
 const MD_IMG_RE = /!\[([^\]]*)\]\((<[^>\n]+>|[^)\s]+)(\s+"[^"]*")?\)/g;
 
 export function computeManuscriptMetrics(projection: ManuscriptProjection, titleDraft: string): ManuscriptLiveMetrics {
@@ -48,46 +53,6 @@ export function computeManuscriptMetrics(projection: ManuscriptProjection, title
   return { cjkChars, latinWords, nonSpaceChars, sectionCount: projection.flatBody.length, asideCount, estimatedMinutes };
 }
 
-function escXml(raw: string): string {
-  return raw.replace(XML_CTRL_RE, '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&apos;');
-}
-function escHtml(raw: string): string {
-  return raw.replace(XML_CTRL_RE, '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
-}
-
-function parseBlobIdFromUrl(rawUrl: string): string | null {
-  if (!rawUrl.toLowerCase().startsWith('cure-blob:')) return null;
-  try {
-    const u = new URL(rawUrl.trim());
-    const segs = u.pathname.split('/').filter(Boolean);
-    const host = u.hostname;
-    const raw =
-      segs.length === 1 && (!host || host === 'vault' || host === 'blobs')
-        ? decodeURIComponent(segs[0]!)
-        : segs.length === 0 && host && host !== 'vault' && host !== 'blobs'
-          ? decodeURIComponent(host)
-          : '';
-    return /^[A-Za-z0-9._-]{1,128}$/.test(raw) && raw !== '.' && raw !== '..' ? raw : null;
-  } catch {
-    return null;
-  }
-}
-
-interface ClientBlobMedia {
-  blobId: string; base64: string; bytes: Uint8Array;
-  ext: 'png' | 'jpg' | 'gif' | 'webp'; mime: string; assetName: string;
-}
-
-function detectClientImage(bytes: Uint8Array, fallbackMime?: string): { ext: ClientBlobMedia['ext']; mime: string } | null {
-  if (bytes.byteLength >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return { ext: 'png', mime: 'image/png' };
-  if (bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return { ext: 'jpg', mime: 'image/jpeg' };
-  if (bytes.byteLength >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) return { ext: 'gif', mime: 'image/gif' };
-  if (bytes.byteLength >= 12 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return { ext: 'webp', mime: 'image/webp' };
-  if (fallbackMime === 'image/png') return { ext: 'png', mime: 'image/png' };
-  if (fallbackMime === 'image/jpeg') return { ext: 'jpg', mime: 'image/jpeg' };
-  return null;
-}
-
 function cardMarkdownWithAsset(leaf: { title: string; kind: string; contentMd: string; widgetData: Record<string, unknown> }): string {
   if (leaf.kind === 'asset') {
     const asset = parseLeafAssetData(leaf.widgetData);
@@ -98,6 +63,24 @@ function cardMarkdownWithAsset(leaf: { title: string; kind: string; contentMd: s
     }
   }
   return leaf.contentMd;
+}
+
+export function compileLiveManuscriptBibliography(
+  projection: ManuscriptProjection,
+  leaves: ReadonlyMap<string, Leaf>,
+  sources: ReadonlyMap<string, Source>,
+  style: CitationStyle
+): CompiledManuscriptCitations {
+  const chunks: string[] = [];
+  for (const item of projection.flatBody) {
+    const raw = cardMarkdownWithAsset(item.leaf);
+    chunks.push(raw.includes('![[') ? expandMarkdownTransclusions(raw, leaves, { maxDepth: 3, currentLeafId: item.leaf.id }) : raw);
+    for (const aside of item.asides) {
+      const aRaw = cardMarkdownWithAsset(aside.leaf);
+      chunks.push(aRaw.includes('![[') ? expandMarkdownTransclusions(aRaw, leaves, { maxDepth: 3, currentLeafId: aside.leaf.id }) : aRaw);
+    }
+  }
+  return compileManuscriptCitations(chunks, sources.values(), style);
 }
 
 function formatLeafCitation(
@@ -117,35 +100,104 @@ function formatLeafCitation(
   return parts.join('');
 }
 
+function detectClientImage(bytes: Uint8Array, fallbackMime?: string): { ext: ClientBlobMedia['ext']; mime: string } | null {
+  if (bytes.byteLength >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return { ext: 'png', mime: 'image/png' };
+  if (bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return { ext: 'jpg', mime: 'image/jpeg' };
+  if (bytes.byteLength >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) return { ext: 'gif', mime: 'image/gif' };
+  if (bytes.byteLength >= 12 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return { ext: 'webp', mime: 'image/webp' };
+  if (fallbackMime === 'image/png') return { ext: 'png', mime: 'image/png' };
+  if (fallbackMime === 'image/jpeg') return { ext: 'jpg', mime: 'image/jpeg' };
+  return null;
+}
+
+function prepareClientManuscript(params: {
+  projection: ManuscriptProjection;
+  leaves: ReadonlyMap<string, Leaf>;
+  sources: ReadonlyMap<string, Source>;
+  annotations: ReadonlyMap<string, Annotation>;
+  citationStyle: CitationStyle;
+}): { chapters: PreparedClientChapter[]; bibliography: CompiledBibliographyEntry[]; hasCrossDeskTransclusion: boolean } {
+  const deskLeafIds = new Set<string>();
+  for (const bi of params.projection.flatBody) {
+    deskLeafIds.add(bi.leaf.id);
+    for (const a of bi.asides) deskLeafIds.add(a.leaf.id);
+  }
+  for (const a of params.projection.unanchoredAsides) deskLeafIds.add(a.leaf.id);
+  const deskOnlyLeaves = new Map(
+    [...deskLeafIds].flatMap((id) => {
+      const l = params.leaves.get(id);
+      return l ? [[id, l] as const] : [];
+    })
+  );
+  let hasCrossDeskTransclusion = false;
+  const expand = (raw: string, leafId: string): string => {
+    if (!raw.includes('![[')) return raw;
+    const expanded = expandMarkdownTransclusions(raw, params.leaves, { maxDepth: 3, currentLeafId: leafId });
+    if (
+      !hasCrossDeskTransclusion &&
+      expandMarkdownTransclusions(raw, deskOnlyLeaves, { maxDepth: 3, currentLeafId: leafId }) !== expanded
+    ) {
+      hasCrossDeskTransclusion = true;
+    }
+    return expanded;
+  };
+
+  const mdChunks: string[] = [];
+  const chapters: PreparedClientChapter[] = params.projection.chapters.map((chap) => {
+    const shiftBase = chap.title.trim() ? Math.min(3, Math.max(1, chap.depth || 1)) : 0;
+    const cards = chap.items.map((it) => {
+      const shifted = shiftMarkdownHeadings(expand(cardMarkdownWithAsset(it.leaf).trim(), it.leaf.id), shiftBase + it.placement.headingShift);
+      mdChunks.push(shifted);
+      const asides = it.asides.map((a) => {
+        const aMd = expand(cardMarkdownWithAsset(a.leaf).trim(), a.leaf.id);
+        mdChunks.push(aMd);
+        return { label: a.relationLabel || '旁注', contentMd: aMd, citation: formatLeafCitation(a.leaf, params.sources, params.annotations) };
+      });
+      return {
+        bridgeNote: it.placement.bridgeNote.trim(),
+        contentMd: shifted,
+        citation: formatLeafCitation(it.leaf, params.sources, params.annotations),
+        asides
+      };
+    });
+    return { title: chap.title.trim(), depth: shiftBase, cards };
+  });
+
+  const compiled = compileManuscriptCitations(mdChunks, params.sources.values(), params.citationStyle);
+  if (compiled.entries.length > 0) {
+    for (const ch of chapters) {
+      for (const c of ch.cards) {
+        c.contentMd = compiled.transformMarkdown(c.contentMd);
+        c.asides = c.asides.map((a) => ({ ...a, contentMd: compiled.transformMarkdown(a.contentMd) }));
+      }
+    }
+  }
+  return { chapters, bibliography: compiled.entries, hasCrossDeskTransclusion };
+}
+
 async function preloadReferencedImages(
+  chapters: readonly PreparedClientChapter[],
   projection: ManuscriptProjection
 ): Promise<Map<string, ClientBlobMedia>> {
   const wanted = new Map<string, { filename?: string; mime?: string }>();
-  const registerAssetMeta = (leaf: { kind: string; widgetData: Record<string, unknown> }): void => {
-    if (leaf.kind !== 'asset') return;
-    const asset = parseLeafAssetData(leaf.widgetData);
-    if (asset?.blobId) {
-      wanted.set(asset.blobId, { filename: asset.filename, mime: asset.mime });
-    }
-  };
-  const collect = (md: string): void => {
-    for (const m of md.matchAll(MD_IMG_RE)) {
-      const raw = (m[2] ?? '').replace(/^<|>$/g, '');
-      const id = parseBlobIdFromUrl(raw);
-      if (id && !wanted.has(id)) {
-        wanted.set(id, { filename: m[1]?.trim() || undefined });
-      }
-    }
-  };
   for (const bi of projection.flatBody) {
-    registerAssetMeta(bi.leaf);
-    collect(cardMarkdownWithAsset(bi.leaf));
-    for (const a of bi.asides) {
-      registerAssetMeta(a.leaf);
-      collect(cardMarkdownWithAsset(a.leaf));
+    if (bi.leaf.kind === 'asset') {
+      const a = parseLeafAssetData(bi.leaf.widgetData);
+      if (a?.blobId) wanted.set(a.blobId, { filename: a.filename, mime: a.mime });
     }
   }
-
+  const collect = (md: string): void => {
+    for (const m of md.matchAll(MD_IMG_RE)) {
+      const id = parseBlobIdFromUrl((m[2] ?? '').replace(/^<|>$/g, ''));
+      if (id && !wanted.has(id)) wanted.set(id, { filename: m[1]?.trim() || undefined });
+    }
+  };
+  for (const ch of chapters) {
+    for (const c of ch.cards) {
+      collect(c.contentMd);
+      for (const a of c.asides) collect(a.contentMd);
+    }
+  }
   const resolved = new Map<string, ClientBlobMedia>();
   for (const [blobId, meta] of wanted.entries()) {
     try {
@@ -157,20 +209,14 @@ async function preloadReferencedImages(
       const stem = (meta.filename || 'image').replace(/\.[A-Za-z0-9]{1,6}$/, '').trim() || 'image';
       const assetName = `${blobId.slice(0, 12)}-${sanitizeFilename(stem, info.ext, 72).replace(/\s+/g, '-')}`;
       resolved.set(blobId, { blobId, base64: b64, bytes, ext: info.ext, mime: info.mime, assetName });
-    } catch {
-      // ignore missing local blob in preview fallback
-    }
+    } catch {}
   }
   return resolved;
 }
 
 function triggerBrowserDownload(bytes: Uint8Array | string, mime: string, filename: string): void {
-  const part: BlobPart =
-    typeof bytes === 'string'
-      ? bytes
-      : (bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
-  const blob = new Blob([part], { type: mime });
-  const url = URL.createObjectURL(blob);
+  const part: BlobPart = typeof bytes === 'string' ? bytes : (bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+  const url = URL.createObjectURL(new Blob([part], { type: mime }));
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
@@ -178,77 +224,69 @@ function triggerBrowserDownload(bytes: Uint8Array | string, mime: string, filena
   window.setTimeout(() => URL.revokeObjectURL(url), 1200);
 }
 
-function renderSimpleHtmlMd(md: string, mediaMap: Map<string, ClientBlobMedia>): string {
-  return md
-    .split(/\n{2,}/)
-    .map((chunk) => chunk.trim())
-    .filter(Boolean)
-    .map((block) => {
-      const hm = /^(#{1,4})\s+(.+)$/.exec(block);
-      if (hm) return `<h${hm[1]!.length}>${escHtml(hm[2]!)}</h${hm[1]!.length}>`;
-      if (block.startsWith('```')) {
-        const inner = block.replace(/^```[^\n]*\n?|\n?```$/g, '');
-        return `<pre><code>${escHtml(inner)}</code></pre>`;
+function assemblePreparedMarkdown(
+  title: string,
+  chapters: readonly PreparedClientChapter[],
+  bibliography: readonly CompiledBibliographyEntry[],
+  rewriteImg: (md: string) => string = (m) => m
+): string {
+  const parts: string[] = [`# ${title}\n`], footnotes: string[] = [];
+  for (const ch of chapters) {
+    if (ch.title) parts.push(`${'#'.repeat(Math.min(6, Math.max(2, ch.depth + 1)))} ${ch.title}\n`);
+    for (const c of ch.cards) {
+      if (c.bridgeNote) parts.push(`*${c.bridgeNote}*\n`);
+      let body = rewriteImg(c.contentMd.trim());
+      const refs: string[] = [];
+      if (c.citation) { footnotes.push(c.citation); refs.push(`[^${footnotes.length}]`); }
+      for (const a of c.asides) {
+        footnotes.push(`**${a.label}**：${rewriteImg(a.contentMd.trim())}${a.citation ? ` （${a.citation}）` : ''}`);
+        refs.push(`[^${footnotes.length}]`);
       }
-      if (block.startsWith('>')) {
-        const inner = block.replace(/^\s*>\s?/gm, '');
-        return `<blockquote><p>${escHtml(inner)}</p></blockquote>`;
-      }
-      const withImgs = escHtml(block).replace(
-        /!\[([^\]]*)\]\((cure-blob:[^)\s]+)\)/gi,
-        (_m, alt: string, rawUrl: string) => {
-          const bid = parseBlobIdFromUrl(rawUrl);
-          const media = bid ? mediaMap.get(bid) : undefined;
-          if (!media || media.bytes.byteLength > MAX_CLIENT_INLINE_BYTES) {
-            return `<span class="cure-missing-img">[图片：${alt || '未内联'}]</span>`;
-          }
-          return `<figure class="cure-figure"><img src="data:${media.mime};base64,${media.base64}" alt="${alt}"/></figure>`;
-        }
-      );
-      const formatted = withImgs
-        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-        .replace(/\*([^*]+)\*/g, '<em>$1</em>')
-        .replace(/`([^`]+)`/g, '<code>$1</code>');
-      return `<p>${formatted}</p>`;
-    })
-    .join('\n');
+      if (refs.length > 0) body = body ? `${body} ${refs.join('')}` : refs.join('');
+      if (body) parts.push(`${body}\n`);
+    }
+  }
+  if (bibliography.length > 0) parts.push('## 参考文献\n', ...bibliography.map((e) => `${e.formattedText}\n`));
+  if (footnotes.length > 0) parts.push('---\n', ...footnotes.map((fn, idx) => `[^${idx + 1}]: ${fn}`), '');
+  return parts.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
 }
 
-function buildClientHtmlFallback(
-  projection: ManuscriptProjection,
+function renderPreparedHtml(
   title: string,
-  sources: ReadonlyMap<string, Source>,
-  annotations: ReadonlyMap<string, Annotation>,
-  mediaMap: Map<string, ClientBlobMedia>
+  chapters: readonly PreparedClientChapter[],
+  bibliography: readonly CompiledBibliographyEntry[],
+  mediaMap: ReadonlyMap<string, ClientBlobMedia>
 ): string {
-  const hasAsides = projection.flatBody.some((b) => b.asides.length > 0);
+  const renderBlockHtml = (md: string): string => {
+    const raw = marked.parse(md, { async: false, gfm: true, breaks: true }) as string;
+    return raw
+      .replace(/<script[\s\S]*?<\/script>/gi, '')
+      .replace(/<img\b[^>]*src="([^"]*)"[^>]*>/gi, (full, src: string) => {
+        const bid = parseBlobIdFromUrl(src);
+        if (!bid) return full;
+        const m = mediaMap.get(bid);
+        return m && m.bytes.byteLength <= MAX_CLIENT_INLINE_BYTES
+          ? full.replace(src, `data:${m.mime};base64,${m.base64}`)
+          : `<span class="cure-missing-img">[图片未内联]</span>`;
+      });
+  };
+  const hasAsides = chapters.some((ch) => ch.cards.some((c) => c.asides.length > 0));
   let asideIdx = 0;
-  const sections = projection.chapters
-    .map((chap) => {
-      const shiftBase = chap.title.trim() ? Math.min(3, Math.max(1, chap.depth || 1)) : 0;
-      const head = chap.title.trim() ? `<h2 class="cure-sec-heading">${escHtml(chap.title.trim())}</h2>` : '';
-      const rows = chap.items
-        .map((it) => {
-          const md = shiftMarkdownHeadings(cardMarkdownWithAsset(it.leaf).trim(), shiftBase + it.placement.headingShift);
-          const bridge = it.placement.bridgeNote.trim() ? `<p class="cure-bridge">${escHtml(it.placement.bridgeNote.trim())}</p>` : '';
-          const cit = formatLeafCitation(it.leaf, sources, annotations);
-          const citHtml = cit ? `<footer class="cure-citation">${escHtml(cit)}</footer>` : '';
-          const asidesHtml = hasAsides
-            ? `<aside class="cure-margin-col">${it.asides
-                .map((a: ManuscriptAsideItem) => {
-                  const n = ++asideIdx;
-                  const acit = formatLeafCitation(a.leaf, sources, annotations);
-                  return `<div class="cure-aside-card"><div class="cure-aside-label">[${n}] ${escHtml(a.relationLabel || '旁注')}</div>${renderSimpleHtmlMd(cardMarkdownWithAsset(a.leaf), mediaMap)}${acit ? `<div class="cure-aside-cit">${escHtml(acit)}</div>` : ''}</div>`;
-                })
-                .join('')}</aside>`
-            : '';
-          return `<div class="cure-row"><div class="cure-body-col">${bridge}${renderSimpleHtmlMd(md, mediaMap)}${citHtml}</div>${asidesHtml}</div>`;
-        })
-        .join('\n');
-      return `<section class="cure-section">${head}${rows}</section>`;
-    })
-    .join('\n');
-
+  const secHtml = chapters.map((ch) => {
+    const head = ch.title ? `<h2 class="cure-sec-heading">${escHtml(ch.title)}</h2>` : '';
+    const rows = ch.cards.map((c) => {
+      const bridge = c.bridgeNote ? `<p class="cure-bridge">${escHtml(c.bridgeNote)}</p>` : '';
+      const cit = c.citation ? `<footer class="cure-citation">${escHtml(c.citation)}</footer>` : '';
+      const margin = hasAsides
+        ? `<aside class="cure-margin-col">${c.asides.map((a) => `<div class="cure-aside-card"><div class="cure-aside-label">[${++asideIdx}] ${escHtml(a.label)}</div>${renderBlockHtml(a.contentMd)}${a.citation ? `<div class="cure-aside-cit">${escHtml(a.citation)}</div>` : ''}</div>`).join('')}</aside>`
+        : '';
+      return `<div class="cure-row"><div class="cure-body-col">${bridge}${renderBlockHtml(c.contentMd)}${cit}</div>${margin}</div>`;
+    }).join('\n');
+    return `<section class="cure-section">${head}${rows}</section>`;
+  }).join('\n');
+  const bibHtml = bibliography.length > 0
+    ? `<section class="cure-section"><h2 class="cure-sec-heading">参考文献</h2>${bibliography.map((e) => `<p class="cure-bib-item">${escHtml(e.formattedText)}</p>`).join('')}</section>`
+    : '';
   const cols = hasAsides ? 'minmax(0, 680px) 248px' : 'minmax(0, 680px)';
   return `<!DOCTYPE html>\n<html lang="zh-CN"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>${escHtml(title)}</title><style>
     * { box-sizing: border-box; } html, body { margin: 0; background: #faf8f4; color: #24211e; font-family: "Newsreader", "Songti SC", Georgia, serif; font-size: 16px; line-height: 1.78; }
@@ -256,102 +294,20 @@ function buildClientHtmlFallback(
     h1 { font-size: 30px; margin: 0 0 32px; padding-bottom: 18px; border-bottom: 1px solid rgba(36,33,30,0.14); max-width: 680px; }
     .cure-sec-heading { font-size: 22px; max-width: 680px; border-bottom: 1px solid rgba(36,33,30,0.13); padding-bottom: 8px; break-after: avoid; }
     .cure-row { display: grid; grid-template-columns: ${cols}; gap: 36px; align-items: start; margin-bottom: 22px; }
-    .cure-body-col p { margin: 0 0 14px; font-size: 16px; } .cure-bridge { padding-left: 12px; border-left: 2px solid rgba(36,33,30,0.18); font-size: 14px; font-style: italic; color: #666058; }
-    blockquote { margin: 14px 0; padding: 10px 16px; border-left: 3px solid #a63a2b; background: rgba(166,58,43,0.05); font-size: 15px; break-inside: avoid; }
+    table { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 14px; } th, td { border: 1px solid rgba(36,33,30,0.16); padding: 7px 11px; } th { background: #f1eee8; font-weight: 600; }
+    blockquote { margin: 14px 0; padding: 10px 16px; border-left: 3px solid #a63a2b; background: rgba(166,58,43,0.05); font-size: 15px; }
     code { font-family: Consolas, monospace; font-size: 13.5px; background: #f1eee8; padding: 2px 6px; border-radius: 4px; }
-    pre { padding: 14px; background: #f1eee8; border-radius: 6px; overflow-x: auto; font-size: 13px; break-inside: avoid; } pre code { padding: 0; background: none; }
-    .cure-figure { margin: 16px 0; break-inside: avoid; } .cure-figure img { max-width: 100%; border-radius: 6px; }
-    .cure-citation, .cure-aside-cit { margin-top: 6px; font-size: 12px; color: #335884; }
-    .cure-margin-col { display: flex; flex-direction: column; gap: 12px; font-size: 13px; }
-    .cure-aside-card { padding: 10px 12px; border-left: 2.5px solid #a63a2b; background: #fff; border-radius: 4px; font-size: 13px; break-inside: avoid; }
-    .cure-aside-card p { margin: 0 0 6px; font-size: 13px; } .cure-aside-label { font-size: 12px; font-weight: 600; color: #a63a2b; margin-bottom: 4px; }
-    @media (max-width: 920px) { .cure-row { grid-template-columns: 1fr; gap: 12px; } }
+    pre { padding: 14px; background: #f1eee8; border-radius: 6px; overflow-x: auto; font-size: 13px; } pre code { padding: 0; background: none; }
+    img { max-width: 100%; border-radius: 6px; } .cure-citation, .cure-aside-cit { margin-top: 6px; font-size: 12px; color: #335884; }
+    .cure-margin-col { display: flex; flex-direction: column; gap: 12px; font-size: 13px; } .cure-aside-card { padding: 10px 12px; border-left: 2.5px solid #a63a2b; background: #fff; border-radius: 4px; font-size: 13px; }
+    .cure-aside-label { font-size: 12px; font-weight: 600; color: #a63a2b; margin-bottom: 4px; } .cure-bib-item { max-width: 680px; margin: 0 0 10px; padding-left: 28px; text-indent: -28px; font-size: 14.5px; }
     @media print { @page { size: A4; margin: 18mm 16mm; } html, body { background: #fff !important; font-size: 14px; } main { max-width: 100%; padding: 0; } }
-  </style></head><body><main><h1>${escHtml(title)}</h1>${sections}</main></body></html>`;
+  </style></head><body><main><h1>${escHtml(title)}</h1>${secHtml}${bibHtml}</main></body></html>`;
 }
 
-function buildClientDocxFallback(
-  projection: ManuscriptProjection,
-  title: string,
-  sources: ReadonlyMap<string, Source>,
-  annotations: ReadonlyMap<string, Annotation>,
-  mediaMap: Map<string, ClientBlobMedia>
-): Uint8Array {
-  const footnotes: string[] = [];
-  const usedMedia = new Map<string, { relId: string; entryPath: string; bytes: Uint8Array }>();
-  let fnId = 1;
-  let drawId = 1;
-
-  const addFn = (text: string): string => {
-    const id = fnId++;
-    footnotes.push(`<w:footnote w:id="${id}"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> ${escXml(text)}</w:t></w:r></w:p></w:footnote>`);
-    return `<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="${id}"/></w:r>`;
-  };
-
-  const paras: string[] = [`<w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>${escXml(title)}</w:t></w:r></w:p>`];
-  for (const chap of projection.chapters) {
-    if (chap.title.trim()) paras.push(`<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>${escXml(chap.title.trim())}</w:t></w:r></w:p>`);
-    for (const it of chap.items) {
-      if (it.placement.bridgeNote.trim()) paras.push(`<w:p><w:r><w:rPr><w:i/></w:rPr><w:t>${escXml(it.placement.bridgeNote.trim())}</w:t></w:r></w:p>`);
-      const refs: string[] = [];
-      const cit = formatLeafCitation(it.leaf, sources, annotations);
-      if (cit) refs.push(addFn(cit));
-      for (const a of it.asides) {
-        const acit = formatLeafCitation(a.leaf, sources, annotations);
-        const prefix = a.relationLabel ? `【旁注 · ${a.relationLabel}】` : '【旁注】';
-        refs.push(addFn(`${prefix}${a.leaf.plainText.replace(/\n+/g, ' ')}${acit ? `（${acit}）` : ''}`));
-      }
-      const chunks = cardMarkdownWithAsset(it.leaf).split(/\n{2,}/).map((s) => s.trim()).filter(Boolean);
-      const cardParas = chunks.map((blk) => {
-        const imgMatch = /^!\[([^\]]*)\]\((cure-blob:[^)\s]+)\)$/.exec(blk);
-        const bid = imgMatch ? parseBlobIdFromUrl(imgMatch[2]!) : null;
-        const m = bid ? mediaMap.get(bid) : undefined;
-        if (m && (m.ext === 'png' || m.ext === 'jpg' || m.ext === 'gif')) {
-          let rec = usedMedia.get(m.blobId);
-          if (!rec) {
-            const idx = usedMedia.size + 1;
-            rec = { relId: `rIdImg${idx}`, entryPath: `word/media/image${idx}.${m.ext}`, bytes: m.bytes };
-            usedMedia.set(m.blobId, rec);
-          }
-          const did = drawId++;
-          const nm = escXml(imgMatch?.[1] || `Picture ${did}`);
-          return `<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="4572000" cy="3048000"/><wp:docPr id="${did}" name="${nm}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${did}" name="${nm}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${rec.relId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="4572000" cy="3048000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
-        }
-        const hm = /^(#{1,3})\s+(.+)$/.exec(blk);
-        if (hm) return `<w:p><w:pPr><w:pStyle w:val="Heading${hm[1]!.length}"/></w:pPr><w:r><w:t>${escXml(hm[2]!)}</w:t></w:r></w:p>`;
-        return `<w:p><w:r><w:t xml:space="preserve">${escXml(blk.replace(/^>\s?/gm, ''))}</w:t></w:r></w:p>`;
-      });
-      if (refs.length > 0) {
-        if (cardParas.length > 0) cardParas[cardParas.length - 1] = cardParas[cardParas.length - 1]!.replace(/<\/w:p>$/, `${refs.join('')}</w:p>`);
-        else cardParas.push(`<w:p>${refs.join('')}</w:p>`);
-      }
-      paras.push(...cardParas);
-    }
-  }
-
-  const enc = (s: string) => new TextEncoder().encode(s);
-  const rels = [
-    '<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>',
-    '<Relationship Id="rIdFootnotes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>',
-    ...[...usedMedia.values()].map((m) => `<Relationship Id="${m.relId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="${m.entryPath.replace(/^word\//, '')}"/>`)
-  ].join('');
-  const entries: Zippable = {
-    '[Content_Types].xml': enc('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpg" ContentType="image/jpeg"/><Default Extension="gif" ContentType="image/gif"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/></Types>'),
-    '_rels/.rels': enc('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'),
-    'word/styles.xml': enc('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:sz w:val="24"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:rPr><w:b/><w:sz w:val="52"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:rPr><w:b/><w:sz w:val="40"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:rPr><w:b/><w:sz w:val="28"/></w:rPr></w:style></w:styles>'),
-    'word/document.xml': enc(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>${paras.join('')}</w:body></w:document>`),
-    'word/footnotes.xml': enc(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>${footnotes.join('')}</w:footnotes>`),
-    'word/_rels/document.xml.rels': enc(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels}</Relationships>`)
-  };
-  for (const m of usedMedia.values()) entries[m.entryPath] = [m.bytes, { level: 0 }];
-  return zipSync(entries);
-}
-
-type Phase2DesktopExportBridge = {
+type DesktopExportBridge = {
   exportManuscript?: (params: {
-    deskId: string;
-    format: ManuscriptExportFormat;
-    suggestedName: string;
+    deskId: string; format: ManuscriptExportFormat; suggestedName: string; citationStyle?: CitationStyle;
   }) => Promise<{ saved: boolean; filePath?: string }>;
 };
 
@@ -361,21 +317,35 @@ export async function runManuscriptExport(params: {
   title: string;
   sources: ReadonlyMap<string, Source>;
   annotations: ReadonlyMap<string, Annotation>;
+  leaves?: ReadonlyMap<string, Leaf>;
+  citationStyle?: CitationStyle;
 }): Promise<{ saved: boolean; filename: string }> {
   const cleanTitle = params.title.trim() || params.projection.desk.title.trim() || '未命名笔记';
-  const phase2Bridge = desktopApi as unknown as Phase2DesktopExportBridge;
+  const citationStyle: CitationStyle = params.citationStyle ?? 'gbt7714';
+  if (!params.leaves && !useVaultStore.getState().allLeavesLoaded) {
+    await useVaultStore.getState().ensureAllLeavesLoaded();
+  }
+  const leaves = params.leaves ?? useVaultStore.getState().leaves;
+  const prepared = prepareClientManuscript({
+    projection: params.projection, leaves, sources: params.sources,
+    annotations: params.annotations, citationStyle
+  });
 
-  if (typeof phase2Bridge.exportManuscript === 'function') {
-    const res = await phase2Bridge.exportManuscript({
-      deskId: params.projection.desk.id,
-      format: params.format,
-      suggestedName: cleanTitle
+  const bridge = desktopApi as unknown as DesktopExportBridge;
+  if (
+    typeof bridge.exportManuscript === 'function' &&
+    params.format !== 'md' &&
+    citationStyle === 'gbt7714' &&
+    !prepared.hasCrossDeskTransclusion
+  ) {
+    const res = await bridge.exportManuscript({
+      deskId: params.projection.desk.id, format: params.format, suggestedName: cleanTitle, citationStyle
     });
     return { saved: res.saved, filename: sanitizeFilename(cleanTitle, params.format) };
   }
 
   if (params.format === 'md') {
-    const md = assembleManuscriptMarkdown(params.projection, { asideStyle: 'footnotes' });
+    const md = assemblePreparedMarkdown(cleanTitle, prepared.chapters, prepared.bibliography);
     const filename = sanitizeFilename(cleanTitle, 'md');
     const res = await desktopApi.exportFile({
       suggestedName: cleanTitle,
@@ -385,16 +355,10 @@ export async function runManuscriptExport(params: {
     return { saved: res.saved, filename };
   }
 
-  const mediaMap = await preloadReferencedImages(params.projection);
+  const mediaMap = await preloadReferencedImages(prepared.chapters, params.projection);
 
   if (params.format === 'html') {
-    const html = buildClientHtmlFallback(
-      params.projection,
-      cleanTitle,
-      params.sources,
-      params.annotations,
-      mediaMap
-    );
+    const html = renderPreparedHtml(cleanTitle, prepared.chapters, prepared.bibliography, mediaMap);
     const filename = sanitizeFilename(cleanTitle, 'html');
     if (isElectronEnv) {
       const res = await desktopApi.exportFile({
@@ -409,32 +373,25 @@ export async function runManuscriptExport(params: {
   }
 
   if (params.format === 'zip') {
-    let md = assembleManuscriptMarkdown(params.projection, {
-      includeFrontmatter: false,
-      asideStyle: 'footnotes'
-    });
     const entries: Zippable = {};
-    md = md.replace(MD_IMG_RE, (full, alt: string, rawDest: string) => {
-      const bid = parseBlobIdFromUrl(rawDest.replace(/^<|>$/g, ''));
-      const media = bid ? mediaMap.get(bid) : undefined;
-      if (!media) return full;
-      entries[`assets/${media.assetName}`] = [media.bytes, { level: 0 }];
-      return `![${alt}](assets/${media.assetName})`;
-    });
+    const md = assemblePreparedMarkdown(cleanTitle, prepared.chapters, prepared.bibliography, (raw) =>
+      raw.replace(MD_IMG_RE, (full, alt: string, rawDest: string) => {
+        const bid = parseBlobIdFromUrl(rawDest.replace(/^<|>$/g, ''));
+        const media = bid ? mediaMap.get(bid) : undefined;
+        if (!media) return full;
+        entries[`assets/${media.assetName}`] = [media.bytes, { level: 0 }];
+        return `![${alt}](assets/${media.assetName})`;
+      })
+    );
     entries['manuscript.md'] = [new TextEncoder().encode(md), { level: 6 }];
-    const zipBytes = zipSync(entries);
     const filename = sanitizeFilename(cleanTitle, 'zip');
-    triggerBrowserDownload(zipBytes, 'application/zip', filename);
+    triggerBrowserDownload(zipSync(entries), 'application/zip', filename);
     return { saved: true, filename };
   }
 
-  const docxBytes = buildClientDocxFallback(
-    params.projection,
-    cleanTitle,
-    params.sources,
-    params.annotations,
-    mediaMap
-  );
+  const docxBytes = buildClientDocxBytes({
+    title: cleanTitle, chapters: prepared.chapters, bibliography: prepared.bibliography, mediaMap
+  });
   const filename = sanitizeFilename(cleanTitle, 'docx');
   triggerBrowserDownload(
     docxBytes,

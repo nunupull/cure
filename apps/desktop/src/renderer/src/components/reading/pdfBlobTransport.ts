@@ -197,3 +197,56 @@ export async function openPdfDocumentFromUrl(params: {
     }
   };
 }
+
+export function schedulePdfFullTextIndex(
+  sourceId: string,
+  pdfDoc: pdfjsLib.PDFDocumentProxy,
+  api: {
+    getIndexedPdfPageCount: (sourceId: string) => Promise<number>;
+    indexPdfSourcePages: (params: {
+      sourceId: string;
+      pages: Array<{ page: number; text: string }>;
+    }) => Promise<{ indexedPages: number }>;
+  }
+): () => void {
+  let cancelled = false;
+  let idleTimer: number | null = null;
+  const sleepSlice = () =>
+    new Promise<void>((resolve) => {
+      idleTimer = window.setTimeout(resolve, 20);
+    });
+
+  void (async () => {
+    try {
+      const already = await api.getIndexedPdfPageCount(sourceId);
+      if (cancelled || already >= pdfDoc.numPages) return;
+      const batch: Array<{ page: number; text: string }> = [];
+      for (let p = 1; p <= pdfDoc.numPages; p += 1) {
+        if (cancelled) return;
+        const page = await pdfDoc.getPage(p);
+        try {
+          const tc = await page.getTextContent();
+          const text = tc.items
+            .map((it) => ('str' in it ? String(it.str) : ''))
+            .join(' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (text) batch.push({ page: p, text });
+        } finally {
+          try { page.cleanup(); } catch {}
+        }
+        if (batch.length >= 10 || p === pdfDoc.numPages) {
+          if (batch.length > 0 && !cancelled) {
+            await api.indexPdfSourcePages({ sourceId, pages: batch.splice(0, batch.length) });
+          }
+          await sleepSlice();
+        }
+      }
+    } catch {}
+  })();
+
+  return () => {
+    cancelled = true;
+    if (idleTimer !== null) window.clearTimeout(idleTimer);
+  };
+}

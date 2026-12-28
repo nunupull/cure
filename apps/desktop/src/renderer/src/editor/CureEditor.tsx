@@ -9,18 +9,10 @@ import { extractTitleFromMarkdown, markdownToPlainText } from '@cure/core';
 import { uint8ToBase64, ydocHub } from '../store/ydocHub';
 import { useVaultStore } from '../store/vaultStore';
 import './editorAcademic.css';
+import { WikiLinkDecorationExtension, createCureEditorSchemaExtensions } from './academicExtensions';
 import {
-  WikiLinkDecorationExtension,
-  createCureEditorSchemaExtensions
-} from './academicExtensions';
-import {
-  EditorAutocompleteMenu,
-  buildSlashSuggestions,
-  buildTagSuggestions,
-  buildWikiLinkSuggestions,
-  detectAutocompleteTrigger,
-  type AutocompleteMenuState,
-  type AutocompleteSuggestionItem
+  EditorAutocompleteMenu, buildCitationSuggestions, buildSlashSuggestions, buildTagSuggestions,
+  buildWikiLinkSuggestions, detectAutocompleteTrigger, type AutocompleteMenuState, type AutocompleteSuggestionItem
 } from './EditorAutocompleteMenu';
 import { htmlToMarkdown, markdownToHtml } from './markdownCodec';
 
@@ -71,16 +63,35 @@ export function CureEditor({
   const [autoState, setAutoState] = useState<AutocompleteMenuState | null>(null);
   const [bubblePos, setBubblePos] = useState<{ top: number; left: number } | null>(null);
   const [sourceDraft, setSourceDraft] = useState(leaf?.contentMd ?? '');
+  const leavesSize = useVaultStore((s) => (autoState ? s.leaves.size : 0));
+
+  useEffect(() => {
+    if (
+      (autoState?.kind === 'wikilink' || autoState?.kind === 'transclusion' || autoState?.kind === 'tag') &&
+      !useVaultStore.getState().allLeavesLoaded
+    ) {
+      void useVaultStore.getState().ensureAllLeavesLoaded();
+    }
+  }, [autoState?.kind]);
 
   const suggestions = useMemo<AutocompleteSuggestionItem[]>(() => {
     if (!autoState) return [];
     if (autoState.kind === 'slash') return buildSlashSuggestions(autoState.query);
-    const leaves = useVaultStore.getState().leaves.values();
-    if (autoState.kind === 'wikilink') {
-      return buildWikiLinkSuggestions(leaves, autoState.query, leafId);
+    const state = useVaultStore.getState();
+    if (autoState.kind === 'wikilink' || autoState.kind === 'transclusion') {
+      return buildWikiLinkSuggestions(
+        state.leaves.values(),
+        autoState.query,
+        leafId,
+        9,
+        autoState.kind === 'transclusion'
+      );
     }
-    return buildTagSuggestions(leaves, autoState.query);
-  }, [autoState, leafId]);
+    if (autoState.kind === 'citation') {
+      return buildCitationSuggestions(state.sources.values(), autoState.query);
+    }
+    return buildTagSuggestions(state.leaves.values(), autoState.query);
+  }, [autoState, leafId, leavesSize]);
 
   const keydownStateRef = useRef<{
     autoState: AutocompleteMenuState | null;
@@ -125,7 +136,7 @@ export function CureEditor({
         ...match,
         index: prev && prev.kind === match.kind && prev.query === match.query ? prev.index : 0,
         top: coords.bottom - wrapRect.top + 6,
-        left: Math.max(0, Math.min(Math.max(0, wrapRect.width - 252), coords.left - wrapRect.left))
+        left: Math.max(0, Math.min(Math.max(0, wrapRect.width - 268), coords.left - wrapRect.left))
       }));
     } catch {
       setAutoState(null);
@@ -136,7 +147,7 @@ export function CureEditor({
     {
       immediatelyRender: false,
       extensions: [
-        ...createCureEditorSchemaExtensions(),
+        ...createCureEditorSchemaExtensions({ currentLeafId: leafId }),
         Collaboration.configure({ document: managed.doc, field: 'content' }),
         Placeholder.configure({ placeholder }),
         Typography,
@@ -178,9 +189,7 @@ export function CureEditor({
             if ((event.key === 'Enter' || event.key === 'Tab') && !event.isComposing) {
               event.preventDefault();
               const chosen = curItems[curAuto.index] ?? curItems[0];
-              if (chosen && curEditor) {
-                chosen.apply(curEditor, curAuto);
-              }
+              if (chosen && curEditor) chosen.apply(curEditor, curAuto);
               setAutoState(null);
               return true;
             }
@@ -288,9 +297,7 @@ export function CureEditor({
   }, [editor, leafId, leaf?.id, managed]);
 
   useEffect(() => {
-    if (editor && autoFocus && !sourceMode) {
-      editor.commands.focus('end');
-    }
+    if (editor && autoFocus && !sourceMode) editor.commands.focus('end');
   }, [editor, autoFocus, sourceMode]);
 
   useEffect(() => {
@@ -391,9 +398,7 @@ export function CureEditor({
   };
 
   useEffect(() => {
-    if (sourceMode && editor) {
-      setSourceDraft(htmlToMarkdown(editor.getHTML()));
-    }
+    if (sourceMode && editor) setSourceDraft(htmlToMarkdown(editor.getHTML()));
     return () => {
       if (sourceMode && pendingSourceMdRef.current !== null) flushSourceEditRef.current();
     };
@@ -468,22 +473,13 @@ export function CureEditor({
 }
 
 function BubbleBtn({
-  active,
-  title,
-  onClick,
-  children
+  active, title, onClick, children
 }: {
-  active: boolean;
-  title: string;
-  onClick: () => void;
-  children: React.ReactNode;
+  active: boolean; title: string; onClick: () => void; children: React.ReactNode;
 }) {
   return (
     <button
-      type="button"
-      title={title}
-      aria-label={title}
-      onClick={onClick}
+      type="button" title={title} aria-label={title} onClick={onClick}
       className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]"
       style={{
         color: active ? 'var(--accent-seal)' : 'var(--ink-primary)',

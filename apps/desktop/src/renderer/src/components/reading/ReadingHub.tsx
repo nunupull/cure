@@ -4,14 +4,18 @@ import {
   PanelLeftClose, PanelLeftOpen, PanelRightOpen, Presentation, Trash2, Upload
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { classifyFile, formatFileSize, getSourceKindBadge, type Annotation, type BlobMeta, type Leaf } from '@cure/core';
-import type { ParsedDocumentPayload } from '../../../../shared/ipc';
+import { getSourceKindBadge, type Annotation, type Leaf } from '@cure/core';
 import { desktopApi } from '../../store/api';
 import { useVaultStore } from '../../store/vaultStore';
 import { useUiStore } from '../../store/uiStore';
 import { ReadingAnnotationRail } from './ReadingAnnotationRail';
 import { ReadingWebClipModal } from './ReadingWebClipModal';
 import { WebArticleReader } from './WebArticleReader';
+import {
+  commitImportedDocumentToStore,
+  importBibliographyFileToStore,
+  importDroppedFilesToReadingHub
+} from './readingImportHelpers';
 
 const PdfReader = lazy(() => import('./PdfReader'));
 
@@ -106,35 +110,24 @@ export function ReadingHub() {
     }
   }, [readingJumpRequest, activeSource?.id, activeAnnotations]);
 
-  const commitImportedDocument = (blob: BlobMeta, parsed: ParsedDocumentPayload | null): void => {
-    if (!parsed || parsed.sourceKind === 'pdf') {
-      const src = createSource({
-        kind: 'pdf', title: blob.filename.replace(/\.pdf$/i, ''),
-        blobId: blob.blobId, excerpt: formatFileSize(blob.size), siteName: blob.filename
-      });
-      openSource(src.id);
-      toast.success(`已导入 PDF《${src.title}》`);
-      return;
-    }
-    const src = createSource({
-      kind: parsed.sourceKind, title: parsed.title, blobId: blob.blobId,
-      contentHtml: parsed.contentHtml, contentMd: parsed.contentMd, excerpt: parsed.excerpt,
-      pageCount: parsed.pageCount, author: parsed.author, siteName: blob.filename
-    });
-    openSource(src.id);
-    toast.success(`已导入 ${parsed.formatLabel}《${src.title}》`);
-  };
-
   const handleImportDocument = async (): Promise<void> => {
     if (importingDoc) return;
     setImportingDoc(true);
     try {
       const res = await desktopApi.pickAndImportDocument();
-      if (res) commitImportedDocument(res.blob, res.parsed);
+      if (res) commitImportedDocumentToStore(res.blob, res.parsed, { createSource, openSource });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '导入文档失败');
     } finally {
       setImportingDoc(false);
+    }
+  };
+
+  const handleImportBibliography = async (): Promise<void> => {
+    try {
+      await importBibliographyFileToStore({ openSource });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '导入文献题录失败');
     }
   };
 
@@ -144,25 +137,7 @@ export function ReadingHub() {
     setIsDragOver(false);
     setImportingDoc(true);
     try {
-      for (const file of Array.from(e.dataTransfer.files)) {
-        if (file.size > 128 * 1024 * 1024) {
-          toast.error(`${file.name} 超过 128 MiB 拖放限制，请点击「导入文档」流式导入`);
-          continue;
-        }
-        const info = classifyFile(file.name, file.type);
-        if (!info.canOpenInReadingHub) {
-          toast.info(`「${file.name}」为非文档格式，请直接拖放到无限白板作为附件卡片使用`);
-          continue;
-        }
-        const meta = await desktopApi.writeBlobBytes({
-          filename: file.name, mime: info.mime, bytes: new Uint8Array(await file.arrayBuffer())
-        });
-        const parsed =
-          info.sourceKind === 'pdf'
-            ? null
-            : await desktopApi.parseDocumentBlob({ blobId: meta.blobId, filename: file.name, mime: info.mime });
-        commitImportedDocument(meta, parsed);
-      }
+      await importDroppedFilesToReadingHub(e.dataTransfer.files, { createSource, openSource });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '导入文档失败');
     } finally {
@@ -240,19 +215,25 @@ export function ReadingHub() {
                 </button>
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-3 gap-1">
               <button
                 type="button" disabled={importingDoc} onClick={() => void handleImportDocument()}
-                className="cure-wash inline-flex items-center justify-center gap-1 rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper px-1.5 py-1.5 text-[12px] font-medium whitespace-nowrap text-ink disabled:opacity-50"
+                className="cure-wash inline-flex items-center justify-center gap-1 rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper px-1 py-1.5 text-[12px] font-medium whitespace-nowrap text-ink disabled:opacity-50"
               >
-                {importingDoc ? <Loader2 size={12.5} className="shrink-0 animate-spin" /> : <FileUp size={12.5} className="shrink-0" />}
-                <span>导入文档</span>
+                {importingDoc ? <Loader2 size={12} className="shrink-0 animate-spin" /> : <FileUp size={12} className="shrink-0" />}
+                <span>文档</span>
+              </button>
+              <button
+                type="button" onClick={() => void handleImportBibliography()} title="导入 BibTeX (.bib) 或 RIS (.ris) 文献题录"
+                className="cure-wash inline-flex items-center justify-center gap-1 rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper px-1 py-1.5 text-[12px] font-medium whitespace-nowrap text-ink"
+              >
+                <BookOpen size={12} className="shrink-0" /><span>题录</span>
               </button>
               <button
                 type="button" onClick={() => setClipModalOpen(true)}
-                className="cure-wash inline-flex items-center justify-center gap-1 rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper px-1.5 py-1.5 text-[12px] font-medium whitespace-nowrap text-ink"
+                className="cure-wash inline-flex items-center justify-center gap-1 rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper px-1 py-1.5 text-[12px] font-medium whitespace-nowrap text-ink"
               >
-                <Globe size={12.5} className="shrink-0" /><span>网页剪藏</span>
+                <Globe size={12} className="shrink-0" /><span>剪藏</span>
               </button>
             </div>
             <div className="flex items-center gap-1 rounded-[var(--radius-xs)] bg-sunken p-0.5 text-[12px]">
@@ -301,10 +282,7 @@ export function ReadingHub() {
                     >
                       <button
                         type="button"
-                        onClick={() => {
-                          openSource(src.id);
-                          setActiveAnnId(null);
-                        }}
+                        onClick={() => { openSource(src.id); setActiveAnnId(null); }}
                         className="min-w-0 flex-1 text-left"
                       >
                         <div className="flex items-center gap-1.5">
@@ -318,14 +296,10 @@ export function ReadingHub() {
                         <div className="cure-tabular mt-0.5 flex items-center gap-1.5 text-[12px] text-ink-secondary">
                           <span>
                             {src.kind === 'pdf'
-                              ? src.pageCount
-                                ? `PDF · ${src.pageCount} 页`
-                                : 'PDF'
+                              ? src.pageCount ? `PDF · ${src.pageCount} 页` : 'PDF'
                               : src.kind === 'web'
                                 ? src.siteName || '网页'
-                                : src.pageCount > 1
-                                  ? `${badge} · ${src.pageCount} 页/节`
-                                  : badge}
+                                : src.pageCount > 1 ? `${badge} · ${src.pageCount} 页/节` : badge}
                           </span>
                           {count > 0 && <span>· {count} 高亮</span>}
                         </div>
@@ -333,10 +307,7 @@ export function ReadingHub() {
                       <button
                         type="button"
                         aria-label={`删除 ${src.title}`}
-                        onClick={() => {
-                          deleteSource(src.id);
-                          toast('已删除资料及其高亮');
-                        }}
+                        onClick={() => { deleteSource(src.id); toast('已删除资料及其高亮'); }}
                         className="rounded p-1 text-ink-muted opacity-0 hover:text-[var(--sem-danger)] group-hover:opacity-100"
                       >
                         <Trash2 size={12} />
@@ -392,16 +363,21 @@ export function ReadingHub() {
                 onClick={() => void handleImportDocument()}
                 className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-seal)] px-4 py-2 text-[13px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)] disabled:opacity-50"
               >
-                <FileUp size={14} />
-                导入文档
+                <FileUp size={14} />导入文档
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleImportBibliography()}
+                className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--hairline-strong)] bg-paper px-4 py-2 text-[13px] font-medium text-ink"
+              >
+                <BookOpen size={14} />导入题录
               </button>
               <button
                 type="button"
                 onClick={() => setClipModalOpen(true)}
                 className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--hairline-strong)] bg-paper px-4 py-2 text-[13px] font-medium text-ink"
               >
-                <Globe size={14} />
-                离线剪藏网页
+                <Globe size={14} />离线剪藏网页
               </button>
             </div>
           </div>
@@ -409,8 +385,7 @@ export function ReadingHub() {
           <Suspense
             fallback={
               <div className="flex h-full items-center justify-center gap-2 text-ink-muted">
-                <Loader2 size={18} className="animate-spin" />
-                <span className="text-[13px]">正在初始化 PDF 阅读器…</span>
+                <Loader2 size={18} className="animate-spin" /><span className="text-[13px]">正在初始化 PDF 阅读器…</span>
               </div>
             }
           >
@@ -439,13 +414,8 @@ export function ReadingHub() {
             activeAnnotationId={activeAnnId}
             onCreateHighlight={(payload) => {
               const ann = createAnnotation({
-                sourceId: activeSource.id,
-                kind: 'web_text',
-                page: 0,
-                quote: payload.quote,
-                anchorPrefix: payload.anchorPrefix,
-                anchorSuffix: payload.anchorSuffix,
-                color: payload.color
+                sourceId: activeSource.id, kind: 'web_text', page: 0,
+                quote: payload.quote, anchorPrefix: payload.anchorPrefix, anchorSuffix: payload.anchorSuffix, color: payload.color
               });
               setActiveAnnId(ann.id);
               toast.success('已保存高亮');

@@ -242,6 +242,19 @@ export interface RestoreLeafRevisionResult {
   backupRevision: LeafRevisionPayload;
 }
 
+export interface ImportMarkdownFolderResult {
+  imported: boolean;
+  canceled?: boolean;
+  rootDeskId?: string;
+  deskTitle?: string;
+  deskCount?: number;
+  folioCount?: number;
+  leafCount?: number;
+  blobCount?: number;
+  sourceCount?: number;
+  threadCount?: number;
+}
+
 export interface ClippedArticlePayload {
   url: string;
   title: string;
@@ -306,6 +319,12 @@ export interface CureDesktopApi {
   ) => Promise<void>;
   searchLeaves: (query: string, limit?: number) => Promise<SearchHit[]>;
   searchSources: (query: string, limit?: number) => Promise<SourceSearchHit[]>;
+  getIndexedPdfPageCount: (sourceId: string) => Promise<number>;
+  indexPdfSourcePages: (params: {
+    sourceId: string;
+    pages: Array<{ page: number; text: string }>;
+  }) => Promise<{ indexedPages: number }>;
+  pickAndImportMarkdownFolder: () => Promise<ImportMarkdownFolderResult>;
   getOcrStatus: () => Promise<OcrStatusPayload>;
   getPdfPageOcr: (sourceId: string, page: number) => Promise<OcrPageResultPayload | null>;
   runPdfPageOcr: (params: {

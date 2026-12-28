@@ -17,13 +17,13 @@ import { useUiStore } from '../../store/uiStore';
 import { useVaultStore } from '../../store/vaultStore';
 import { PdfPageCanvas, type PageExcerptCardRef, type PdfAreaSelectPayload } from './PdfPageCanvas';
 import { extractIntersectingOcrCaption, formatPdfAreaSnipQuote } from './pdfAreaSnip';
-import { classifyPdfLoadError, openPdfDocumentFromUrl, type PdfMissingReason } from './pdfBlobTransport';
+import {
+  classifyPdfLoadError, openPdfDocumentFromUrl, schedulePdfFullTextIndex, type PdfMissingReason
+} from './pdfBlobTransport';
 import { extractPdfSelectionFromDom } from './pdfColumnSelection';
 import pdfWorkerSource from 'pdfjs-dist/build/pdf.worker.min.mjs?raw';
 
-const pdfWorkerBlobUrl = URL.createObjectURL(
-  new Blob([pdfWorkerSource], { type: 'text/javascript' })
-);
+const pdfWorkerBlobUrl = URL.createObjectURL(new Blob([pdfWorkerSource], { type: 'text/javascript' }));
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerBlobUrl;
 
 export interface PdfReaderProps {
@@ -69,7 +69,7 @@ export default function PdfReader({
   } | null>(null);
 
   const leaves = useVaultStore((s) => s.leaves);
-  const syncSession = useSyncExternalStore(syncController.subscribe, syncController.getSession);
+  const hasSyncTarget = useSyncExternalStore(syncController.subscribe, syncController.hasActiveTarget);
   const syncState = useSyncExternalStore(syncController.subscribe, syncController.getState);
 
   useEffect(() => {
@@ -119,6 +119,11 @@ export default function PdfReader({
 
     return () => { cancelled = true; disposeTransport?.(); };
   }, [source.id, source.blobId, reloadNonce]);
+
+  useEffect(() => {
+    if (!pdfDoc || pdfDoc.numPages <= 0) return;
+    return schedulePdfFullTextIndex(source.id, pdfDoc, desktopApi);
+  }, [pdfDoc, source.id]);
 
   const handleSyncPullAttachment = async (): Promise<void> => {
     if (!source.blobId || syncPullBusy) return;
@@ -303,11 +308,8 @@ export default function PdfReader({
         toast.error(err instanceof Error ? err.message : '保存图表截图失败');
       }
     }
-    onCreateHighlight({
-      kind: 'pdf_area', page: pageNum, rotation, rects: [canonical], quote, color: activeColor
-    });
+    onCreateHighlight({ kind: 'pdf_area', page: pageNum, rotation, rects: [canonical], quote, color: activeColor });
   };
-  const hasSyncTarget = Boolean(syncSession) || syncController.hasActiveTarget();
   const handleJumpCard = (leafId: string): void => {
     if (onJumpToLeaf) onJumpToLeaf(leafId);
     else void useVaultStore.getState().jumpToLeafLocation(leafId);
@@ -440,21 +442,14 @@ export default function PdfReader({
               <PdfPageCanvas
                 key={`${source.id}-${pageNum}`}
                 refCb={(el) => { if (el) pageRefs.current.set(pageNum, el); else pageRefs.current.delete(pageNum); }}
-                sourceId={source.id}
-                pdfDoc={pdfDoc}
-                pageNum={pageNum}
-                scale={scale}
-                rotation={rotation}
-                shouldRender={visiblePages.has(pageNum)}
-                mode={mode}
+                sourceId={source.id} pdfDoc={pdfDoc} pageNum={pageNum}
+                scale={scale} rotation={rotation} shouldRender={visiblePages.has(pageNum)} mode={mode}
                 annotations={annsByPage.get(pageNum) ?? []}
-                activeAnnotationId={activeAnnotationId}
-                flashAnnotationId={flashAnnotationId}
+                activeAnnotationId={activeAnnotationId} flashAnnotationId={flashAnnotationId}
                 pageExcerptCards={excerptCardsByPage.get(pageNum)}
                 onTextMouseUp={handleTextMouseUp}
                 onAreaSelect={(payload) => void handleAreaSelect(pageNum, payload)}
-                onSelectAnnotation={onSelectAnnotation}
-                onJumpToLeaf={handleJumpCard}
+                onSelectAnnotation={onSelectAnnotation} onJumpToLeaf={handleJumpCard}
               />
             ))}
           </div>

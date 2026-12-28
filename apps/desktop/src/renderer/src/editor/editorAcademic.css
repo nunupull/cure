@@ -1,4 +1,4 @@
-/* ---------- Cure v0.4.0 Academic Block Editor Typography & Surfaces ---------- */
+/* ---------- Cure v0.5.0 Academic Block Editor Typography & Surfaces ---------- */
 
 /* KaTeX theme inheritance (light & dark OKLCH ink tokens) */
 .cure-prose .katex {
@@ -124,6 +124,87 @@
   margin-bottom: 0;
 }
 
+/* ---------- Live Transclusion Embeds (`![[卡片#小节]]`) ---------- */
+.cure-transclusion {
+  margin: 0.68em 0;
+  padding: 0.56em 0.85em;
+  border-left: 2.5px solid var(--accent-indigo);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background-color: color-mix(in oklch, var(--accent-indigo) 5.5%, var(--surface-paper));
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--accent-indigo) 15%, transparent);
+}
+
+.cure-transclusion--selected {
+  box-shadow: inset 0 0 0 1.5px var(--accent-indigo);
+}
+
+.cure-transclusion--cycle {
+  border-left-color: var(--sem-warning);
+  background-color: color-mix(in oklch, var(--sem-warning) 7%, var(--surface-paper));
+}
+
+.cure-transclusion-header {
+  display: flex;
+  align-items: center;
+  gap: 0.45em;
+  margin-bottom: 0.35em;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.cure-transclusion-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--radius-xs);
+  padding: 0.08em 0.42em;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent-indigo);
+  background-color: var(--accent-indigo-soft);
+  user-select: none;
+}
+
+.cure-transclusion--cycle .cure-transclusion-badge {
+  color: var(--sem-warning);
+  background-color: var(--sem-warning-soft);
+}
+
+.cure-transclusion-link {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.cure-transclusion-body > *:first-child {
+  margin-top: 0;
+}
+
+.cure-transclusion-body > *:last-child {
+  margin-bottom: 0;
+}
+
+/* ---------- Inline Academic Citations (`[@citekey, p. 12]`) ---------- */
+.cure-prose .cure-citation-chip {
+  pointer-events: auto;
+  cursor: pointer;
+  font-family: var(--font-ui);
+  font-size: max(12px, 0.88em);
+  color: var(--accent-seal);
+  background-color: var(--accent-seal-soft);
+  border-radius: var(--radius-xs);
+  padding: 0.04em 0.32em;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.cure-prose .cure-citation-chip:hover {
+  background-color: color-mix(in oklch, var(--accent-seal) 20%, transparent);
+}
+
+.cure-prose .cure-citation-chip--editable {
+  cursor: text;
+}
+
 /* ---------- Editable GFM Tables in ProseMirror ---------- */
 .cure-prose table.cure-editor-table {
   display: table;
@@ -131,7 +212,7 @@
   table-layout: auto;
   border-collapse: collapse;
   margin: 0.78em 0;
-  font-size: 0.92em;
+  font-size: max(12px, 0.92em);
   font-variant-numeric: tabular-nums;
 }
 

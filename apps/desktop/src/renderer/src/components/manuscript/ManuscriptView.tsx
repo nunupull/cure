@@ -17,6 +17,7 @@ import {
 import {
   projectDeskToManuscript,
   solveMarginaliaLayout,
+  type CitationStyle,
   type Folio,
   type ManuscriptAsideItem,
   type Placement,
@@ -28,7 +29,11 @@ import { CureEditor } from '../../editor/CureEditor';
 import { InteractiveLeafSandbox } from '../widget/InteractiveLeafSandbox';
 import { ManuscriptAsideCard } from './ManuscriptAsideCard';
 import { ManuscriptExportPopover } from './ManuscriptExportPopover';
-import { computeManuscriptMetrics } from './manuscriptClientExport';
+import { ManuscriptReferencesSection } from './ManuscriptReferencesSection';
+import {
+  compileLiveManuscriptBibliography,
+  computeManuscriptMetrics
+} from './manuscriptClientExport';
 
 const AssetCard = lazy(() =>
   import('../desk/AssetCard').then((m) => ({ default: m.AssetCard }))
@@ -69,6 +74,7 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
   const [marginaliaTops, setMarginaliaTops] = useState<Map<string, number>>(() => new Map());
   const [focusMode, setFocusMode] = useState(false);
   const [activePlacementId, setActivePlacementId] = useState<string | null>(null);
+  const [citationStyle, setCitationStyle] = useState<CitationStyle>('gbt7714');
 
   const streamRef = useRef<HTMLDivElement | null>(null);
   const titleRef = useRef<HTMLTextAreaElement | null>(null);
@@ -134,6 +140,24 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
   const metrics = useMemo(
     () => (projection ? computeManuscriptMetrics(projection, titleDraft) : null),
     [projection, titleDraft]
+  );
+
+  useEffect(() => {
+    if (!projection || useVaultStore.getState().allLeavesLoaded) return;
+    const needsFullVault = projection.flatBody.some(
+      (bi) =>
+        bi.leaf.contentMd.includes('![[') ||
+        bi.asides.some((a) => a.leaf.contentMd.includes('![['))
+    );
+    if (needsFullVault) void useVaultStore.getState().ensureAllLeavesLoaded();
+  }, [projection]);
+
+  const compiledBibliography = useMemo(
+    () =>
+      projection
+        ? compileLiveManuscriptBibliography(projection, leaves, sources, citationStyle)
+        : null,
+    [projection, leaves, sources, citationStyle]
   );
 
   // 1D greedy collision-resolved positioning for right-gutter Tufte marginalia
@@ -294,6 +318,9 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
             title={titleDraft}
             sources={sources}
             annotations={annotations}
+            leaves={leaves}
+            citationStyle={citationStyle}
+            onCitationStyleChange={setCitationStyle}
           />
         </div>
       </div>
@@ -612,6 +639,16 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
                     </section>
                   );
                 })
+              )}
+
+              {compiledBibliography && compiledBibliography.entries.length > 0 && (
+                <ManuscriptReferencesSection
+                  entries={compiledBibliography.entries}
+                  citationStyle={citationStyle}
+                  onCitationStyleChange={setCitationStyle}
+                  onOpenSource={(sid) => openSource(sid)}
+                  dimmed={focusMode}
+                />
               )}
 
               {/* Quick append new Leaf at end of manuscript */}

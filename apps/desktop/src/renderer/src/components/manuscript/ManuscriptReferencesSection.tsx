@@ -1,0 +1,94 @@
+import { BookOpen } from 'lucide-react';
+import type { CitationStyle, CompiledBibliographyEntry } from '@cure/core';
+
+export interface ManuscriptReferencesSectionProps {
+  entries: readonly CompiledBibliographyEntry[];
+  citationStyle: CitationStyle;
+  onCitationStyleChange: (next: CitationStyle) => void;
+  onOpenSource: (sourceId: string) => void;
+  dimmed?: boolean;
+}
+
+export function ManuscriptReferencesSection({
+  entries,
+  citationStyle,
+  onCitationStyleChange,
+  onOpenSource,
+  dimmed = false
+}: ManuscriptReferencesSectionProps) {
+  if (entries.length === 0) return null;
+
+  return (
+    <section
+      aria-label="参考文献"
+      className={`mt-12 border-t border-[var(--hairline)] pt-6 transition-opacity duration-200 ${
+        dimmed ? 'opacity-40 hover:opacity-100' : 'opacity-100'
+      }`}
+    >
+      <div className="mb-4 flex items-center justify-between gap-3">
+        <h2
+          className="text-[20px] font-semibold tracking-tight text-ink-secondary"
+          style={{ fontFamily: 'var(--font-reading)' }}
+        >
+          参考文献
+        </h2>
+
+        <div className="cure-no-print inline-flex items-center gap-1 rounded-[var(--radius-xs)] bg-sunken p-0.5 text-[12px]">
+          <button
+            type="button"
+            aria-pressed={citationStyle === 'gbt7714'}
+            onClick={() => onCitationStyleChange('gbt7714')}
+            className="rounded-[var(--radius-xs)] px-2 py-0.5 font-medium transition-colors"
+            style={{
+              backgroundColor: citationStyle === 'gbt7714' ? 'var(--surface-paper)' : 'transparent',
+              color: citationStyle === 'gbt7714' ? 'var(--ink-primary)' : 'var(--ink-muted)'
+            }}
+          >
+            GB/T 7714
+          </button>
+          <button
+            type="button"
+            aria-pressed={citationStyle === 'apa7'}
+            onClick={() => onCitationStyleChange('apa7')}
+            className="rounded-[var(--radius-xs)] px-2 py-0.5 font-medium transition-colors"
+            style={{
+              backgroundColor: citationStyle === 'apa7' ? 'var(--surface-paper)' : 'transparent',
+              color: citationStyle === 'apa7' ? 'var(--ink-primary)' : 'var(--ink-muted)'
+            }}
+          >
+            APA 7
+          </button>
+        </div>
+      </div>
+
+      <ol className="flex flex-col gap-2.5 text-[14px] leading-[1.68] text-ink-secondary">
+        {entries.map((entry) => (
+          <li
+            key={entry.citekey}
+            className="group/bib flex items-start justify-between gap-3 rounded-[var(--radius-xs)] py-0.5"
+          >
+            <span className="pl-7 -indent-7" style={{ fontFamily: 'var(--font-reading)' }}>
+              {entry.formattedText.replace(/\*([^*]+)\*/g, '$1')}
+            </span>
+            <span className="cure-no-print flex shrink-0 items-center gap-1.5">
+              <span className="rounded-[var(--radius-xs)] bg-sunken px-1.5 py-0.5 font-mono text-[12px] text-ink-muted">
+                @{entry.citekey}
+              </span>
+              {entry.sourceId && (
+                <button
+                  type="button"
+                  title="打开文献原文"
+                  onClick={() => onOpenSource(entry.sourceId!)}
+                  className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-1.5 py-0.5 text-[12px] text-[var(--accent-indigo)]"
+                >
+                  <BookOpen size={12} />
+                  <span>原文</span>
+                </button>
+              )}
+            </span>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}

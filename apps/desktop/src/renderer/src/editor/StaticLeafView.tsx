@@ -1,27 +1,48 @@
 import { useEffect, useMemo, useRef } from 'react';
+import { useVaultStore } from '../store/vaultStore';
 import './editorAcademic.css';
 import { containsMathSyntax, useKatexReady } from './katexRenderer';
 import { markdownToHtml } from './markdownCodec';
+import { navigateToCitation } from './transclusionAndCitationBridge';
 import { isElectronRuntime, navigateToWikiLink, resolveBrowserBlobUrl } from './wikiLinkUtils';
 
 /**
  * Zero-EditorView static preview for resting Desk cards.
  * Eliminates `getSelection()` reflows and ProseMirror plugin overhead when hundreds
  * of cards live on the same Desk. Renders offline KaTeX math, GFM tables, GFM callouts,
- * inline `cure-blob://` figures, and clickable `[[卡片#小节|别名]]` WikiLinks safely.
+ * live `![[卡片#小节]]` transclusions, `[@citekey, p. N]` citations, inline `cure-blob://`
+ * figures, and clickable `[[卡片#小节|别名]]` WikiLinks safely.
  */
 interface StaticLeafViewProps {
   markdown: string;
   variant?: 'card' | 'aside' | 'large';
+  leafId?: string;
 }
 
-export function StaticLeafView({ markdown, variant = 'card' }: StaticLeafViewProps) {
+export function StaticLeafView({ markdown, variant = 'card', leafId }: StaticLeafViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const hasMath = useMemo(
     () => variant !== 'large' && containsMathSyntax(markdown),
     [markdown, variant]
   );
+  const hasTransclusion = variant !== 'large' && markdown.includes('![[');
   const katexReady = useKatexReady(hasMath);
+
+  useEffect(() => {
+    if (hasTransclusion && !useVaultStore.getState().allLeavesLoaded) {
+      void useVaultStore.getState().ensureAllLeavesLoaded();
+    }
+  }, [hasTransclusion]);
+
+  // Zero cross-card subscription cost unless this specific card actually uses `![[...]]` transclusion
+  const transclusionEpoch = useVaultStore((s) => {
+    if (!hasTransclusion) return 0;
+    let sum = s.leaves.size;
+    for (const l of s.leaves.values()) {
+      if (l.deletedAtHlc === null) sum = (sum + l.updatedAt) % 1_000_000_007;
+    }
+    return sum;
+  });
 
   const html = useMemo(() => {
     const trimmed = markdown.trim();
@@ -30,15 +51,24 @@ export function StaticLeafView({ markdown, variant = 'card' }: StaticLeafViewPro
       const firstLine = trimmed.split(/\r?\n/).find((l) => l.trim().length > 0) ?? '';
       return firstLine.replace(/^#{1,6}\s+/, '').replace(/[*_`~]/g, '');
     }
-    const raw = markdownToHtml(trimmed, { renderStaticEnhancements: true });
-    // Strip dangerous protocols / scripts defensively (in addition to strict CSP)
+    const raw = markdownToHtml(trimmed, {
+      renderStaticEnhancements: true,
+      transclusionContext: hasTransclusion
+        ? {
+            leaves: useVaultStore.getState().leaves,
+            currentLeafId: leafId ?? null,
+            ancestorLeafIds: leafId ? new Set([leafId]) : undefined,
+            depth: 0,
+            maxDepth: 3
+          }
+        : undefined
+    });
     return raw
       .replace(/<script[\s\S]*?<\/script>/gi, '')
       .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
       .replace(/href\s*=\s*"[^"]*"/gi, 'data-static-link="true"');
-  }, [markdown, variant, katexReady]);
+  }, [markdown, variant, katexReady, hasTransclusion, transclusionEpoch, leafId]);
 
-  // Hydrate `cure-blob://` inline images into IndexedDB `blob:` URLs in browser preview fallback
   useEffect(() => {
     if (isElectronRuntime() || !html || !containerRef.current) return;
     const imgs = containerRef.current.querySelectorAll<HTMLImageElement>('img[data-cure-blob-id]');
@@ -85,12 +115,20 @@ export function StaticLeafView({ markdown, variant = 'card' }: StaticLeafViewPro
           : 'cure-prose cure-prose--card pointer-events-none select-none'
       }
       onPointerDown={(e) => {
-        if ((e.target as HTMLElement | null)?.closest('[data-wikilink]')) {
+        const t = e.target as HTMLElement | null;
+        if (t?.closest('[data-wikilink]') || t?.closest('[data-citekey]')) {
           e.stopPropagation();
         }
       }}
       onClick={(e) => {
-        const el = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-wikilink]');
+        const t = e.target as HTMLElement | null;
+        const citeEl = t?.closest<HTMLElement>('[data-citekey]');
+        if (citeEl?.dataset.citekey) {
+          e.stopPropagation();
+          void navigateToCitation(citeEl.dataset.citekey, citeEl.dataset.citeLocator);
+          return;
+        }
+        const el = t?.closest<HTMLElement>('[data-wikilink]');
         if (!el) return;
         e.stopPropagation();
         const target = el.dataset.wikilink;
@@ -98,14 +136,21 @@ export function StaticLeafView({ markdown, variant = 'card' }: StaticLeafViewPro
       }}
       onKeyDown={(e) => {
         if (e.key !== 'Enter' && e.key !== ' ') return;
-        const el = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-wikilink]');
+        const t = e.target as HTMLElement | null;
+        const citeEl = t?.closest<HTMLElement>('[data-citekey]');
+        if (citeEl?.dataset.citekey) {
+          e.preventDefault();
+          e.stopPropagation();
+          void navigateToCitation(citeEl.dataset.citekey, citeEl.dataset.citeLocator);
+          return;
+        }
+        const el = t?.closest<HTMLElement>('[data-wikilink]');
         if (!el) return;
         e.preventDefault();
         e.stopPropagation();
         const target = el.dataset.wikilink;
         if (target) void navigateToWikiLink(target);
       }}
-      // Sanitized HTML rendered under strict CSP
       dangerouslySetInnerHTML={{ __html: html }}
     />
   );

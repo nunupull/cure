@@ -17,6 +17,21 @@ import type {
   OcrWordBoxPayload,
   SourceSearchHit
 } from '../../shared/ipc';
+import {
+  extractAffectedSourceIdsFromCommit,
+  extractAffectedSourceIdsFromRemoteOps,
+  getIndexedPdfPageCount,
+  indexPdfPagesInSourceFts,
+  syncSourceAndAnnotationFtsInDb
+} from './sourceFtsIndexer';
+
+export {
+  extractAffectedSourceIdsFromCommit,
+  extractAffectedSourceIdsFromRemoteOps,
+  getIndexedPdfPageCount,
+  indexPdfPagesInSourceFts,
+  syncSourceAndAnnotationFtsInDb
+};
 
 export interface RegisterSearchOcrIpcDeps {
   ipcMain: Pick<IpcMain, 'handle'>;
@@ -64,9 +79,7 @@ export function registerSearchOcrIpc(deps: RegisterSearchOcrIpcDeps): void {
       embeddingIndexer.searchSemantic(trimmed, fetchLimit, 1500)
     ]);
 
-    if (semHits.length === 0) {
-      return ftsHits.slice(0, safeLimit);
-    }
+    if (semHits.length === 0) return ftsHits.slice(0, safeLimit);
 
     const fused = fuseRrf(
       ftsHits.map((h) => ({ id: h.leafId })),
@@ -78,9 +91,8 @@ export function registerSearchOcrIpc(deps: RegisterSearchOcrIpcDeps): void {
     const missingIds = fused.map((f) => f.id).filter((id) => !ftsById.has(id));
     const extraById = new Map<string, { title: string; plain_text: string }>();
     if (missingIds.length > 0) {
-      const placeholders = missingIds.map(() => '?').join(',');
       const extraRows = await getPool().query<{ id: string; title: string; plain_text: string }>(
-        `SELECT id, title, plain_text FROM leaves WHERE id IN (${placeholders}) AND deleted_at_hlc IS NULL`,
+        `SELECT id, title, plain_text FROM leaves WHERE id IN (${missingIds.map(() => '?').join(',')}) AND deleted_at_hlc IS NULL`,
         missingIds
       );
       for (const r of extraRows) {
@@ -91,9 +103,8 @@ export function registerSearchOcrIpc(deps: RegisterSearchOcrIpcDeps): void {
     const out: SearchHit[] = [];
     for (const entry of fused) {
       const hit = ftsById.get(entry.id);
-      if (hit) {
-        out.push({ ...hit, rank: -entry.score });
-      } else {
+      if (hit) out.push({ ...hit, rank: -entry.score });
+      else {
         const extra = extraById.get(entry.id);
         if (!extra) continue;
         out.push({
@@ -113,12 +124,7 @@ export function registerSearchOcrIpc(deps: RegisterSearchOcrIpcDeps): void {
     if (!match) return [];
     const safeLimit = Math.max(1, Math.min(50, Math.floor(limit)));
     const rows = await getPool().query<{
-      source_id: string;
-      page: number;
-      title: string;
-      kind: string;
-      snip: string;
-      rank: number;
+      source_id: string; page: string | number; title: string; kind: string; snip: string; rank: number;
     }>(
       `SELECT s.id AS source_id,
               CAST(source_fts.page AS INTEGER) AS page,
@@ -131,17 +137,43 @@ export function registerSearchOcrIpc(deps: RegisterSearchOcrIpcDeps): void {
         WHERE source_fts MATCH ? AND s.deleted_at_hlc IS NULL
         ORDER BY rank ASC
         LIMIT ?`,
-      [match, safeLimit]
+      [match, safeLimit * 2]
     );
-    return rows.map((r) => ({
-      sourceId: String(r.source_id),
-      title: String(r.title),
-      kind: normalizeSourceKind(r.kind),
-      page: Number(r.page) || 0,
-      snippet: restoreFtsText(r.snip ?? ''),
-      rank: Number(r.rank)
-    }));
+    const seen = new Set<string>();
+    const out: SourceSearchHit[] = [];
+    for (const r of rows) {
+      const pageNum = Math.max(0, Number.parseInt(String(r.page), 10) || 0);
+      const dedupeKey = `${r.source_id}:${pageNum}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      out.push({
+        sourceId: String(r.source_id),
+        title: String(r.title),
+        kind: normalizeSourceKind(r.kind),
+        page: pageNum,
+        snippet: restoreFtsText(r.snip ?? ''),
+        rank: Number(r.rank)
+      });
+      if (out.length >= safeLimit) break;
+    }
+    return out;
   });
+
+  ipcMain.handle('cure:search:pdf-indexed-count', async (event, sourceId: string): Promise<number> => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+    return getIndexedPdfPageCount(getPool(), sourceId);
+  });
+
+  ipcMain.handle(
+    'cure:search:index-pdf-pages',
+    async (
+      event,
+      params: { sourceId: string; pages: Array<{ page: number; text: string }> }
+    ): Promise<{ indexedPages: number }> => {
+      if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+      return indexPdfPagesInSourceFts(getPool(), params);
+    }
+  );
 
   ipcMain.handle('cure:ocr:status', async (event) => {
     if (!isTrustedSender(event)) throw new Error('Untrusted sender');
@@ -159,13 +191,12 @@ export function registerSearchOcrIpc(deps: RegisterSearchOcrIpcDeps): void {
         'SELECT lang, text, words_json FROM source_page_ocr WHERE source_id = ? AND page = ?',
         [sid, pageNum]
       );
-      const row = rows[0];
-      if (!row) return null;
+      if (!rows[0]) return null;
       return {
         ok: true,
-        lang: String(row.lang ?? ''),
-        text: String(row.text ?? ''),
-        words: safeParseJsonRow<OcrWordBoxPayload[]>(row.words_json, []),
+        lang: String(rows[0].lang ?? ''),
+        text: String(rows[0].text ?? ''),
+        words: safeParseJsonRow<OcrWordBoxPayload[]>(rows[0].words_json, []),
         cached: true
       };
     }
@@ -190,11 +221,8 @@ export function registerSearchOcrIpc(deps: RegisterSearchOcrIpcDeps): void {
       );
       if (cachedRows[0] && (!params.lang || String(cachedRows[0].lang ?? '') === params.lang)) {
         return {
-          ok: true,
-          lang: String(cachedRows[0].lang ?? ''),
-          text: String(cachedRows[0].text ?? ''),
-          words: safeParseJsonRow<OcrWordBoxPayload[]>(cachedRows[0].words_json, []),
-          cached: true
+          ok: true, lang: String(cachedRows[0].lang ?? ''), text: String(cachedRows[0].text ?? ''),
+          words: safeParseJsonRow<OcrWordBoxPayload[]>(cachedRows[0].words_json, []), cached: true
         };
       }
       const srcRows = await db.queryOnWriter<{ title: string; deleted_at_hlc: string | null }>(
@@ -223,12 +251,15 @@ export function registerSearchOcrIpc(deps: RegisterSearchOcrIpcDeps): void {
                   words_json = excluded.words_json, updated_at = excluded.updated_at`,
           params: [sid, pageNum, res.lang, res.text, JSON.stringify(res.words), Date.now()]
         },
-        { sql: 'DELETE FROM source_fts WHERE source_id = ? AND page = ?', params: [sid, pageNum] }
+        {
+          sql: 'DELETE FROM source_fts WHERE source_id = ? AND CAST(page AS TEXT) = ?',
+          params: [sid, String(pageNum)]
+        }
       ];
       if (res.text.trim().length > 0) {
         stmts.push({
           sql: 'INSERT INTO source_fts(source_id, page, title, body) VALUES (?, ?, ?, ?)',
-          params: [sid, pageNum, tokenizeForFts(String(stillExists[0].title)), tokenizeForFts(res.text)]
+          params: [sid, String(pageNum), tokenizeForFts(String(stillExists[0].title)), tokenizeForFts(res.text)]
         });
       }
       await db.execute(stmts);

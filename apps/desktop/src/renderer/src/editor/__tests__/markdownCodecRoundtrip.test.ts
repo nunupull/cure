@@ -8,6 +8,7 @@ import type { Leaf } from '@cure/core';
 import { createCureEditorSchemaExtensions } from '../academicExtensions';
 import {
   SLASH_ITEMS,
+  buildCitationSuggestions,
   buildSlashSuggestions,
   buildTagSuggestions,
   buildWikiLinkSuggestions,
@@ -295,5 +296,184 @@ describe('Cure v0.4.0 Lossless Academic Block Editor & Autocomplete Suite', () =
     expect(tagHits[0]?.label).toBe('#课题/方法');
     expect(tagHits.some((item) => item.label === '#课题/方法/定量')).toBe(true);
     expect(elapsedMs).toBeLessThan(120);
+  });
+
+  it('round-trips ![[卡片#小节]] transclusions & [@citekey, p. N] citations, guards A -> B -> A cycles, and ranks ![[ & @ autocomplete', () => {
+    const md = [
+      '本文先嵌入核心方法小节：',
+      '',
+      '![[定量研究方法#稳健性检验]]',
+      '',
+      '并依据注意力机制 [@vaswani2017attention, p. 4; @费孝通1948乡土, 第 12 页] 验证结论。'
+    ].join('\n');
+
+    const out = roundTripThroughTiptapAndYjs(md);
+    expect(out).toContain('![[定量研究方法#稳健性检验]]');
+    expect(out).toContain('[@vaswani2017attention, p. 4; @费孝通1948乡土, 第 12 页]');
+    expect(roundTripThroughTiptapAndYjs(out)).toBe(out);
+
+    // Cycle-guarded static transclusion expansion (`leaf-a -> leaf-b -> leaf-a`) + diamond reuse (`leaf-shared`)
+    const sharedLeaf = makeTestLeaf({
+      id: 'leaf-shared',
+      title: '公共定义',
+      contentMd: '### 符号约定\n设样本空间为 $\\Omega$。'
+    });
+    const leafA = makeTestLeaf({
+      id: 'leaf-a',
+      title: '卡片甲',
+      contentMd: '## 甲的主体\n![[卡片乙#乙的小节]]\n\n![[公共定义#符号约定]]'
+    });
+    const leafB = makeTestLeaf({
+      id: 'leaf-b',
+      title: '卡片乙',
+      contentMd: '## 乙的小节\n乙引用了公共定义：\n\n![[公共定义#符号约定]]\n\n并尝试反向嵌入甲：\n\n![[卡片甲]]'
+    });
+    const vaultLeaves = new Map([
+      [sharedLeaf.id, sharedLeaf],
+      [leafA.id, leafA],
+      [leafB.id, leafB]
+    ]);
+
+    const staticHtml = markdownToHtml(leafA.contentMd, {
+      renderStaticEnhancements: true,
+      transclusionContext: {
+        leaves: vaultLeaves,
+        currentLeafId: leafA.id,
+        ancestorLeafIds: new Set([leafA.id]),
+        depth: 0,
+        maxDepth: 3
+      }
+    });
+    // Never degrades `![[...]]` into `!<span class="cure-wikilink">`
+    expect(staticHtml).not.toContain('!<span class="cure-wikilink"');
+    expect(staticHtml).toContain('乙引用了公共定义');
+    // Diamond reuse of `公共定义#符号约定` succeeds in both branches while `卡片甲` cycle is intercepted!
+    expect(staticHtml.match(/设样本空间为/g)?.length).toBe(2);
+    expect(staticHtml).toContain('循环嵌入已拦截');
+
+    // Static citation chip emission
+    const citeHtml = markdownToHtml('参见 [@vaswani2017attention, p. 4] 的推导。', {
+      renderStaticEnhancements: true
+    });
+    expect(citeHtml).toContain('class="cure-citation-chip"');
+    expect(citeHtml).toContain('data-citekey="vaswani2017attention"');
+    expect(citeHtml).toContain('data-cite-locator="p. 4"');
+
+    // Trigger detection for `![[` and `@` / `[@` (Chinese prose, multi-cite clusters, rejecting emails)
+    expect(detectAutocompleteTrigger('嵌入 ![[定量研究#稳健')).toEqual({
+      kind: 'transclusion',
+      query: '定量研究#稳健',
+      replaceLength: 10
+    });
+    expect(detectAutocompleteTrigger('参见 [@vaswani')).toEqual({
+      kind: 'citation',
+      query: 'vaswani',
+      replaceLength: 9,
+      hasLeadingBracket: true
+    });
+    expect(detectAutocompleteTrigger('如文献[@vaswani')).toEqual({
+      kind: 'citation',
+      query: 'vaswani',
+      replaceLength: 9,
+      hasLeadingBracket: true
+    });
+    expect(detectAutocompleteTrigger('如文献@vaswani')).toEqual({
+      kind: 'citation',
+      query: 'vaswani',
+      replaceLength: 8,
+      hasLeadingBracket: false
+    });
+    expect(detectAutocompleteTrigger('[@vaswani2017; @he')).toEqual({
+      kind: 'citation',
+      query: 'he',
+      replaceLength: 3,
+      hasLeadingBracket: false,
+      inCitationCluster: true
+    });
+    expect(detectAutocompleteTrigger('联系 author@university.edu')).toBeNull();
+    expect(detectAutocompleteTrigger('user@example.com')).toBeNull();
+
+    const transHits = buildWikiLinkSuggestions(vaultLeaves.values(), '公共定义#符号', 'leaf-a', 8, true);
+    expect(transHits[0]?.kind).toBe('transclusion');
+    expect(transHits[0]?.label).toBe('# 符号约定');
+
+    const citeSources = [
+      {
+        id: 'src-1',
+        kind: 'pdf' as const,
+        title: 'Attention Is All You Need',
+        url: null,
+        blobId: null,
+        contentMd: '',
+        contentHtml: '<!--cure-bib:{"citekey":"vaswani2017attention","bibType":"inproceedings","title":"Attention Is All You Need","authorText":"Vaswani, Ashish; Shazeer, Noam","year":"2017","containerTitle":"NeurIPS"}-->',
+        excerpt: '',
+        pageCount: 15,
+        author: 'Vaswani, Ashish',
+        siteName: 'NeurIPS',
+        createdAt: 1_700_000_000_000,
+        updatedAt: 1_700_000_000_000,
+        deletedAtHlc: null
+      },
+      {
+        id: 'src-2',
+        kind: 'pdf' as const,
+        title: 'Deep Residual Learning for Image Recognition',
+        url: null,
+        blobId: null,
+        contentMd: '',
+        contentHtml: '<!--cure-bib:{"citekey":"he2016resnet","bibType":"inproceedings","title":"Deep Residual Learning for Image Recognition","authorText":"He, Kaiming","year":"2016","containerTitle":"CVPR"}-->',
+        excerpt: '',
+        pageCount: 12,
+        author: 'He, Kaiming',
+        siteName: 'CVPR',
+        createdAt: 1_700_000_000_000,
+        updatedAt: 1_700_000_000_000,
+        deletedAtHlc: null
+      }
+    ];
+    const citeHits = buildCitationSuggestions(citeSources, 'vaswani');
+    expect(citeHits[0]?.badge).toBe('@vaswani2017attention');
+    expect(citeHits[0]?.label).toBe('Attention Is All You Need');
+
+    // Simulate apply() replacement across Chinese bracketed, bare, and multi-cite cluster inputs
+    const simulateApply = (before: string, after: string, query: string): string => {
+      const full = before + after;
+      const cursor = before.length;
+      const trigger = detectAutocompleteTrigger(before)!;
+      const hit = buildCitationSuggestions(citeSources, query)[0]!;
+      let out = full;
+      const fakeEditor = {
+        state: {
+          selection: {
+            from: cursor,
+            $from: {
+              parentOffset: cursor,
+              parent: {
+                content: { size: full.length },
+                textBetween: (a: number, b: number) => full.slice(a, b)
+              }
+            }
+          }
+        },
+        chain: () => ({
+          focus: () => ({
+            insertContentAt: ({ from, to }: { from: number; to: number }, rep: string) => ({
+              run: () => {
+                out = full.slice(0, from) + rep + full.slice(to);
+                return true;
+              }
+            })
+          })
+        })
+      };
+      hit.apply(fakeEditor as never, trigger);
+      return out;
+    };
+    expect(simulateApply('如文献[@vaswani', '', 'vaswani')).toBe('如文献[@vaswani2017attention]');
+    expect(simulateApply('如文献[@vaswani', ']', 'vaswani')).toBe('如文献[@vaswani2017attention]');
+    expect(simulateApply('如文献@vaswani', '', 'vaswani')).toBe('如文献[@vaswani2017attention]');
+    expect(simulateApply('[@vaswani2017attention; @he', ']', 'he')).toBe(
+      '[@vaswani2017attention; @he2016resnet]'
+    );
   });
 });

@@ -685,4 +685,183 @@ describe('manuscriptExport engine', () => {
     expect(projectedFnXml).toContain('Local-First Software Architecture');
     expect(projectedFnXml).toContain('【旁注 · 实验参数】');
   });
+
+  it('renders native OOXML <w:tbl> Word tables, expands cycle-safe ![[卡片#小节]] transclusions, and compiles GB/T 7714 & APA 7 参考文献', async () => {
+    const { exportManuscriptPlainMarkdown } = await import('../manuscriptExport');
+    const { buildClientDocxBytes } = await import(
+      '../../renderer/src/components/manuscript/manuscriptClientDocx'
+    );
+    const { compileManuscriptCitations, embedBibMetaInHtml, parseBibTeX } = await import('@cure/core');
+
+    const bibEntries = parseBibTeX(`
+      @article{vaswani2017attention,
+        title = {Attention Is All You Need},
+        author = {Vaswani, Ashish and Shazeer, Noam and Parmar, Niki and Uszkoreit, Jakob},
+        journal = {Advances in Neural Information Processing Systems},
+        volume = {30},
+        pages = {5998--6008},
+        year = {2017},
+        doi = {10.48550/arXiv.1706.03762}
+      }
+      @book{kleppmann2017ddia,
+        title = {Designing Data-Intensive Applications},
+        author = {Kleppmann, Martin},
+        publisher = {O'Reilly Media},
+        year = {2017}
+      }
+    `);
+
+    const sources: Source[] = bibEntries.map((meta, idx) => ({
+      id: `src-bib-${idx}`,
+      kind: 'pdf',
+      title: meta.title,
+      url: meta.url || null,
+      blobId: null,
+      contentMd: '',
+      contentHtml: embedBibMetaInHtml('', meta),
+      excerpt: '',
+      pageCount: 20,
+      author: meta.authorText,
+      siteName: meta.containerTitle || meta.publisher,
+      createdAt: 1_700_000_000_000 + idx,
+      updatedAt: 1_700_000_000_000 + idx,
+      deletedAtHlc: null
+    }));
+
+    const leaves: Leaf[] = [
+      {
+        id: 'leaf-metrics',
+        title: '评测指标表',
+        plainText: '评测结果',
+        contentMd: [
+          '### 吞吐对比表',
+          '',
+          '| 架构方案 | 复杂度 | 延迟中位数 |',
+          '| :--- | :---: | ---: |',
+          '| **基线模型** | $O(n^2)$ | `14.2 ms` |',
+          '| *改进模型* | $O(n \\log n)$ | `3.1 ms` |',
+          '',
+          '![[主文卡片]]'
+        ].join('\n'),
+        tags: [],
+        status: 'note',
+        sourceId: null,
+        sourcePage: null,
+        sourceAnnotationId: null,
+        daybookDate: null,
+        createdBy: 'user',
+        kind: 'note',
+        widgetCode: '',
+        widgetData: {},
+        createdAt: 1_700_000_000_000,
+        updatedAt: 1_700_000_000_000,
+        deletedAtHlc: null
+      },
+      {
+        id: 'leaf-main',
+        title: '主文卡片',
+        plainText: '主文',
+        contentMd: [
+          '注意力架构在长序列建模上展现出显著优势 [@vaswani2017attention, p. 4]，结合本地优先复制协议 [@kleppmann2017ddia, pp. 152-156] 可得如下结果：',
+          '',
+          '![[评测指标表#吞吐对比表]]'
+        ].join('\n'),
+        tags: [],
+        status: 'note',
+        sourceId: null,
+        sourcePage: null,
+        sourceAnnotationId: null,
+        daybookDate: null,
+        createdBy: 'user',
+        kind: 'note',
+        widgetCode: '',
+        widgetData: {},
+        createdAt: 1_700_000_000_000,
+        updatedAt: 1_700_000_000_000,
+        deletedAtHlc: null
+      }
+    ];
+
+    const baseInput = {
+      title: 'v0.5.0 学术表格、嵌入与参考文献导出测试',
+      leaves,
+      sources,
+      sections: [
+        {
+          id: 'sec-1',
+          title: '实验分析',
+          depth: 1,
+          cards: [{ id: 'card-1', leafId: 'leaf-main', title: '主文卡片', contentMd: leaves[1]!.contentMd }]
+        }
+      ]
+    };
+
+    // 1) GB/T 7714 .docx verification (native <w:tbl> + transclusion expansion + cycle guard + [1] bibliography)
+    const gbtDocx = unzipSync(exportManuscriptDocx({ ...baseInput, citationStyle: 'gbt7714' }));
+    const gbtDocXml = Buffer.from(gbtDocx['word/document.xml']!).toString('utf8');
+    expect(gbtDocXml).toContain('<w:tbl>');
+    expect(gbtDocXml).toContain('<w:tblGrid>');
+    expect(gbtDocXml).toContain('<w:tblHeader/>');
+    expect(gbtDocXml).toContain('w:fill="F1EFEA"');
+    expect(gbtDocXml).toContain('<w:jc w:val="left"/>');
+    expect(gbtDocXml).toContain('<w:jc w:val="center"/>');
+    expect(gbtDocXml).toContain('<w:jc w:val="right"/>');
+    expect(gbtDocXml).toContain('基线模型');
+    expect(gbtDocXml).toContain('14.2 ms');
+    // Cycle `leaf-main -> leaf-metrics -> leaf-main` stopped cleanly without infinite recursion
+    expect(gbtDocXml).toContain('已跳过循环嵌入：主文卡片');
+    expect(gbtDocXml).toContain('[1, p. 4]');
+    expect(gbtDocXml).toContain('[2, pp. 152-156]');
+    expect(gbtDocXml).toContain('参考文献');
+    expect(gbtDocXml).toContain('[1] Vaswani Ashish');
+    expect(gbtDocXml).toContain('Attention Is All You Need[J]');
+
+    // 2) APA 7 .docx & .md & .html verification
+    const apaDocx = unzipSync(exportManuscriptDocx({ ...baseInput, citationStyle: 'apa7' }));
+    const apaDocXml = Buffer.from(apaDocx['word/document.xml']!).toString('utf8');
+    expect(apaDocXml).toContain('(Vaswani et al., 2017, p. 4)');
+    expect(apaDocXml).toContain('(Kleppmann, 2017, pp. 152-156)');
+    expect(apaDocXml).toContain('Kleppmann, M. (2017). Designing Data-Intensive Applications.');
+
+    const apaHtml = exportManuscriptHtml({ ...baseInput, citationStyle: 'apa7' });
+    expect(apaHtml).toContain('<table class="cure-table">');
+    expect(apaHtml).toContain('style="text-align:center"');
+    expect(apaHtml).toContain('参考文献');
+    expect(apaHtml).toContain('Attention Is All You Need');
+
+    const plainMd = exportManuscriptPlainMarkdown({ ...baseInput, citationStyle: 'gbt7714' });
+    expect(plainMd).toContain('| 架构方案 | 复杂度 | 延迟中位数 |');
+    expect(plainMd).toContain('## 参考文献');
+    expect(plainMd).toContain('[1] Vaswani Ashish');
+
+    // 3) Client-fallback .docx builder (`manuscriptClientDocx.ts`) ALSO emits real <w:tbl> & 参考文献
+    const compiled = compileManuscriptCitations([leaves[1]!.contentMd], sources, 'gbt7714');
+    const clientDocx = unzipSync(
+      buildClientDocxBytes({
+        title: '客户端表格导出校验',
+        chapters: [
+          {
+            title: '第一节',
+            depth: 1,
+            cards: [
+              {
+                bridgeNote: '',
+                contentMd: '| 指标 | 数值 |\n| :--- | ---: |\n| **精度** | `99.4%` |',
+                citation: null,
+                asides: []
+              }
+            ]
+          }
+        ],
+        bibliography: compiled.entries,
+        mediaMap: new Map()
+      })
+    );
+    const clientXml = Buffer.from(clientDocx['word/document.xml']!).toString('utf8');
+    expect(clientXml).toContain('<w:tbl>');
+    expect(clientXml).toContain('<w:tblHeader/>');
+    expect(clientXml).toContain('<w:jc w:val="right"/>');
+    expect(clientXml).toContain('99.4%');
+    expect(clientXml).toContain('参考文献');
+  });
 });

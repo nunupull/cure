@@ -421,6 +421,9 @@ function createWebFallbackApi(): CureDesktopApi {
       }
       return hits.sort((a, b) => a.rank - b.rank).slice(0, limit);
     },
+    getIndexedPdfPageCount: async () => 0,
+    indexPdfSourcePages: async ({ pages }) => ({ indexedPages: pages.length }),
+    pickAndImportMarkdownFolder: async () => ({ imported: false, canceled: true }),
     getOcrStatus: async () => ({ available: false, platform: 'web', lang: null, langs: [] }),
     getPdfPageOcr: async () => null,
     runPdfPageOcr: async () => ({ ok: false, lang: '', text: '', words: [], error: '仅桌面端支持系统原生 OCR' }),

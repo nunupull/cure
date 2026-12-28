@@ -1,7 +1,31 @@
 import { resolve } from 'node:path';
 import { defineConfig } from 'electron-vite';
+import type { Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+
+/**
+ * Electron 45 (Chromium 140) natively supports WOFF2 everywhere and never falls back to legacy
+ * `.woff` or `.ttf` declarations in `@font-face`. Stripping those unused fallback `url(...)`
+ * descriptors from KaTeX CSS prevents Vite from copying 40 dead `.woff`/`.ttf` font files (~817 kB).
+ */
+function stripLegacyKatexFontFallbacks(): Plugin {
+  return {
+    name: 'cure-strip-legacy-katex-fonts',
+    enforce: 'pre',
+    transform(code, id) {
+      const cleanId = id.split('?')[0] ?? id;
+      if (!cleanId.endsWith('.css') || !cleanId.toLowerCase().includes('katex')) {
+        return null;
+      }
+      const next = code.replace(
+        /,\s*url\([^)]+\.(?:woff|ttf)\)\s*format\(["']?(?:woff|truetype)["']?\)/gi,
+        ''
+      );
+      return next === code ? null : { code: next, map: null };
+    }
+  };
+}
 
 export default defineConfig({
   main: {
@@ -43,6 +67,6 @@ export default defineConfig({
       minify: true,
       target: 'chrome140'
     },
-    plugins: [react(), tailwindcss()]
+    plugins: [stripLegacyKatexFontFallbacks(), react(), tailwindcss()]
   }
 });

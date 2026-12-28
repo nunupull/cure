@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Toaster } from 'sonner';
 import {
   BookMarked,
@@ -18,8 +18,9 @@ import {
   X
 } from 'lucide-react';
 import { formatDaybookDate, type ViewMode } from '@cure/core';
+import type { SyncState } from '@cure/sync-protocol';
 import { applyThemeToDom, useUiStore } from './store/uiStore';
-import { syncController } from './store/syncClient';
+import type { syncController as SyncControllerType } from './store/syncClient';
 import { useVaultStore } from './store/vaultStore';
 import { desktopApi } from './store/api';
 import { CureLogo } from './components/CureLogo';
@@ -120,8 +121,13 @@ export function App() {
   const [sidebarWidth, setSidebarWidth] = useState<number>(readInitialSidebarWidth);
   const [resizingSidebar, setResizingSidebar] = useState(false);
   const [mobilePairOpen, setMobilePairOpen] = useState(false);
-  const syncState = useSyncExternalStore(syncController.subscribe, syncController.getState);
-  const syncSession = useSyncExternalStore(syncController.subscribe, syncController.getSession);
+  const syncRef = useRef<typeof SyncControllerType | null>(null);
+  const [syncSnap, setSyncSnap] = useState<{ state: SyncState; hasTarget: boolean }>({
+    state: { status: 'idle', pendingCount: 0, lastSyncedAt: null, lastError: null, batchSize: 50 },
+    hasTarget: false
+  });
+  const syncState = syncSnap.state;
+  const hasSyncTarget = syncSnap.hasTarget;
 
   useGlobalShortcuts();
 
@@ -170,10 +176,30 @@ export function App() {
   };
 
   useEffect(() => {
-    void bootstrap().then(() => syncController.hydrate());
-    return desktopApi.onVaultExternalChange(
-      (opts) => (opts?.fullReset && syncController.resetLocalSyncRuntime(), void bootstrap(opts))
-    );
+    let disposed = false;
+    let unsubSync: (() => void) | null = null;
+    void bootstrap().then(async () => {
+      if (disposed) return;
+      const { syncController } = await import('./store/syncClient');
+      if (disposed) return;
+      syncRef.current = syncController;
+      const pullSnap = (): void => {
+        setSyncSnap({ state: syncController.getState(), hasTarget: syncController.hasActiveTarget() });
+      };
+      unsubSync = syncController.subscribe(pullSnap);
+      pullSnap();
+      syncController.startAutoSyncLifecycle();
+      await syncController.hydrate();
+    });
+    const offExt = desktopApi.onVaultExternalChange((opts) => {
+      if (opts?.fullReset) syncRef.current?.resetLocalSyncRuntime();
+      void bootstrap(opts);
+    });
+    return () => {
+      disposed = true;
+      unsubSync?.();
+      offExt();
+    };
   }, [bootstrap]);
 
   useEffect(() => {
@@ -188,10 +214,10 @@ export function App() {
   }, [ready, page, inspectorLeafId, ensureAllLeavesLoaded]);
 
   useEffect(() => {
-    if (outboxCount <= 0 || !syncController.getSession()) return;
-    const t = window.setTimeout(() => void syncController.syncNow(), 2000);
+    if (outboxCount <= 0 || !hasSyncTarget || !syncRef.current) return;
+    const t = window.setTimeout(() => void syncRef.current?.syncNow(), 2000);
     return () => window.clearTimeout(t);
-  }, [outboxCount]);
+  }, [outboxCount, hasSyncTarget]);
 
   useLayoutEffect(() => {
     applyThemeToDom(theme);
@@ -426,10 +452,10 @@ export function App() {
           <button
             type="button"
             title={
-              !syncSession
-                ? '同步与设置（未连接服务器）'
-                : syncState.status === 'error'
-                  ? `同步与设置 · 出错：${syncState.lastError ?? '请检查设置'}`
+              !hasSyncTarget
+                ? '同步与设置（仅本机存储）'
+                : syncState.status === 'error' || syncState.status === 'warning'
+                  ? `同步与设置 · ${syncState.lastError ?? '请检查设置'}`
                   : syncState.status === 'syncing'
                     ? '同步与设置 · 正在同步…'
                     : outboxCount > 0
@@ -444,7 +470,7 @@ export function App() {
           >
             <span className="relative inline-flex items-center">
               <Settings size={14.5} strokeWidth={1.65} />
-              {syncSession && (
+              {hasSyncTarget && (
                 <span
                   aria-label={`同步状态：${syncState.status}`}
                   className="absolute -right-0.5 -bottom-0.5 h-2 w-2 rounded-full ring-[1.5px] ring-[var(--surface-shell)]"
@@ -452,7 +478,7 @@ export function App() {
                     backgroundColor:
                       syncState.status === 'error'
                         ? 'var(--sem-danger)'
-                        : syncState.status === 'syncing' || outboxCount > 0
+                        : syncState.status === 'warning' || syncState.status === 'syncing' || outboxCount > 0
                           ? 'var(--sem-warning)'
                           : syncState.status === 'offline'
                             ? 'var(--ink-faint)'
@@ -461,7 +487,7 @@ export function App() {
                 />
               )}
             </span>
-            {outboxCount > 0 && syncSession && (
+            {outboxCount > 0 && hasSyncTarget && (
               <span className="cure-tabular text-[12px] text-ink-muted">{outboxCount}</span>
             )}
           </button>
