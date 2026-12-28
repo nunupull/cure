@@ -7,6 +7,8 @@ export interface ServerDb {
   db: DatabaseSync;
   blobsDir: string;
   transaction: <T>(fn: () => T) => T;
+  backupTo: (destPath: string) => void;
+  checkpointAndClose: () => void;
 }
 
 export function openServerDb(dataDir: string): ServerDb {
@@ -127,7 +129,30 @@ export function openServerDb(dataDir: string): ServerDb {
     }
   };
 
-  return { db, blobsDir, transaction };
+  let closed = false;
+  const backupTo = (destPath: string): void => {
+    const resolved = path.resolve(destPath);
+    fs.mkdirSync(path.dirname(resolved), { recursive: true });
+    if (fs.existsSync(resolved)) fs.rmSync(resolved, { force: true });
+    db.prepare('VACUUM INTO ?').run(resolved);
+  };
+
+  const checkpointAndClose = (): void => {
+    if (closed) return;
+    closed = true;
+    try {
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch {
+      // ignore checkpoint failure on already-closing handle
+    }
+    try {
+      db.close();
+    } catch {
+      // ignore duplicate close
+    }
+  };
+
+  return { db, blobsDir, transaction, backupTo, checkpointAndClose };
 }
 
 export function hashPassword(password: string): { salt: string; hash: string } {

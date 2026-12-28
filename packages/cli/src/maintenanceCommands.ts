@@ -13,11 +13,14 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
   assembleManuscriptMarkdown,
+  compileManuscriptCitations,
+  expandMarkdownTransclusions,
   exportDeskToJsonCanvas,
   projectDeskToManuscript,
   sanitizeFilename,
   type Annotation,
   type BlobMeta,
+  type CitationStyle,
   type Source
 } from '@cure/core';
 import { DB_MIGRATIONS } from '../../../apps/desktop/src/main/db/migrations.ts';
@@ -26,6 +29,11 @@ import {
   exportManuscriptHtml,
   exportManuscriptMarkdownBundle
 } from '../../../apps/desktop/src/main/manuscriptExport.ts';
+import {
+  createDirectSqliteGcExecutor,
+  runOrphanBlobGc,
+  type OrphanBlobGcResult
+} from '../../../apps/desktop/src/main/orphanBlobGc.ts';
 import {
   exportVaultBackupFile,
   inspectVaultBackupFile
@@ -134,6 +142,7 @@ export async function runCliExportDesk(params: {
   format: CliExportFormat;
   outPath?: string;
   dbPath: string;
+  citationStyle?: CitationStyle;
 }) {
   const dbPath = path.resolve(params.dbPath);
   if (!fs.existsSync(dbPath)) throw new Error(`未找到数据库文件：${dbPath}`);
@@ -205,41 +214,35 @@ export async function runCliExportDesk(params: {
     const outPath = path.resolve(params.outPath ?? defaultName);
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
 
+    const citationStyle: CitationStyle = params.citationStyle === 'apa7' ? 'apa7' : 'gbt7714';
+    const exportInput = {
+      title: bundle.desk.title,
+      projection: proj,
+      leaves: bundle.leavesById,
+      citationStyle,
+      sources,
+      annotations,
+      blobs,
+      blobsDir
+    };
+
     let bytes: Uint8Array;
     if (params.format === 'md') {
-      const md = assembleManuscriptMarkdown(proj, { asideStyle: 'footnotes' });
-      bytes = Buffer.from(md, 'utf8');
+      const rawMd = assembleManuscriptMarkdown(proj, { asideStyle: 'footnotes' });
+      const expandedMd = expandMarkdownTransclusions(rawMd, bundle.leavesById, { maxDepth: 3 });
+      const compiled = compileManuscriptCitations([expandedMd], sources, citationStyle);
+      const bibMd = compiled.formatBibliographyMarkdown();
+      const finalMd = bibMd ? `${compiled.transformMarkdown(expandedMd)}\n\n${bibMd}\n` : compiled.transformMarkdown(expandedMd);
+      bytes = Buffer.from(finalMd, 'utf8');
     } else if (params.format === 'canvas') {
       const canvas = exportDeskToJsonCanvas(bundle);
       bytes = Buffer.from(`${JSON.stringify(canvas, null, 2)}\n`, 'utf8');
     } else if (params.format === 'html') {
-      const html = exportManuscriptHtml({
-        title: bundle.desk.title,
-        projection: proj,
-        sources,
-        annotations,
-        blobs,
-        blobsDir
-      });
-      bytes = Buffer.from(html, 'utf8');
+      bytes = Buffer.from(exportManuscriptHtml(exportInput), 'utf8');
     } else if (params.format === 'docx') {
-      bytes = exportManuscriptDocx({
-        title: bundle.desk.title,
-        projection: proj,
-        sources,
-        annotations,
-        blobs,
-        blobsDir
-      });
+      bytes = exportManuscriptDocx(exportInput);
     } else {
-      bytes = exportManuscriptMarkdownBundle({
-        title: bundle.desk.title,
-        projection: proj,
-        sources,
-        annotations,
-        blobs,
-        blobsDir
-      });
+      bytes = exportManuscriptMarkdownBundle(exportInput);
     }
 
     fs.writeFileSync(outPath, bytes);
@@ -273,6 +276,32 @@ export async function runCliImportFolder(params: {
       blobsDir,
       rootDeskTitle: params.title,
       subfolderMode: params.subfolderMode
+    });
+    return { ok: true, dbPath, ...res };
+  } finally {
+    db.close();
+  }
+}
+
+export async function runCliGarbageCollectBlobs(params: {
+  dbPath: string;
+  apply?: boolean;
+}): Promise<{ ok: true; dbPath: string } & OrphanBlobGcResult> {
+  const dbPath = path.resolve(params.dbPath);
+  if (!fs.existsSync(dbPath)) {
+    throw new Error(`未找到数据库文件：${dbPath}`);
+  }
+  const vaultDir = path.dirname(dbPath);
+  const blobsDir = path.join(vaultDir, 'blobs');
+  const historyDir = path.join(vaultDir, 'history');
+  const db = new DatabaseSync(dbPath);
+  db.exec('PRAGMA busy_timeout = 5000;');
+  try {
+    const res = await runOrphanBlobGc({
+      db: createDirectSqliteGcExecutor(db),
+      blobsDir,
+      historyDir,
+      dryRun: !params.apply
     });
     return { ok: true, dbPath, ...res };
   } finally {

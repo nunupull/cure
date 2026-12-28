@@ -9,10 +9,12 @@ import {
   generateKeyBetween,
   restoreFtsText,
   tokenizeForFts,
+  type Annotation,
   type Desk,
   type Folio,
   type Leaf,
   type Placement,
+  type Source,
   type Thread
 } from '@cure/core';
 import type { SqlitePool } from './db/pool';
@@ -65,13 +67,14 @@ export async function emitMobileFieldOps(
 }
 
 export async function loadMobileSnapshot(db: SqlitePool) {
-  const [dRows, fRows, pRows, tRows, lRows, sRows, bRows] = await Promise.all([
+  const [dRows, fRows, pRows, tRows, lRows, sRows, aRows, bRows] = await Promise.all([
     db.query<Record<string, unknown>>('SELECT * FROM desks WHERE deleted_at_hlc IS NULL ORDER BY created_at ASC'),
     db.query<Record<string, unknown>>('SELECT * FROM folios WHERE deleted_at_hlc IS NULL ORDER BY order_key ASC'),
     db.query<Record<string, unknown>>('SELECT * FROM placements WHERE deleted_at_hlc IS NULL ORDER BY order_key ASC'),
     db.query<Record<string, unknown>>('SELECT * FROM threads WHERE deleted_at_hlc IS NULL'),
     db.query<Record<string, unknown>>('SELECT * FROM leaves WHERE deleted_at_hlc IS NULL'),
     db.query<Record<string, unknown>>('SELECT * FROM sources WHERE deleted_at_hlc IS NULL ORDER BY updated_at DESC'),
+    db.query<Record<string, unknown>>('SELECT * FROM annotations WHERE deleted_at_hlc IS NULL ORDER BY created_at ASC'),
     db.query<Record<string, unknown>>('SELECT * FROM blobs')
   ]);
 
@@ -161,17 +164,46 @@ export async function loadMobileSnapshot(db: SqlitePool) {
     deletedAtHlc: null
   }));
 
-  const sources = sRows.map((r) => ({
+  const sources: Source[] = sRows.map((r) => ({
     id: String(r.id),
-    kind: String(r.kind),
+    kind: (r.kind === 'pdf' || r.kind === 'web' || r.kind === 'markdown' ? r.kind : 'web') as Source['kind'],
     title: String(r.title),
     url: r.url ? String(r.url) : null,
     blobId: r.blob_id ? String(r.blob_id) : null,
+    contentMd: String(r.content_md ?? ''),
+    contentHtml: String(r.content_html ?? ''),
     excerpt: String(r.excerpt ?? ''),
     pageCount: Number(r.page_count ?? 0),
     author: String(r.author ?? ''),
-    siteName: String(r.site_name ?? '')
+    siteName: String(r.site_name ?? ''),
+    createdAt: Number(r.created_at ?? 0),
+    updatedAt: Number(r.updated_at ?? 0),
+    deletedAtHlc: null
   }));
+
+  const annotations: Annotation[] = aRows.map((r) => {
+    const rot = Number(r.rotation ?? 0);
+    return {
+      id: String(r.id),
+      sourceId: String(r.source_id),
+      kind: (r.kind === 'pdf_area' || r.kind === 'web_text' ? r.kind : 'pdf_text') as Annotation['kind'],
+      page: Number(r.page ?? 0),
+      rotation: (rot === 90 || rot === 180 || rot === 270 ? rot : 0) as Annotation['rotation'],
+      rects: safeMobileJson<Annotation['rects']>(r.rects_json, []),
+      quote: String(r.quote ?? ''),
+      note: String(r.note ?? ''),
+      color: (['amber', 'rose', 'moss', 'lake', 'plum'].includes(String(r.color))
+        ? String(r.color)
+        : 'amber') as Annotation['color'],
+      anchorPrefix: String(r.anchor_prefix ?? ''),
+      anchorSuffix: String(r.anchor_suffix ?? ''),
+      sortKey: String(r.sort_key ?? '000000:00000:00000'),
+      leafId: r.leaf_id ? String(r.leaf_id) : null,
+      createdAt: Number(r.created_at ?? 0),
+      updatedAt: Number(r.updated_at ?? 0),
+      deletedAtHlc: null
+    };
+  });
 
   const blobs = bRows.map((r) => ({
     id: String(r.blob_id ?? r.id ?? ''),
@@ -181,7 +213,7 @@ export async function loadMobileSnapshot(db: SqlitePool) {
     localPresent: Number(r.local_present) === 1
   }));
 
-  return { desks, folios, placements, threads, leaves, sources, blobs, serverTime: Date.now() };
+  return { desks, folios, placements, threads, leaves, sources, annotations, blobs, serverTime: Date.now() };
 }
 
 export async function pickMobileAutoFolio(

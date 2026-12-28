@@ -5,6 +5,7 @@ import { invokeOperation, operationsToMcpTools, type OperationAdapter } from '@c
 import {
   runCliBackup,
   runCliExportDesk,
+  runCliGarbageCollectBlobs,
   runCliImportFolder,
   runCliVerifyBackup,
   type CliExportFormat
@@ -50,6 +51,7 @@ Usage:
                                                      Export a board offline to Markdown, HTML, Word .docx, or JSON Canvas
   cure import <folder> [--title name] [--subfolders folios|subdesks] [--db path]
                                                      Import a nested Markdown & attachments folder into SQLite + CAS blobs
+  cure gc [--apply] [--db path]                      Scan (or delete with --apply) unreferenced orphan CAS blobs safely
   cure screenshot <out.png>                          Capture live Cure desktop window screenshot
   cure mcp [--db path]                               Start MCP JSON-RPC 2.0 server over stdio
   cure mcp --http [--port 8791] [--token-file path]  Start MCP HTTP server on 127.0.0.1 (0o600 token)
@@ -100,11 +102,23 @@ async function main(): Promise<void> {
       throw new Error(`不支持的导出格式 "${rawFmt}"（可选：md | html | docx | canvas | zip）`);
     }
     const outFlag = typeof flags.get('out') === 'string' ? (flags.get('out') as string) : positional[2];
+    const styleFlag = flags.get('style') === 'apa7' ? 'apa7' : 'gbt7714';
     const res = await runCliExportDesk({
       deskIdOrTitle,
       format: rawFmt,
       outPath: outFlag,
-      dbPath: resolveDbPath(explicitDb)
+      dbPath: resolveDbPath(explicitDb),
+      citationStyle: styleFlag
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (cmd === 'gc') {
+    const apply = flags.has('apply');
+    const res = await runCliGarbageCollectBlobs({
+      dbPath: resolveDbPath(explicitDb),
+      apply
     });
     console.log(JSON.stringify(res, null, 2));
     return;

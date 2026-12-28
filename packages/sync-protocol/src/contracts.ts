@@ -116,3 +116,9 @@ export const AuthTokensResponseSchema = z.object({
   user: z.object({ id: z.string(), username: z.string() }),
   defaultVaultId: z.string()
 });
+
+export const AuthChangePasswordRequestSchema = z.object({
+  currentPassword: z.string().min(8).max(256),
+  newPassword: z.string().min(8).max(256)
+});
+export type AuthChangePasswordRequest = z.infer<typeof AuthChangePasswordRequestSchema>;

@@ -8,7 +8,15 @@
 
 import { z } from 'zod';
 import type { SequencedOp, SyncPushOp } from './contracts';
-import type { DerivedVaultKeys } from './e2ee';
+import { normalizeVaultKeyring, type DerivedVaultKeys, type VaultKeyringInput } from './e2ee';
+import {
+  VAULT_CHECKPOINT_REL_PATH,
+  mergeCheckpointWatermarks,
+  parseAndDecryptCheckpoint,
+  serializeEncryptedCheckpoint,
+  type CompactCheckpointOptions,
+  type VaultCheckpointFile
+} from './vaultCheckpoints';
 import {
   buildSignedS3HttpRequest,
   normalizeS3Endpoint,
@@ -59,7 +67,8 @@ export type S3LocalSyncStore = WebDavLocalSyncStore;
 
 export interface S3VaultClientOptions extends S3ConnectionConfig {
   transport: S3HttpTransport;
-  keys?: DerivedVaultKeys | null;
+  keys?: VaultKeyringInput;
+  previousKeys?: ReadonlyArray<DerivedVaultKeys>;
   opaqueE2eeBlobIds?: boolean;
   nowFn?: () => number;
   maxConcurrency?: number;
@@ -102,7 +111,7 @@ export class S3VaultClient {
   private readonly secretAccessKey: string;
   private readonly transport: S3HttpTransport;
   private readonly timeoutMs: number;
-  private keys: DerivedVaultKeys | null;
+  private keys: VaultKeyringInput;
   private readonly opaqueE2eeBlobIds: boolean;
   private readonly nowFn: () => number;
   private readonly concurrency: number;
@@ -120,19 +129,19 @@ export class S3VaultClient {
     }
     this.transport = opts.transport;
     this.timeoutMs = opts.timeoutMs ?? 30_000;
-    this.keys = opts.keys ?? null;
+    this.keys = normalizeVaultKeyring(opts.keys ?? null, opts.previousKeys);
     this.opaqueE2eeBlobIds = opts.opaqueE2eeBlobIds ?? true;
     this.nowFn = opts.nowFn ?? Date.now;
     this.concurrency = Math.max(1, opts.maxConcurrency ?? 4);
     this.retryPolicy = opts.retryPolicy;
   }
 
-  setVaultKeys(keys: DerivedVaultKeys | null): void {
-    this.keys = keys;
+  setVaultKeys(keys: VaultKeyringInput, previousKeys?: ReadonlyArray<DerivedVaultKeys>): void {
+    this.keys = normalizeVaultKeyring(keys, previousKeys);
   }
 
   getVaultKeys(): DerivedVaultKeys | null {
-    return this.keys;
+    return normalizeVaultKeyring(this.keys)?.primary ?? null;
   }
 
   private async sendS3(params: {
@@ -376,19 +385,65 @@ export class S3VaultClient {
     return { vaultId: manifest.vaultId, sanitizedDeviceId, batchKey, acceptedCount: ops.length };
   }
 
+  async readCheckpoint(): Promise<{ checkpoint: VaultCheckpointFile; plaintextOps: SyncPushOp[] } | null> {
+    const res = await this.sendS3({
+      method: 'GET',
+      objectKey: `${this.endpoint.vaultPrefix}/${VAULT_CHECKPOINT_REL_PATH}`,
+      headers: { Accept: 'application/json' }
+    });
+    if (res.status === 404) return null;
+    if (res.status < 200 || res.status >= 300) {
+      throw new WebDavSyncError('WEBDAV_HTTP_ERROR', `读取 S3 检查点失败（HTTP ${res.status}）`, res.status);
+    }
+    return parseAndDecryptCheckpoint(res.body, this.keys, 'S3 对象存储');
+  }
+
+  async writeCheckpoint(params: {
+    ops: readonly SyncPushOp[];
+    coveredThroughByDevice: WebDavDeviceCursorMap;
+    preferredVaultId?: string;
+    compactOptions?: CompactCheckpointOptions;
+  }): Promise<VaultCheckpointFile> {
+    const manifest = await this.ensureVaultInitialized(params.preferredVaultId);
+    const { checkpoint, json } = await serializeEncryptedCheckpoint({
+      vaultId: manifest.vaultId,
+      coveredThroughByDevice: params.coveredThroughByDevice,
+      plaintextOps: params.ops,
+      keys: this.keys,
+      nowMs: this.nowFn(),
+      compactOptions: params.compactOptions
+    });
+    const bodyBytes = new TextEncoder().encode(json);
+    const bodySha256 = await computeSha256Hex(bodyBytes);
+    const putRes = await this.sendS3({
+      method: 'PUT',
+      objectKey: `${this.endpoint.vaultPrefix}/${VAULT_CHECKPOINT_REL_PATH}`,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'x-amz-meta-sha256': bodySha256
+      },
+      body: bodyBytes
+    });
+    if (putRes.status < 200 || putRes.status >= 300) {
+      throw new WebDavSyncError('WEBDAV_HTTP_ERROR', `写入 S3 检查点失败（HTTP ${putRes.status}）`, putRes.status);
+    }
+    return checkpoint;
+  }
+
   async pullOps(
     cursorInput: string | WebDavDeviceCursorMap | null | undefined,
     options?: {
       maxBatches?: number;
       baseSeq?: number;
       skipBatchKeys?: BatchSkipSetInput;
+      ignoreCheckpoint?: boolean;
     }
   ): Promise<S3PullBatchesResult> {
-    const prevCursor =
+    let prevCursor =
       typeof cursorInput === 'string' || cursorInput == null
         ? parseWebDavCursor(cursorInput)
         : { ...cursorInput };
-    const nextCursor: WebDavDeviceCursorMap = { ...prevCursor };
+    let nextCursor: WebDavDeviceCursorMap = { ...prevCursor };
 
     const manifest = this.cachedManifest ?? (await this.readManifest());
     if (!manifest) {
@@ -400,6 +455,16 @@ export class S3VaultClient {
         fetchedBatches: 0,
         hasMore: false
       };
+    }
+
+    const checkpointCollected: Array<{ op: SyncPushOp; createdAt: number }> = [];
+    if (Object.keys(prevCursor).length === 0 && !options?.ignoreCheckpoint) {
+      const cp = await this.readCheckpoint();
+      if (cp) {
+        prevCursor = mergeCheckpointWatermarks(prevCursor, cp.checkpoint.coveredThroughByDevice);
+        nextCursor = { ...prevCursor };
+        for (const op of cp.plaintextOps) checkpointCollected.push({ op, createdAt: cp.checkpoint.createdAt });
+      }
     }
 
     const opsRootPrefix = `${this.endpoint.vaultPrefix}/ops/`;
@@ -510,7 +575,7 @@ export class S3VaultClient {
       Array.from({ length: Math.min(this.concurrency, slice.length) }, () => worker())
     );
 
-    const rawCollected: Array<{ op: SyncPushOp; createdAt: number }> = [];
+    const rawCollected: Array<{ op: SyncPushOp; createdAt: number }> = [...checkpointCollected];
     for (const item of downloaded) {
       const prev = nextCursor[item.ref.sanitizedDeviceId];
       if (!prev || compareWebDavBatchKeys(item.ref.batchKey, prev) > 0) {
@@ -535,22 +600,26 @@ export class S3VaultClient {
       ops,
       nextCursor,
       serializedCursor: serializeWebDavCursor(nextCursor),
-      fetchedBatches: slice.length,
+      fetchedBatches: slice.length + (checkpointCollected.length > 0 ? 1 : 0),
       hasMore
     };
   }
 
   async hasRemoteBlob(plainBlobId: string): Promise<boolean> {
-    const { primaryName } = await resolveCasBlobLookupNames(
+    const { primaryName, fallbackNames } = await resolveCasBlobLookupNames(
       plainBlobId,
       this.keys,
       this.opaqueE2eeBlobIds
     );
-    const res = await this.sendS3({
-      method: 'HEAD',
-      objectKey: `${this.endpoint.vaultPrefix}/blobs/${primaryName}`
-    });
-    return res.status >= 200 && res.status < 300;
+    for (const candidateName of [primaryName, ...fallbackNames]) {
+      const res = await this.sendS3({
+        method: 'HEAD',
+        objectKey: `${this.endpoint.vaultPrefix}/blobs/${candidateName}`
+      });
+      if (res.status >= 200 && res.status < 300) return true;
+      if (res.status !== 404) break;
+    }
+    return false;
   }
 
   async uploadBlob(plainBlobId: string, plainBytes: Uint8Array): Promise<void> {
@@ -585,16 +654,20 @@ export class S3VaultClient {
   }
 
   async downloadBlob(plainBlobId: string): Promise<Uint8Array | null> {
-    const { expectedSha, primaryName } = await resolveCasBlobLookupNames(
+    const { expectedSha, primaryName, fallbackNames } = await resolveCasBlobLookupNames(
       plainBlobId,
       this.keys,
       this.opaqueE2eeBlobIds
     );
-    const getRes = await this.sendS3({
-      method: 'GET',
-      objectKey: `${this.endpoint.vaultPrefix}/blobs/${primaryName}`
-    });
-    if (getRes.status === 404) return null;
+    let getRes: S3HttpResponse | null = null;
+    for (const candidateName of [primaryName, ...fallbackNames]) {
+      getRes = await this.sendS3({
+        method: 'GET',
+        objectKey: `${this.endpoint.vaultPrefix}/blobs/${candidateName}`
+      });
+      if (getRes.status !== 404) break;
+    }
+    if (!getRes || getRes.status === 404) return null;
     if (getRes.status < 200 || getRes.status >= 300) {
       throw new WebDavSyncError(
         'WEBDAV_HTTP_ERROR',

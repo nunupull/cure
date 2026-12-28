@@ -6,8 +6,10 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import * as Y from 'yjs';
 import {
   classifyFile,
+  createAcademicYjsCodec,
   extractTitleFromMarkdown,
   formatFileSize,
   generateKeyBetween,
@@ -17,6 +19,7 @@ import {
   type LeafAssetData
 } from '@cure/core';
 import type { SqlitePool } from './db/pool';
+import { recordLeafRevision, resolveLeafHistoryPath } from './leafHistory';
 import {
   computeMobileTidyPosition,
   emitMobileFieldOps,
@@ -27,7 +30,9 @@ import {
   safeMobileJson,
   searchMobileLeaves
 } from './mobileBridgeQueries';
-import { buildMarkdownYjsUpdate } from './yjsReconcile';
+import { compactLeafYjsUpdatesInDb, loadLeafYjsChunksInDb } from './syncRepository';
+
+const academicYjs = createAcademicYjsCodec(Y);
 
 export interface MobileStoreDeps {
   getPool: () => SqlitePool;
@@ -37,6 +42,7 @@ export interface MobileStoreDeps {
 }
 
 export function createMobileBridgeStore(deps: MobileStoreDeps) {
+  const vaultDir = path.dirname(path.resolve(deps.blobsDir));
   const emitFieldOps = (
     entityType: string,
     entityId: string,
@@ -153,7 +159,7 @@ export function createMobileBridgeStore(deps: MobileStoreDeps) {
         : flowRole === 'aside'
           ? 'camellia'
           : 'default';
-    const yjsDelta = buildMarkdownYjsUpdate([], rawContent);
+    const yjsDelta = academicYjs.buildMarkdownYjsUpdate([], rawContent, { origin: 'mobile-lan' });
     const yjsHlc = await deps.tickHlc();
     const yjsOpId = crypto.randomUUID();
 
@@ -409,17 +415,26 @@ export function createMobileBridgeStore(deps: MobileStoreDeps) {
       ? [...new Set(body.tags.map((t) => normalizeTag(String(t))).filter(Boolean))]
       : safeMobileJson<string[]>(rows[0].tags_json, []);
     const updatedAt = Date.now();
-    const existingYjsRows = await db.queryOnWriter<{ update_blob: Uint8Array }>(
-      'SELECT update_blob FROM yjs_updates WHERE leaf_id = ? ORDER BY id ASC',
-      [leafId]
-    );
-    const existingYjs: Uint8Array[] = [];
-    for (const r of existingYjsRows) {
-      if (r.update_blob && r.update_blob.byteLength > 0) {
-        existingYjs.push(new Uint8Array(r.update_blob));
+    try {
+      if (!fs.existsSync(resolveLeafHistoryPath(vaultDir, leafId)) && (curTitle.trim() || curMd.trim())) {
+        await recordLeafRevision({
+          vaultDir,
+          leafId,
+          title: curTitle,
+          contentMd: curMd,
+          source: 'edit',
+          deviceId: 'desktop-baseline'
+        });
       }
+    } catch {
+      // non-fatal history baseline guard
     }
-    const yjsDelta = buildMarkdownYjsUpdate(existingYjs, contentMd);
+
+    const { snapshot, updates } = await loadLeafYjsChunksInDb(db, leafId);
+    const yjsDelta = academicYjs.buildMarkdownYjsUpdate(updates, contentMd, {
+      snapshot,
+      origin: 'mobile-lan'
+    });
     const yjsHlc = await deps.tickHlc();
     const yjsOpId = crypto.randomUUID();
     await db.execute([
@@ -443,6 +458,20 @@ export function createMobileBridgeStore(deps: MobileStoreDeps) {
       },
       ...(await emitFieldOps('leaf', leafId, { title, plainText, contentMd, tags, updatedAt }))
     ]);
+    try {
+      await recordLeafRevision({
+        vaultDir,
+        leafId,
+        title,
+        contentMd,
+        source: 'edit',
+        deviceId: 'mobile-lan',
+        createdAt: updatedAt
+      });
+      await compactLeafYjsUpdatesInDb(db, leafId);
+    } catch {
+      // non-fatal post-save history/compaction guard
+    }
     deps.notifyAll();
     return { status: 200, payload: { ok: true, leafId, title } };
   };

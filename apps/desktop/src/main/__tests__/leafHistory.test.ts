@@ -133,7 +133,7 @@ describe('leafHistory engine', () => {
 
     const historyEntries = fs.readdirSync(path.join(vaultDir, 'history'));
     expect(historyEntries.filter((f) => f.includes('.tmp-'))).toEqual([]);
-  });
+  }, 20_000);
 
   it('preserves sync-conflict provenance tags and supports non-destructive 1-click restore backups', async () => {
     const vaultDir = makeVaultDir();

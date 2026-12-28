@@ -9,53 +9,12 @@
  */
 
 import type { SequencedOp, SyncPushOp } from './contracts';
-import type { DerivedVaultKeys } from './e2ee';
-import {
-  dedupeAndSequenceInboundOps,
-  decryptVaultInboundOps,
-  encryptVaultOutboundOps,
-  extractMaxHlcWallMs,
-  isBatchKeySkipped,
-  packCasBlobForUpload,
-  resolveCasBlobLookupNames,
-  unpackAndVerifyCasBlobDownload,
-  type BatchSkipSetInput
-} from './vaultCryptoHelpers';
-import {
-  computeWebDavBackoffMs,
-  isNutstoreWebDavUrl,
-  probeWebDavHeadChanges,
-  serializeWebDavDeviceHead,
-  sleepMs,
-  type WebDavHeadCacheEntry,
-  type WebDavRetryPolicy
-} from './webdavHeadsAndRetry';
-import {
-  WebDavBatchFileSchema,
-  WebDavSyncError,
-  WebDavVaultManifestSchema,
-  buildBasicAuthHeader,
-  type WebDavBatchFile,
-  type WebDavConnectionConfig,
-  type WebDavHttpResponse,
-  type WebDavHttpTransport,
-  type WebDavMethod,
-  type WebDavVaultManifest
-} from './webdavTypes';
-import {
-  WEBDAV_PROPFIND_XML_BODY,
-  compareWebDavBatchKeys,
-  formatWebDavBatchFilename,
-  isValidMultistatusXml,
-  normalizeWebDavEndpoint,
-  parseBatchKeyParts,
-  parseWebDavCursor,
-  parseWebDavMultistatusXml,
-  sanitizeWebDavDeviceId,
-  serializeWebDavCursor,
-  type NormalizedWebDavEndpoint,
-  type WebDavDeviceCursorMap
-} from './webdavXml';
+import { normalizeVaultKeyring, type DerivedVaultKeys, type VaultKeyringInput } from './e2ee';
+import { VAULT_CHECKPOINT_REL_PATH, mergeCheckpointWatermarks, parseAndDecryptCheckpoint, serializeEncryptedCheckpoint, type CompactCheckpointOptions, type VaultCheckpointFile } from './vaultCheckpoints';
+import { dedupeAndSequenceInboundOps, decryptVaultInboundOps, encryptVaultOutboundOps, extractMaxHlcWallMs, isBatchKeySkipped, packCasBlobForUpload, resolveCasBlobLookupNames, unpackAndVerifyCasBlobDownload, type BatchSkipSetInput } from './vaultCryptoHelpers';
+import { computeWebDavBackoffMs, isNutstoreWebDavUrl, probeWebDavHeadChanges, serializeWebDavDeviceHead, sleepMs, type WebDavHeadCacheEntry, type WebDavRetryPolicy } from './webdavHeadsAndRetry';
+import { WebDavBatchFileSchema, WebDavSyncError, WebDavVaultManifestSchema, buildBasicAuthHeader, type WebDavBatchFile, type WebDavConnectionConfig, type WebDavHttpResponse, type WebDavHttpTransport, type WebDavMethod, type WebDavVaultManifest } from './webdavTypes';
+import { WEBDAV_PROPFIND_XML_BODY, compareWebDavBatchKeys, formatWebDavBatchFilename, isValidMultistatusXml, normalizeWebDavEndpoint, parseBatchKeyParts, parseWebDavCursor, parseWebDavMultistatusXml, sanitizeWebDavDeviceId, serializeWebDavCursor, type NormalizedWebDavEndpoint, type WebDavDeviceCursorMap } from './webdavXml';
 
 export * from './webdavHeadsAndRetry';
 
@@ -79,7 +38,8 @@ function randomVaultId(): string {
 
 export interface WebDavVaultClientOptions extends WebDavConnectionConfig {
   transport: WebDavHttpTransport;
-  keys?: DerivedVaultKeys | null;
+  keys?: VaultKeyringInput;
+  previousKeys?: ReadonlyArray<DerivedVaultKeys>;
   opaqueE2eeBlobIds?: boolean;
   nowFn?: () => number;
   maxConcurrency?: number;
@@ -107,7 +67,7 @@ export class WebDavVaultClient {
   private readonly transport: WebDavHttpTransport;
   private readonly authHeader: string;
   private readonly timeoutMs: number;
-  private keys: DerivedVaultKeys | null;
+  private keys: VaultKeyringInput;
   private readonly opaqueE2eeBlobIds: boolean;
   private readonly nowFn: () => number;
   private readonly concurrency: number;
@@ -126,7 +86,7 @@ export class WebDavVaultClient {
     this.transport = opts.transport;
     this.authHeader = buildBasicAuthHeader(opts.username.trim(), opts.password);
     this.timeoutMs = opts.timeoutMs ?? 30_000;
-    this.keys = opts.keys ?? null;
+    this.keys = normalizeVaultKeyring(opts.keys ?? null, opts.previousKeys);
     this.opaqueE2eeBlobIds = opts.opaqueE2eeBlobIds ?? true;
     this.nowFn = opts.nowFn ?? Date.now;
     this.concurrency = Math.max(
@@ -136,12 +96,12 @@ export class WebDavVaultClient {
     this.retryPolicy = opts.retryPolicy;
   }
 
-  setVaultKeys(keys: DerivedVaultKeys | null): void {
-    this.keys = keys;
+  setVaultKeys(keys: VaultKeyringInput, previousKeys?: ReadonlyArray<DerivedVaultKeys>): void {
+    this.keys = normalizeVaultKeyring(keys, previousKeys);
   }
 
   getVaultKeys(): DerivedVaultKeys | null {
-    return this.keys;
+    return normalizeVaultKeyring(this.keys)?.primary ?? null;
   }
 
   private async send(
@@ -448,19 +408,57 @@ export class WebDavVaultClient {
     return { vaultId: manifest.vaultId, sanitizedDeviceId, batchKey, acceptedCount: ops.length };
   }
 
+  async readCheckpoint(): Promise<{ checkpoint: VaultCheckpointFile; plaintextOps: SyncPushOp[] } | null> {
+    const res = await this.send('GET', `${this.endpoint.vaultRootUrl}/${VAULT_CHECKPOINT_REL_PATH}`, { Accept: 'application/json' });
+    if (res.status === 404) return null;
+    if (res.status < 200 || res.status >= 300) {
+      throw new WebDavSyncError('WEBDAV_HTTP_ERROR', `读取 WebDAV 检查点失败（HTTP ${res.status}）`, res.status);
+    }
+    return parseAndDecryptCheckpoint(res.body, this.keys, 'WebDAV');
+  }
+
+  async writeCheckpoint(params: {
+    ops: readonly SyncPushOp[];
+    coveredThroughByDevice: WebDavDeviceCursorMap;
+    preferredVaultId?: string;
+    compactOptions?: CompactCheckpointOptions;
+  }): Promise<VaultCheckpointFile> {
+    const manifest = await this.ensureVaultInitialized(params.preferredVaultId);
+    await this.ensureCollection(`${this.endpoint.vaultRootUrl}/checkpoints`);
+    const { checkpoint, json } = await serializeEncryptedCheckpoint({
+      vaultId: manifest.vaultId,
+      coveredThroughByDevice: params.coveredThroughByDevice,
+      plaintextOps: params.ops,
+      keys: this.keys,
+      nowMs: this.nowFn(),
+      compactOptions: params.compactOptions
+    });
+    const putRes = await this.send(
+      'PUT',
+      `${this.endpoint.vaultRootUrl}/${VAULT_CHECKPOINT_REL_PATH}`,
+      { 'Content-Type': 'application/json; charset=utf-8' },
+      json
+    );
+    if (putRes.status < 200 || putRes.status >= 300) {
+      throw new WebDavSyncError('WEBDAV_HTTP_ERROR', `写入 WebDAV 检查点失败（HTTP ${putRes.status}）`, putRes.status);
+    }
+    return checkpoint;
+  }
+
   async pullOps(
     cursorInput: string | WebDavDeviceCursorMap | null | undefined,
     options?: {
       maxBatches?: number;
       baseSeq?: number;
       skipBatchKeys?: BatchSkipSetInput;
+      ignoreCheckpoint?: boolean;
     }
   ): Promise<WebDavPullBatchesResult> {
-    const prevCursor =
+    let prevCursor =
       typeof cursorInput === 'string' || cursorInput == null
         ? parseWebDavCursor(cursorInput)
         : { ...cursorInput };
-    const nextCursor: WebDavDeviceCursorMap = { ...prevCursor };
+    let nextCursor: WebDavDeviceCursorMap = { ...prevCursor };
 
     const manifest = this.cachedManifest ?? (await this.readManifest());
     if (!manifest) {
@@ -474,6 +472,16 @@ export class WebDavVaultClient {
       };
     }
 
+    const checkpointCollected: Array<{ op: SyncPushOp; createdAt: number }> = [];
+    if (Object.keys(prevCursor).length === 0 && !options?.ignoreCheckpoint) {
+      const cp = await this.readCheckpoint();
+      if (cp) {
+        prevCursor = mergeCheckpointWatermarks(prevCursor, cp.checkpoint.coveredThroughByDevice);
+        nextCursor = { ...prevCursor };
+        for (const op of cp.plaintextOps) checkpointCollected.push({ op, createdAt: cp.checkpoint.createdAt });
+      }
+    }
+
     const headProbe = await probeWebDavHeadChanges({
       vaultRootUrl: this.endpoint.vaultRootUrl,
       prevCursor,
@@ -481,6 +489,7 @@ export class WebDavVaultClient {
       send: (method, url, headers, body) => this.send(method, url, headers, body)
     });
     if (
+      checkpointCollected.length === 0 &&
       headProbe.supported &&
       !this.legacyHeadlessDevicesKnown &&
       this.idleFastPollsSinceFullScan < 8 &&
@@ -647,7 +656,7 @@ export class WebDavVaultClient {
       Array.from({ length: Math.min(this.concurrency, slice.length) }, () => worker())
     );
 
-    const rawCollected: Array<{ op: SyncPushOp; createdAt: number }> = [];
+    const rawCollected: Array<{ op: SyncPushOp; createdAt: number }> = [...checkpointCollected];
     for (const item of downloadedBatches) {
       const prev = nextCursor[item.ref.sanitizedDeviceId];
       if (!prev || compareWebDavBatchKeys(item.ref.batchKey, prev) > 0) {
@@ -672,25 +681,21 @@ export class WebDavVaultClient {
       ops,
       nextCursor,
       serializedCursor: serializeWebDavCursor(nextCursor),
-      fetchedBatches: slice.length,
+      fetchedBatches: slice.length + (checkpointCollected.length > 0 ? 1 : 0),
       hasMore
     };
   }
 
   async hasRemoteBlob(plainBlobId: string): Promise<boolean> {
-    const { primaryName, legacyPlainFallback } = await resolveCasBlobLookupNames(
+    const { primaryName, fallbackNames } = await resolveCasBlobLookupNames(
       plainBlobId,
       this.keys,
       this.opaqueE2eeBlobIds
     );
-    const res = await this.send('HEAD', `${this.endpoint.vaultRootUrl}/blobs/${primaryName}`);
-    if (res.status >= 200 && res.status < 300) return true;
-    if (res.status === 404 && legacyPlainFallback) {
-      const fb = await this.send(
-        'HEAD',
-        `${this.endpoint.vaultRootUrl}/blobs/${legacyPlainFallback}`
-      );
-      return fb.status >= 200 && fb.status < 300;
+    for (const candidateName of [primaryName, ...fallbackNames]) {
+      const res = await this.send('HEAD', `${this.endpoint.vaultRootUrl}/blobs/${candidateName}`);
+      if (res.status >= 200 && res.status < 300) return true;
+      if (res.status !== 404) break;
     }
     return false;
   }
@@ -725,16 +730,17 @@ export class WebDavVaultClient {
   }
 
   async downloadBlob(plainBlobId: string): Promise<Uint8Array | null> {
-    const { expectedSha, primaryName, legacyPlainFallback } = await resolveCasBlobLookupNames(
+    const { expectedSha, primaryName, fallbackNames } = await resolveCasBlobLookupNames(
       plainBlobId,
       this.keys,
       this.opaqueE2eeBlobIds
     );
-    let getRes = await this.send('GET', `${this.endpoint.vaultRootUrl}/blobs/${primaryName}`);
-    if (getRes.status === 404 && legacyPlainFallback) {
-      getRes = await this.send('GET', `${this.endpoint.vaultRootUrl}/blobs/${legacyPlainFallback}`);
+    let getRes: WebDavHttpResponse | null = null;
+    for (const candidateName of [primaryName, ...fallbackNames]) {
+      getRes = await this.send('GET', `${this.endpoint.vaultRootUrl}/blobs/${candidateName}`);
+      if (getRes.status !== 404) break;
     }
-    if (getRes.status === 404) return null;
+    if (!getRes || getRes.status === 404) return null;
     if (getRes.status < 200 || getRes.status >= 300) {
       throw new WebDavSyncError(
         'WEBDAV_HTTP_ERROR',

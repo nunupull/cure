@@ -3,11 +3,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import * as Y from 'yjs';
 import {
   HlcClock,
   assembleManuscriptMarkdown,
   buildBacklinksIndex,
   buildFtsMatchQuery,
+  createAcademicYjsCodec,
   extractTitleFromMarkdown,
   generateKeyBetween,
   markdownToPlainText,
@@ -22,7 +24,8 @@ import {
   type Placement,
   type Thread
 } from '@cure/core';
-import { buildMarkdownYjsUpdate } from '../../../apps/desktop/src/main/yjsReconcile.ts';
+
+const academicYjs = createAcademicYjsCodec(Y);
 
 export function candidateUserDataDirs(): string[] {
   const dirs: string[] = [];
@@ -232,12 +235,15 @@ export function createHeadlessSqliteAdapter(dbPath: string): { adapter: Operatio
   };
 
   const appendCausalYjsUpdate = (leafId: string, nextMarkdown: string, now: number): void => {
-    const existing: Uint8Array[] = [];
     const snap = db
       .prepare('SELECT snapshot_blob FROM yjs_snapshots WHERE leaf_id = ?')
       .get(leafId) as { snapshot_blob?: Uint8Array } | undefined;
-    if (snap?.snapshot_blob) existing.push(new Uint8Array(snap.snapshot_blob));
+    const snapshot =
+      snap?.snapshot_blob && snap.snapshot_blob.byteLength > 0
+        ? new Uint8Array(snap.snapshot_blob)
+        : null;
 
+    const existing: Uint8Array[] = [];
     const rows = db
       .prepare('SELECT update_blob FROM yjs_updates WHERE leaf_id = ? ORDER BY id ASC')
       .all(leafId) as Array<{ update_blob: Uint8Array }>;
@@ -245,7 +251,10 @@ export function createHeadlessSqliteAdapter(dbPath: string): { adapter: Operatio
       if (row.update_blob) existing.push(new Uint8Array(row.update_blob));
     }
 
-    const delta = buildMarkdownYjsUpdate(existing, nextMarkdown);
+    const delta = academicYjs.buildMarkdownYjsUpdate(existing, nextMarkdown, {
+      snapshot,
+      origin: 'cure-cli'
+    });
     const clientOpId = crypto.randomUUID();
     const hlc = clock.tick();
     db.prepare(

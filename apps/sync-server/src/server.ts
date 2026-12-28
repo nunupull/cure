@@ -10,9 +10,18 @@ import rateLimit from '@fastify/rate-limit';
 import websocket from '@fastify/websocket';
 import { SignJWT, jwtVerify } from 'jose';
 import { z } from 'zod';
-import { AuthLoginRequestSchema, PushRequestSchema } from '@cure/sync-protocol';
+import {
+  AuthChangePasswordRequestSchema,
+  AuthLoginRequestSchema,
+  PushRequestSchema
+} from '@cure/sync-protocol';
 import { hashPassword, openServerDb, safeBlobPath, sha256Hex, verifyPassword } from './db.ts';
 import { presignS3Url, type S3Config } from './s3.ts';
+
+export function redactSensitiveUrl(rawUrl: string): string {
+  if (!rawUrl) return '';
+  return rawUrl.replace(/([?&]token=)[^&\s#]+/gi, '$1[REDACTED]');
+}
 
 interface WsLike {
   readyState: number;
@@ -31,6 +40,9 @@ export interface ServerConfig {
   version?: string;
   s3?: S3Config | null;
   mobileDistDir?: string | null;
+  trustProxy?: boolean | string | string[];
+  authRateLimitMax?: number;
+  logger?: boolean | { stream?: NodeJS.WritableStream };
 }
 
 function readSyncServerPackageVersion(): string {
@@ -70,13 +82,37 @@ interface JwtClaims {
 
 const ACCESS_TTL_SEC = 15 * 60;
 const REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const STALE_TOKEN_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 export async function createSyncServer(cfg: ServerConfig) {
-  const { db, blobsDir, transaction } = openServerDb(cfg.dataDir);
+  const { db, blobsDir, transaction, checkpointAndClose } = openServerDb(cfg.dataDir);
   const secretKey = new TextEncoder().encode(cfg.jwtSecret);
+  const pinoSerializers = {
+    req(request: FastifyRequest) {
+      return {
+        method: request.method,
+        url: redactSensitiveUrl(request.url ?? ''),
+        host: request.headers.host,
+        remoteAddress: request.ip,
+        remotePort: request.socket?.remotePort
+      };
+    }
+  };
+  const loggerOpt =
+    cfg.logger === false
+      ? false
+      : typeof cfg.logger === 'object' && cfg.logger?.stream
+        ? { stream: cfg.logger.stream, serializers: pinoSerializers }
+        : { serializers: pinoSerializers };
+
   const app = Fastify({
-    logger: true,
+    logger: loggerOpt,
+    trustProxy: cfg.trustProxy ?? false,
     bodyLimit: 16 * 1024 * 1024 // 16 MiB per push batch
+  });
+
+  app.addHook('onClose', async () => {
+    checkpointAndClose();
   });
 
   await app.register(helmet, { contentSecurityPolicy: false });
@@ -87,6 +123,26 @@ export async function createSyncServer(cfg: ServerConfig) {
   });
   await app.register(rateLimit, { max: 300, timeWindow: '1 minute' });
   await app.register(websocket);
+
+  const authRouteRateLimit = {
+    config: {
+      rateLimit: {
+        max: Math.max(1, cfg.authRateLimitMax ?? 8),
+        timeWindow: '1 minute'
+      }
+    }
+  };
+
+  const pruneStaleRefreshTokens = (now = Date.now()): void => {
+    const cutoff = now - STALE_TOKEN_RETENTION_MS;
+    db.prepare(
+      `DELETE FROM refresh_tokens
+        WHERE expires_at <= ?
+           OR (revoked_at IS NOT NULL AND revoked_at <= ?)
+           OR (consumed_at IS NOT NULL AND consumed_at <= ?)`
+    ).run(now, cutoff, cutoff);
+  };
+  pruneStaleRefreshTokens();
 
   // Raw binary body parser for CAS blob uploads
   app.addContentTypeParser('application/octet-stream', (_req, payload, done) => {
@@ -193,7 +249,7 @@ export async function createSyncServer(cfg: ServerConfig) {
     time: Date.now()
   }));
 
-  app.post('/v1/auth/register', async (req, reply) => {
+  app.post('/v1/auth/register', authRouteRateLimit, async (req, reply) => {
     const userCount = (db.prepare('SELECT COUNT(*) AS cnt FROM users').get() as { cnt: number }).cnt;
     if (!cfg.allowSignup && userCount > 0) {
       return reply.code(403).send({ error: 'signup_disabled' });
@@ -228,7 +284,8 @@ export async function createSyncServer(cfg: ServerConfig) {
     return { ...tokens, user: { id: userId, username }, defaultVaultId: vaultId };
   });
 
-  app.post('/v1/auth/login', async (req, reply) => {
+  app.post('/v1/auth/login', authRouteRateLimit, async (req, reply) => {
+    pruneStaleRefreshTokens();
     const parsed = AuthLoginRequestSchema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
     const { username, password, deviceId, deviceName } = parsed.data;
@@ -254,6 +311,7 @@ export async function createSyncServer(cfg: ServerConfig) {
   });
 
   app.post('/v1/auth/refresh', async (req, reply) => {
+    pruneStaleRefreshTokens();
     const parsed = z.object({ refreshToken: z.string().min(16) }).safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
     const hash = sha256Hex(parsed.data.refreshToken);
@@ -312,6 +370,53 @@ export async function createSyncServer(cfg: ServerConfig) {
       );
     }
     return { ok: true };
+  });
+
+  app.post('/v1/auth/password', authRouteRateLimit, async (req, reply) => {
+    const auth = await requireAuth(req);
+    if (!auth) return reply.code(401).send({ error: 'unauthorized' });
+    const parsed = AuthChangePasswordRequestSchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
+
+    const { currentPassword, newPassword } = parsed.data;
+    const user = db
+      .prepare('SELECT id, username, password_salt, password_hash FROM users WHERE id = ?')
+      .get(auth.sub) as
+      | { id: string; username: string; password_salt: string; password_hash: string }
+      | undefined;
+    if (!user || !verifyPassword(currentPassword, user.password_salt, user.password_hash)) {
+      return reply.code(401).send({ error: 'invalid_current_password' });
+    }
+
+    const { salt, hash } = hashPassword(newPassword);
+    const now = Date.now();
+    transaction(() => {
+      db.prepare('UPDATE users SET password_salt = ?, password_hash = ? WHERE id = ?').run(salt, hash, user.id);
+      db.prepare('UPDATE refresh_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(
+        now,
+        user.id
+      );
+    });
+
+    for (const [vaultId, set] of subscribers) {
+      for (const entry of [...set]) {
+        if (entry.userId === user.id && entry.deviceId !== auth.did) {
+          set.delete(entry);
+          try {
+            entry.socket.close(4001, 'password_changed');
+          } catch {
+            // ignore closed socket
+          }
+        }
+      }
+      if (set.size === 0) subscribers.delete(vaultId);
+    }
+
+    const vault = db
+      .prepare('SELECT id FROM vaults WHERE owner_user_id = ? ORDER BY created_at ASC LIMIT 1')
+      .get(user.id) as { id: string };
+    const tokens = await issueTokens(user.id, user.username, auth.did);
+    return { ok: true, ...tokens, user: { id: user.id, username: user.username }, defaultVaultId: vault.id };
   });
 
   app.get('/v1/devices', async (req, reply) => {

@@ -5,9 +5,77 @@
  * - Cross-page partial-entity staging (`staged_remote_fields`) & CRDT Yjs reconciliation (`applyRemoteOpsInDb` / ADR-0002)
  */
 
-import { HlcClock, markdownToPlainText, tokenizeForFts } from '@cure/core';
+import * as Y from 'yjs';
+import { createAcademicYjsCodec, HlcClock, markdownToPlainText, tokenizeForFts } from '@cure/core';
 import type { SqlitePool } from './db/pool';
-import { reconcileYjsUpdatesToMarkdown } from './yjsReconcile';
+
+const academicYjs = createAcademicYjsCodec(Y);
+export const YJS_SNAPSHOT_COMPACT_THRESHOLD = 64;
+const CLOCK_QUERY_CHUNK_SIZE = 400;
+
+export async function loadLeafYjsChunksInDb(
+  db: SqlitePool,
+  leafId: string
+): Promise<{
+  snapshot: Uint8Array | null;
+  updates: Uint8Array[];
+  updateCount: number;
+  maxUpdateId: number;
+}> {
+  const [snapRows, updRows] = await Promise.all([
+    db.queryOnWriter<{ snapshot_blob: Uint8Array }>(
+      'SELECT snapshot_blob FROM yjs_snapshots WHERE leaf_id = ?',
+      [leafId]
+    ),
+    db.queryOnWriter<{ id: number; update_blob: Uint8Array }>(
+      'SELECT id, update_blob FROM yjs_updates WHERE leaf_id = ? ORDER BY id ASC',
+      [leafId]
+    )
+  ]);
+  const snapshot =
+    snapRows[0]?.snapshot_blob && snapRows[0].snapshot_blob.byteLength > 0
+      ? new Uint8Array(snapRows[0].snapshot_blob)
+      : null;
+  const updates: Uint8Array[] = [];
+  let maxUpdateId = 0;
+  for (const r of updRows) {
+    if (r.update_blob && r.update_blob.byteLength > 0) {
+      updates.push(new Uint8Array(r.update_blob));
+    }
+    if (Number(r.id) > maxUpdateId) maxUpdateId = Number(r.id);
+  }
+  return { snapshot, updates, updateCount: updRows.length, maxUpdateId };
+}
+
+export async function compactLeafYjsUpdatesInDb(
+  db: SqlitePool,
+  leafId: string,
+  threshold = YJS_SNAPSHOT_COMPACT_THRESHOLD
+): Promise<{ compacted: boolean; mergedCount: number }> {
+  const { snapshot, updates, updateCount, maxUpdateId } = await loadLeafYjsChunksInDb(db, leafId);
+  if (updateCount <= Math.max(1, threshold)) {
+    return { compacted: false, mergedCount: 0 };
+  }
+  const mergedBlob = academicYjs.compactYjsUpdates(snapshot, updates);
+  if (!mergedBlob) return { compacted: false, mergedCount: 0 };
+  const stateVector = Y.encodeStateVectorFromUpdate(mergedBlob);
+  await db.execute([
+    {
+      sql: `INSERT INTO yjs_snapshots(leaf_id, snapshot_blob, state_vector, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(leaf_id) DO UPDATE SET
+              snapshot_blob = excluded.snapshot_blob,
+              state_vector = excluded.state_vector,
+              updated_at = excluded.updated_at`,
+      params: [leafId, Buffer.from(mergedBlob), Buffer.from(stateVector), Date.now()]
+    },
+    {
+      sql: 'DELETE FROM yjs_updates WHERE leaf_id = ? AND id <= ?',
+      params: [leafId, maxUpdateId]
+    }
+  ]);
+  return { compacted: true, mergedCount: updateCount };
+}
 
 export interface IncomingRemoteOp {
   clientOpId: string;
@@ -241,21 +309,47 @@ export async function applyRemoteOpsInDb(
   mainClock: HlcClock,
   ops: IncomingRemoteOp[]
 ): Promise<{ applied: number }> {
-  const [clockRows, stagedRows] = await Promise.all([
-    db.queryOnWriter<{
-      entity_type: string;
-      entity_id: string;
-      field: string;
-      hlc: string;
-    }>('SELECT entity_type, entity_id, field, hlc FROM field_clocks'),
-    db.queryOnWriter<{
-      entity_type: string;
-      entity_id: string;
-      field: string;
-      hlc: string;
-      value_json: string;
-    }>('SELECT entity_type, entity_id, field, hlc, value_json FROM staged_remote_fields')
-  ]);
+  const stagedRows = await db.queryOnWriter<{
+    entity_type: string;
+    entity_id: string;
+    field: string;
+    hlc: string;
+    value_json: string;
+  }>('SELECT entity_type, entity_id, field, hlc, value_json FROM staged_remote_fields');
+
+  const idsByType = new Map<string, Set<string>>();
+  const trackEntity = (entityType: string, entityId: string): void => {
+    if (!entityType || !entityId) return;
+    let set = idsByType.get(entityType);
+    if (!set) {
+      set = new Set();
+      idsByType.set(entityType, set);
+    }
+    set.add(entityId);
+  };
+  for (const sr of stagedRows) trackEntity(sr.entity_type, sr.entity_id);
+  for (const op of ops) {
+    if (op.kind === 'field') trackEntity(op.entityType, op.entityId);
+  }
+
+  const clockRows: Array<{ entity_type: string; entity_id: string; field: string; hlc: string }> = [];
+  for (const [entityType, idSet] of idsByType) {
+    const ids = [...idSet];
+    for (let offset = 0; offset < ids.length; offset += CLOCK_QUERY_CHUNK_SIZE) {
+      const slice = ids.slice(offset, offset + CLOCK_QUERY_CHUNK_SIZE);
+      const placeholders = slice.map(() => '?').join(',');
+      const batchRows = await db.queryOnWriter<{
+        entity_type: string;
+        entity_id: string;
+        field: string;
+        hlc: string;
+      }>(
+        `SELECT entity_type, entity_id, field, hlc FROM field_clocks WHERE entity_type = ? AND entity_id IN (${placeholders})`,
+        [entityType, ...slice]
+      );
+      for (const r of batchRows) clockRows.push(r);
+    }
+  }
   const clocks = new Map(clockRows.map((r) => [`${r.entity_type}:${r.entity_id}:${r.field}`, r.hlc]));
 
   const pendingByEntity = new Map<
@@ -468,7 +562,16 @@ export async function applyRemoteOpsInDb(
           );
           let existingWins = false;
           for (const c of conflictRows) {
-            const cHlc = clocks.get(`leaf:${c.id}:daybookDate`) ?? '';
+            const cKey = `leaf:${c.id}:daybookDate`;
+            let cHlc = clocks.get(cKey);
+            if (cHlc === undefined) {
+              const cRows = await db.queryOnWriter<{ hlc: string }>(
+                "SELECT hlc FROM field_clocks WHERE entity_type = 'leaf' AND entity_id = ? AND field = 'daybookDate' LIMIT 1",
+                [c.id]
+              );
+              cHlc = cRows[0]?.hlc ?? '';
+              clocks.set(cKey, cHlc);
+            }
             if (cHlc > entry.hlc || (cHlc === entry.hlc && c.id > bucket.id)) {
               existingWins = true;
               break;
@@ -510,19 +613,43 @@ export async function applyRemoteOpsInDb(
   const appliedLeafSet = new Set<string>(appliedLeafIds);
   if (reconcileCandidates.size > 0) {
     const yjsStmts: Array<{ sql: string; params: unknown[] }> = [];
+    const compactTargets: Array<{
+      leafId: string;
+      snapshot: Uint8Array | null;
+      updates: Uint8Array[];
+      maxUpdateId: number;
+    }> = [];
     for (const lid of reconcileCandidates) {
-      const updRows = await db.queryOnWriter<{ update_blob: Uint8Array }>(
-        'SELECT update_blob FROM yjs_updates WHERE leaf_id = ? ORDER BY id ASC',
-        [lid]
+      const { snapshot, updates, updateCount, maxUpdateId } = await loadLeafYjsChunksInDb(db, lid);
+      if (!snapshot && updates.length === 0) continue;
+      const reconciled = academicYjs.reconcileYjsUpdatesToMarkdown(updates, snapshot);
+      if (reconciled) {
+        yjsStmts.push({
+          sql: 'UPDATE leaves SET content_md = ?, plain_text = ?, updated_at = ? WHERE id = ?',
+          params: [reconciled.contentMd, reconciled.plainText, Date.now(), lid]
+        });
+        appliedLeafSet.add(lid);
+      }
+      if (updateCount > YJS_SNAPSHOT_COMPACT_THRESHOLD) {
+        compactTargets.push({ leafId: lid, snapshot, updates, maxUpdateId });
+      }
+    }
+    for (const ct of compactTargets) {
+      const mergedBlob = academicYjs.compactYjsUpdates(ct.snapshot, ct.updates);
+      if (!mergedBlob) continue;
+      const stateVector = Y.encodeStateVectorFromUpdate(mergedBlob);
+      yjsStmts.push(
+        {
+          sql: `INSERT INTO yjs_snapshots(leaf_id, snapshot_blob, state_vector, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(leaf_id) DO UPDATE SET
+                  snapshot_blob = excluded.snapshot_blob,
+                  state_vector = excluded.state_vector,
+                  updated_at = excluded.updated_at`,
+          params: [ct.leafId, Buffer.from(mergedBlob), Buffer.from(stateVector), Date.now()]
+        },
+        { sql: 'DELETE FROM yjs_updates WHERE leaf_id = ? AND id <= ?', params: [ct.leafId, ct.maxUpdateId] }
       );
-      if (updRows.length === 0) continue;
-      const reconciled = reconcileYjsUpdatesToMarkdown(updRows.map((r) => new Uint8Array(r.update_blob)));
-      if (!reconciled) continue;
-      yjsStmts.push({
-        sql: 'UPDATE leaves SET content_md = ?, plain_text = ?, updated_at = ? WHERE id = ?',
-        params: [reconciled.contentMd, reconciled.plainText, Date.now(), lid]
-      });
-      appliedLeafSet.add(lid);
     }
     if (yjsStmts.length > 0) await db.execute(yjsStmts);
   }

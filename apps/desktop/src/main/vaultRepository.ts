@@ -74,10 +74,16 @@ export function mapLeafRow(r: Record<string, unknown>): Leaf {
 }
 
 export function groupYjsRows(
-  yjsRows: Array<{ leaf_id: string; update_blob: Uint8Array }>
+  yjsRows: Array<{ leaf_id: string; update_blob: Uint8Array }>,
+  snapRows: Array<{ leaf_id: string; snapshot_blob: Uint8Array }> = []
 ): Record<string, string> {
   const grouped = new Map<string, string[]>();
+  for (const s of snapRows) {
+    if (!s.snapshot_blob || s.snapshot_blob.byteLength === 0) continue;
+    grouped.set(s.leaf_id, [Buffer.from(s.snapshot_blob).toString('base64')]);
+  }
   for (const row of yjsRows) {
+    if (!row.update_blob || row.update_blob.byteLength === 0) continue;
     const b64 = Buffer.from(row.update_blob).toString('base64');
     const list = grouped.get(row.leaf_id);
     if (list) list.push(b64);
@@ -168,7 +174,8 @@ export async function loadVaultSnapshot(db: SqlitePool): Promise<VaultSnapshot> 
     sourceRows,
     annotationRows,
     inkRows,
-    yjsRows
+    yjsRows,
+    snapRows
   ] = await Promise.all([
     db.queryOnWriter<{ key: string; value: string }>('SELECT key, value FROM vault_meta'),
     db.queryOnWriter<Record<string, unknown>>('SELECT * FROM leaves'),
@@ -182,6 +189,9 @@ export async function loadVaultSnapshot(db: SqlitePool): Promise<VaultSnapshot> 
     db.queryOnWriter<Record<string, unknown>>('SELECT * FROM ink_strokes'),
     db.queryOnWriter<{ leaf_id: string; update_blob: Uint8Array }>(
       'SELECT leaf_id, update_blob FROM yjs_updates ORDER BY id ASC'
+    ),
+    db.queryOnWriter<{ leaf_id: string; snapshot_blob: Uint8Array }>(
+      'SELECT leaf_id, snapshot_blob FROM yjs_snapshots'
     )
   ]);
 
@@ -248,7 +258,7 @@ export async function loadVaultSnapshot(db: SqlitePool): Promise<VaultSnapshot> 
     deletedAtHlc: r.deleted_at_hlc ? String(r.deleted_at_hlc) : null
   }));
   const blobs: BlobMeta[] = blobRows.map(mapBlobRow);
-  const yjsStates = groupYjsRows(yjsRows);
+  const yjsStates = groupYjsRows(yjsRows, snapRows);
   const sources: Source[] = sourceRows.map((r) => mapSourceRow(r, false));
   const annotations: Annotation[] = annotationRows.map((r) => mapAnnotationRow(r, false));
   const inkStrokes: InkStroke[] = inkRows.map((r) => ({
@@ -266,7 +276,7 @@ export async function loadVaultSnapshot(db: SqlitePool): Promise<VaultSnapshot> 
 }
 
 export async function loadDeskSlice(db: SqlitePool, deskId: string): Promise<DeskBundleSlice> {
-  const [folioRows, placeRows, threadRows, inkRows, leafRows, yjsRows] = await Promise.all([
+  const [folioRows, placeRows, threadRows, inkRows, leafRows, yjsRows, snapRows] = await Promise.all([
     db.queryOnWriter<Record<string, unknown>>(
       'SELECT * FROM folios WHERE desk_id = ? AND deleted_at_hlc IS NULL',
       [deskId]
@@ -293,6 +303,11 @@ export async function loadDeskSlice(db: SqlitePool, deskId: string): Promise<Des
       `SELECT leaf_id, update_blob FROM yjs_updates
         WHERE leaf_id IN (SELECT leaf_id FROM placements WHERE desk_id = ? AND deleted_at_hlc IS NULL)
         ORDER BY id ASC`,
+      [deskId]
+    ),
+    db.queryOnWriter<{ leaf_id: string; snapshot_blob: Uint8Array }>(
+      `SELECT leaf_id, snapshot_blob FROM yjs_snapshots
+        WHERE leaf_id IN (SELECT leaf_id FROM placements WHERE desk_id = ? AND deleted_at_hlc IS NULL)`,
       [deskId]
     )
   ]);
@@ -360,7 +375,7 @@ export async function loadDeskSlice(db: SqlitePool, deskId: string): Promise<Des
       deletedAtHlc: null
     })),
     leaves: leafRows.map(mapLeafRow),
-    yjsStates: groupYjsRows(yjsRows)
+    yjsStates: groupYjsRows(yjsRows, snapRows)
   };
 }
 

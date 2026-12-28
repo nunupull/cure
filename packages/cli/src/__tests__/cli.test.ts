@@ -3,20 +3,24 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import * as Y from 'yjs';
 import { afterEach, describe, expect, it } from 'vitest';
-import { buildSubDeskPortalWidgetData } from '@cure/core';
+import { buildSubDeskPortalWidgetData, createAcademicYjsCodec } from '@cure/core';
 import { recordLeafRevision } from '../../../../apps/desktop/src/main/leafHistory.ts';
-import {
-  buildMarkdownYjsUpdate,
-  reconcileYjsUpdatesToMarkdown
-} from '../../../../apps/desktop/src/main/yjsReconcile.ts';
 import {
   ensureCliSqliteSchema,
   runCliBackup,
   runCliExportDesk,
+  runCliGarbageCollectBlobs,
   runCliImportFolder,
   runCliVerifyBackup
 } from '../maintenanceCommands.ts';
+
+const academicYjs = createAcademicYjsCodec(Y);
+const buildMarkdownYjsUpdate = (existing: ReadonlyArray<Uint8Array>, md: string) =>
+  academicYjs.buildMarkdownYjsUpdate(existing, md);
+const reconcileYjsUpdatesToMarkdown = (updates: ReadonlyArray<Uint8Array>) =>
+  academicYjs.reconcileYjsUpdatesToMarkdown(updates);
 import { handleMcpMessage, readCliPackageVersion } from '../mcp.ts';
 import { createHeadlessSqliteAdapter } from '../sqliteAdapter.ts';
 
@@ -274,5 +278,23 @@ tags: [实证/设计]
     rawBak[Math.floor(rawBak.length / 2)]! ^= 0xff;
     fs.writeFileSync(corruptedPath, rawBak);
     await expect(runCliVerifyBackup({ archivePath: corruptedPath })).rejects.toThrow();
+
+    // 4) `cure gc` (dryRun -> --apply) reclaims unreferenced orphan CAS blob while keeping imported plot.png
+    const orphanBytes = Buffer.from('unreferenced-cli-orphan-blob');
+    const orphanSha = crypto.createHash('sha256').update(orphanBytes).digest('hex');
+    const orphanDiskPath = path.join(vaultDir, 'blobs', orphanSha);
+    fs.writeFileSync(orphanDiskPath, orphanBytes);
+
+    const gcPreview = await runCliGarbageCollectBlobs({ dbPath, apply: false });
+    expect(gcPreview.dryRun).toBe(true);
+    expect(gcPreview.orphanCount).toBe(1);
+    expect(gcPreview.deletedCount).toBe(0);
+    expect(fs.existsSync(orphanDiskPath)).toBe(true);
+
+    const gcApplied = await runCliGarbageCollectBlobs({ dbPath, apply: true });
+    expect(gcApplied.dryRun).toBe(false);
+    expect(gcApplied.deletedCount).toBe(1);
+    expect(fs.existsSync(orphanDiskPath)).toBe(false);
+    expect(fs.readdirSync(path.join(vaultDir, 'blobs'))).toHaveLength(1); // live plot.png kept!
   });
 });

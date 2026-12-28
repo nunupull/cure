@@ -2,10 +2,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Writable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import { VaultStreamClient, diagnoseCureSyncServer, type VaultStreamSeqEvent } from '@cure/sync-protocol';
 import { parseS3ConfigFromEnv, presignS3Url, type S3Config } from '../s3.ts';
-import { createSyncServer } from '../server.ts';
+import { createSyncServer, redactSensitiveUrl } from '../server.ts';
 
 describe('@cure/sync-server end-to-end HTTP', { timeout: 25_000 }, () => {
   const tmpDirs: string[] = [];
@@ -677,6 +678,147 @@ describe('@cure/sync-server end-to-end HTTP', { timeout: 25_000 }, () => {
       expect(events[events.length - 1]).toEqual({ vaultId: defaultVaultId, latestSeq: 1 });
     } finally {
       client?.stop();
+      openApps.delete(app);
+      await app.close();
+    }
+  });
+
+  it('redacts ?token= from Pino logs, enforces route-level login brute-force rate limits behind X-Forwarded-For, and rotates passwords via POST /v1/auth/password (v0.6.0)', async () => {
+    expect(redactSensitiveUrl('/v1/ws?vaultId=v1&token=eyJhbGciOiJIUzI1NiJ9.secret&foo=1')).toBe(
+      '/v1/ws?vaultId=v1&token=[REDACTED]&foo=1'
+    );
+
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cure-sync-v060-sec-'));
+    tmpDirs.push(dataDir);
+    const logLines: string[] = [];
+    const logStream = new Writable({
+      write(chunk, _enc, cb) {
+        logLines.push(Buffer.from(chunk).toString('utf8'));
+        cb();
+      }
+    });
+
+    const app = await createSyncServer({
+      port: 0,
+      host: '127.0.0.1',
+      dataDir,
+      jwtSecret: 'test-secret-key-at-least-32-chars-long-v060-sec',
+      allowSignup: true,
+      corsOrigin: true,
+      maxBlobBytes: 1024 * 1024,
+      trustProxy: true,
+      authRateLimitMax: 3,
+      logger: { stream: logStream }
+    });
+    openApps.add(app);
+
+    try {
+      // 1) Register user + login a second device
+      const reg = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/register',
+        headers: { 'x-forwarded-for': '198.51.100.10' },
+        payload: { username: 'secuser', password: 'old-password-1234', deviceId: 'dev-sec-1', deviceName: 'PC' }
+      });
+      expect(reg.statusCode).toBe(200);
+      const { accessToken, defaultVaultId } = reg.json() as {
+        accessToken: string;
+        defaultVaultId: string;
+      };
+
+      const dev2Login = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/login',
+        headers: { 'x-forwarded-for': '198.51.100.11' },
+        payload: { username: 'secuser', password: 'old-password-1234', deviceId: 'dev-sec-2', deviceName: 'Phone' }
+      });
+      expect(dev2Login.statusCode).toBe(200);
+      const dev2Refresh = (dev2Login.json() as { refreshToken: string }).refreshToken;
+
+      // 2) Query-authenticated blob request MUST NOT leak raw accessToken into Pino logs!
+      const blobId = 'a'.repeat(64);
+      const blobGet = await app.inject({
+        method: 'GET',
+        url: `/v1/vaults/${defaultVaultId}/blobs/${blobId}?token=${encodeURIComponent(accessToken)}`
+      });
+      expect(blobGet.statusCode).toBe(404);
+      const fullLogOutput = logLines.join('');
+      expect(fullLogOutput).toContain('token=[REDACTED]');
+      expect(fullLogOutput).not.toContain(accessToken);
+
+      // 3) Password rotation: wrong currentPassword -> 401; valid currentPassword -> rotates hash & revokes other sessions
+      const wrongPw = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/password',
+        headers: { authorization: `Bearer ${accessToken}`, 'x-forwarded-for': '198.51.100.10' },
+        payload: { currentPassword: 'wrong-password-999', newPassword: 'new-password-5678' }
+      });
+      expect(wrongPw.statusCode).toBe(401);
+      expect(wrongPw.json().error).toBe('invalid_current_password');
+
+      const rotated = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/password',
+        headers: { authorization: `Bearer ${accessToken}`, 'x-forwarded-for': '198.51.100.10' },
+        payload: { currentPassword: 'old-password-1234', newPassword: 'new-password-5678' }
+      });
+      expect(rotated.statusCode).toBe(200);
+      const rotatedJson = rotated.json() as { ok: boolean; accessToken: string; refreshToken: string };
+      expect(rotatedJson.ok).toBe(true);
+      expect(rotatedJson.accessToken.length).toBeGreaterThan(20);
+
+      // dev-2's old refresh token is now revoked!
+      const dev2RefreshAfter = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/refresh',
+        payload: { refreshToken: dev2Refresh }
+      });
+      expect(dev2RefreshAfter.statusCode).toBe(401);
+
+      // Old password fails login, new password succeeds from a fresh proxy IP
+      const oldLogin = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/login',
+        headers: { 'x-forwarded-for': '198.51.100.25' },
+        payload: { username: 'secuser', password: 'old-password-1234', deviceId: 'dev-sec-2', deviceName: 'Phone' }
+      });
+      expect(oldLogin.statusCode).toBe(401);
+
+      const newLogin = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/login',
+        headers: { 'x-forwarded-for': '198.51.100.26' },
+        payload: { username: 'secuser', password: 'new-password-5678', deviceId: 'dev-sec-2', deviceName: 'Phone' }
+      });
+      expect(newLogin.statusCode).toBe(200);
+
+      // 4) Brute-force login attacks from attacker IP `203.0.113.99` hit 429 after `authRateLimitMax` (3) attempts,
+      // while legitimate IP `198.51.100.77` remains unaffected (`trustProxy: true` verified)!
+      for (let i = 0; i < 3; i++) {
+        const attempt = await app.inject({
+          method: 'POST',
+          url: '/v1/auth/login',
+          headers: { 'x-forwarded-for': '203.0.113.99' },
+          payload: { username: 'secuser', password: `guess-password-${i}`, deviceId: 'attacker', deviceName: 'Bot' }
+        });
+        expect(attempt.statusCode).toBe(401);
+      }
+      const throttled = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/login',
+        headers: { 'x-forwarded-for': '203.0.113.99' },
+        payload: { username: 'secuser', password: 'new-password-5678', deviceId: 'attacker', deviceName: 'Bot' }
+      });
+      expect(throttled.statusCode).toBe(429);
+
+      const legitOtherIp = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/login',
+        headers: { 'x-forwarded-for': '198.51.100.77' },
+        payload: { username: 'secuser', password: 'new-password-5678', deviceId: 'dev-sec-3', deviceName: 'Tablet' }
+      });
+      expect(legitOtherIp.statusCode).toBe(200);
+    } finally {
       openApps.delete(app);
       await app.close();
     }

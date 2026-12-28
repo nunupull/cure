@@ -25,6 +25,13 @@ if (!process.env.CURE_JWT_SECRET) {
 const allowSignup = process.env.CURE_ALLOW_SIGNUP !== 'false';
 const corsOrigin = process.env.CURE_CORS_ORIGIN ? process.env.CURE_CORS_ORIGIN : true;
 const maxBlobBytes = Number.parseInt(process.env.CURE_MAX_BLOB_BYTES ?? String(256 * 1024 * 1024), 10);
+const rawTrustProxy = (process.env.CURE_TRUST_PROXY ?? '').trim();
+const trustProxy: boolean | string =
+  rawTrustProxy === '1' || rawTrustProxy.toLowerCase() === 'true'
+    ? true
+    : rawTrustProxy === '' || rawTrustProxy === '0' || rawTrustProxy.toLowerCase() === 'false'
+      ? false
+      : rawTrustProxy;
 const s3 = parseS3ConfigFromEnv(process.env);
 
 const server = await createSyncServer({
@@ -35,14 +42,18 @@ const server = await createSyncServer({
   allowSignup,
   corsOrigin,
   maxBlobBytes,
+  trustProxy,
   s3,
   mobileDistDir
 });
 
 await server.listen({ port, host });
 
+let shuttingDown = false;
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     void server.close().finally(() => process.exit(0));
   });
 }
