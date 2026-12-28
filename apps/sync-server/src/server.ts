@@ -17,6 +17,7 @@ import {
 } from '@cure/sync-protocol';
 import { hashPassword, openServerDb, safeBlobPath, sha256Hex, verifyPassword } from './db.ts';
 import { presignS3Url, type S3Config } from './s3.ts';
+import { getVaultServerStats } from './serverOps.ts';
 
 export function redactSensitiveUrl(rawUrl: string): string {
   if (!rawUrl) return '';
@@ -125,21 +126,13 @@ export async function createSyncServer(cfg: ServerConfig) {
   await app.register(websocket);
 
   const authRouteRateLimit = {
-    config: {
-      rateLimit: {
-        max: Math.max(1, cfg.authRateLimitMax ?? 8),
-        timeWindow: '1 minute'
-      }
-    }
+    config: { rateLimit: { max: Math.max(1, cfg.authRateLimitMax ?? 8), timeWindow: '1 minute' } }
   };
 
   const pruneStaleRefreshTokens = (now = Date.now()): void => {
     const cutoff = now - STALE_TOKEN_RETENTION_MS;
     db.prepare(
-      `DELETE FROM refresh_tokens
-        WHERE expires_at <= ?
-           OR (revoked_at IS NOT NULL AND revoked_at <= ?)
-           OR (consumed_at IS NOT NULL AND consumed_at <= ?)`
+      `DELETE FROM refresh_tokens WHERE expires_at <= ? OR (revoked_at IS NOT NULL AND revoked_at <= ?) OR (consumed_at IS NOT NULL AND consumed_at <= ?)`
     ).run(now, cutoff, cutoff);
   };
   pruneStaleRefreshTokens();
@@ -545,6 +538,15 @@ export async function createSyncServer(cfg: ServerConfig) {
       hasMore,
       minRetainedSeq: vault.min_retained_seq
     };
+  });
+
+  app.get('/v1/vaults/:vaultId/stats', async (req, reply) => {
+    const auth = await requireAuth(req);
+    if (!auth) return reply.code(401).send({ error: 'unauthorized' });
+    const { vaultId } = req.params as { vaultId: string };
+    const vault = ensureVaultAccess(auth.sub, vaultId);
+    if (!vault) return reply.code(404).send({ error: 'vault_not_found' });
+    return getVaultServerStats(db, vaultId, vault.min_retained_seq);
   });
 
   // Content-addressed blob endpoints (HEAD / PUT / GET with RFC 7233 206 Range)

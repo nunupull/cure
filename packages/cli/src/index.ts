@@ -7,6 +7,7 @@ import {
   runCliExportDesk,
   runCliGarbageCollectBlobs,
   runCliImportFolder,
+  runCliRestoreBackup,
   runCliVerifyBackup,
   type CliExportFormat
 } from './maintenanceCommands.ts';
@@ -45,8 +46,11 @@ function printHelp(): void {
 Usage:
   cure ops                                           List all defineOperation tools (JSON)
   cure call <opName> [jsonArgs] [--db path]          Invoke an operation (prefers live desktop bridge)
-  cure backup <out.curebak> [--db path]              Export SHA-256 verified .curebak vault archive
-  cure verify <file.curebak>                         Cryptographically inspect & verify a .curebak archive
+  cure backup <out.curebak> [--db path] [--passphrase pw]
+                                                     Export SHA-256 verified .curebak vault archive (optional AES-256-GCM)
+  cure verify <file.curebak> [--passphrase pw]       Cryptographically inspect & verify a .curebak archive
+  cure restore <file.curebak> [--db path] [--passphrase pw]
+                                                     Atomically restore a verified .curebak archive with rollback guard
   cure export <deskIdOrTitle> --format md|html|docx|canvas|zip [--out file] [--db path]
                                                      Export a board offline to Markdown, HTML, Word .docx, or JSON Canvas
   cure import <folder> [--title name] [--subfolders folios|subdesks] [--db path]
@@ -56,6 +60,18 @@ Usage:
   cure mcp [--db path]                               Start MCP JSON-RPC 2.0 server over stdio
   cure mcp --http [--port 8791] [--token-file path]  Start MCP HTTP server on 127.0.0.1 (0o600 token)
 `);
+}
+
+function resolvePassphraseFlag(flags: Map<string, string | true>): string | undefined {
+  const direct = flags.get('passphrase');
+  if (typeof direct === 'string') return direct;
+  const envName = flags.get('passphrase-env');
+  if (typeof envName === 'string' && envName.trim()) {
+    const val = process.env[envName.trim()];
+    if (!val) throw new Error(`环境变量 ${envName.trim()} 未设置或为空`);
+    return val;
+  }
+  return undefined;
 }
 
 const VALID_EXPORT_FORMATS = new Set<CliExportFormat>(['md', 'html', 'docx', 'canvas', 'zip']);
@@ -74,11 +90,12 @@ async function main(): Promise<void> {
   }
 
   const explicitDb = typeof flags.get('db') === 'string' ? (flags.get('db') as string) : undefined;
+  const passphrase = resolvePassphraseFlag(flags);
 
   if (cmd === 'verify') {
     const archivePath = positional[1];
     if (!archivePath) throw new Error('请指定待校验的 .curebak 文件路径，例如：cure verify backup.curebak');
-    const res = await runCliVerifyBackup({ archivePath });
+    const res = await runCliVerifyBackup({ archivePath, passphrase });
     console.log(JSON.stringify(res, null, 2));
     return;
   }
@@ -86,7 +103,25 @@ async function main(): Promise<void> {
   if (cmd === 'backup') {
     const outPath = positional[1];
     if (!outPath) throw new Error('请指定备份输出路径，例如：cure backup ./my-vault.curebak');
-    const res = await runCliBackup({ outPath, dbPath: resolveDbPath(explicitDb) });
+    const res = await runCliBackup({ outPath, dbPath: resolveDbPath(explicitDb), passphrase });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (cmd === 'restore') {
+    const archivePath = positional[1];
+    if (!archivePath) throw new Error('请指定待恢复的 .curebak 文件路径，例如：cure restore ./my-vault.curebak');
+    if (!explicitDb) {
+      const liveBridge = await discoverLiveBridge();
+      if (liveBridge) {
+        throw new Error('检测到 Cure 桌面端正在运行，请先退出桌面端再恢复默认文库（或通过 --db 指定独立路径）');
+      }
+    }
+    const res = await runCliRestoreBackup({
+      archivePath,
+      dbPath: explicitDb ? path.resolve(explicitDb) : resolveDbPath(undefined),
+      passphrase
+    });
     console.log(JSON.stringify(res, null, 2));
     return;
   }

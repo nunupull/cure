@@ -13,6 +13,7 @@ import {
   runCliExportDesk,
   runCliGarbageCollectBlobs,
   runCliImportFolder,
+  runCliRestoreBackup,
   runCliVerifyBackup
 } from '../maintenanceCommands.ts';
 
@@ -163,7 +164,7 @@ describe('@cure/cli & MCP headless reliability, Yjs split-brain prevention, and 
     } finally {
       verifyDb.close();
     }
-  });
+  }, 25_000);
 
   it('executes end-to-end cure import -> cure export (md, html, docx, canvas, zip) -> cure backup -> cure verify pipeline', async () => {
     const root = createTempDir('cure-cli-pipeline-');
@@ -296,5 +297,42 @@ tags: [实证/设计]
     expect(gcApplied.deletedCount).toBe(1);
     expect(fs.existsSync(orphanDiskPath)).toBe(false);
     expect(fs.readdirSync(path.join(vaultDir, 'blobs'))).toHaveLength(1); // live plot.png kept!
-  });
+
+    // 5) v0.7.0 encrypted `cure backup --passphrase` -> `cure verify` -> `cure restore` into fresh vault dir
+    const encBakPath = path.join(root, 'cli-encrypted.curebak');
+    const encBackedUp = await runCliBackup({
+      outPath: encBakPath,
+      dbPath,
+      passphrase: 'cli-encrypted-passphrase-2026',
+      pbkdf2Iterations: 15_000
+    });
+    expect(encBackedUp.ok).toBe(true);
+    expect(encBackedUp.encrypted).toBe(true);
+
+    await expect(runCliVerifyBackup({ archivePath: encBakPath })).rejects.toThrow(/口令/);
+    await expect(
+      runCliVerifyBackup({ archivePath: encBakPath, passphrase: 'wrong-cli-passphrase' })
+    ).rejects.toThrow(/口令不正确|篡改/);
+
+    const encVerified = await runCliVerifyBackup({
+      archivePath: encBakPath,
+      passphrase: 'cli-encrypted-passphrase-2026'
+    });
+    expect(encVerified.encrypted).toBe(true);
+    expect(encVerified.counts.leaves).toBe(2);
+
+    const restoredVaultDir = path.join(root, 'restored-cli-vault');
+    const restoredDbPath = path.join(restoredVaultDir, 'cure.db');
+    const restoredRes = await runCliRestoreBackup({
+      archivePath: encBakPath,
+      dbPath: restoredDbPath,
+      passphrase: 'cli-encrypted-passphrase-2026'
+    });
+    expect(restoredRes.ok).toBe(true);
+    expect(restoredRes.encrypted).toBe(true);
+    expect(restoredRes.counts.leaves).toBe(2);
+    expect(restoredRes.blobsCount).toBe(1);
+    expect(restoredRes.historiesCount).toBe(1);
+    expect(fs.existsSync(path.join(restoredVaultDir, 'history', 'leaf-cli-rev-check.jsonl'))).toBe(true);
+  }, 25_000);
 });

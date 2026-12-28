@@ -105,7 +105,7 @@ export function createBridgeAdapter(bridge: BridgeConfig, actor: 'user' | 'ai' =
       input.kind === 'widget'
         ? call('create_interactive_leaf', {
             deskId: input.deskId,
-            title: input.title ?? '活笺',
+            title: input.title ?? '交互卡片',
             code: input.widgetCode ?? '',
             data: input.widgetData ?? {},
             x: input.x,

@@ -4,6 +4,38 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseS3ConfigFromEnv } from './s3.ts';
 import { createSyncServer } from './server.ts';
+import { runServerHotBackup, runServerOrphanBlobGc } from './serverOps.ts';
+
+function resolveFlagValue(argv: string[], flagName: string): string | undefined {
+  const idx = argv.indexOf(`--${flagName}`);
+  return idx >= 0 && argv[idx + 1] && !argv[idx + 1]!.startsWith('--') ? argv[idx + 1] : undefined;
+}
+
+const cliArgs = process.argv.slice(2);
+const subcmd = cliArgs[0];
+const resolvedCliDataDir = path.resolve(
+  resolveFlagValue(cliArgs, 'data-dir') ?? process.env.CURE_DATA_DIR ?? './data'
+);
+
+if (subcmd === 'backup') {
+  const outDbPath = cliArgs[1];
+  if (!outDbPath || outDbPath.startsWith('--')) {
+    console.error('Usage: cure-sync-server backup <out.db> [--data-dir path]');
+    process.exit(1);
+  }
+  console.log(JSON.stringify(runServerHotBackup({ dataDir: resolvedCliDataDir, outDbPath }), null, 2));
+  process.exit(0);
+}
+
+if (subcmd === 'gc-blobs') {
+  const apply = cliArgs.includes('--apply');
+  const rawGrace = resolveFlagValue(cliArgs, 'grace-ms');
+  const gracePeriodMs = rawGrace !== undefined ? Math.max(0, Number.parseInt(rawGrace, 10) || 0) : undefined;
+  console.log(
+    JSON.stringify(runServerOrphanBlobGc({ dataDir: resolvedCliDataDir, apply, gracePeriodMs }), null, 2)
+  );
+  process.exit(0);
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const mobileDistDir =

@@ -10,12 +10,13 @@
 
 import { z } from 'zod';
 import { SyncOpEnvelopeSchema, type SyncPushOp } from './contracts';
-import { base64ToBytes, type VaultKeyringInput } from './e2ee';
+import { base64ToBytes, bytesToBase64, type VaultKeyringInput } from './e2ee';
 import { decryptVaultInboundOps, encryptVaultOutboundOps } from './vaultCryptoHelpers';
 import { WebDavSyncError } from './webdavTypes';
-import { compareWebDavBatchKeys, type WebDavDeviceCursorMap } from './webdavXml';
+import { compareWebDavBatchKeys, sanitizeWebDavDeviceId, type WebDavDeviceCursorMap } from './webdavXml';
 
 export const VAULT_CHECKPOINT_REL_PATH = 'checkpoints/latest.json' as const;
+export const AUTO_CHECKPOINT_BATCH_THRESHOLD = 30 as const;
 
 export const VaultCheckpointFileSchema = z.object({
   format: z.literal('cure-checkpoint-v1'),
@@ -178,4 +179,164 @@ export async function parseAndDecryptCheckpoint(
   }
   const plaintextOps = await decryptVaultInboundOps(validated.data.ops, keys, providerLabel);
   return { checkpoint: validated.data, plaintextOps };
+}
+
+export interface VaultSnapshotCheckpointInput {
+  meta?: { deviceId?: string };
+  fieldClocks?: Readonly<Record<string, string>>;
+  leaves?: ReadonlyArray<Record<string, unknown>>;
+  desks?: ReadonlyArray<Record<string, unknown>>;
+  folios?: ReadonlyArray<Record<string, unknown>>;
+  placements?: ReadonlyArray<Record<string, unknown>>;
+  threads?: ReadonlyArray<Record<string, unknown>>;
+  sources?: ReadonlyArray<Record<string, unknown>>;
+  annotations?: ReadonlyArray<Record<string, unknown>>;
+  inkStrokes?: ReadonlyArray<Record<string, unknown>>;
+  yjsStates?: Readonly<Record<string, string | readonly string[]>>;
+}
+
+const textEncoder = new TextEncoder();
+
+function makeDeterministicCheckpointOpId(prefix: string, entityId: string, suffix: string): string {
+  const raw = `cp:${prefix}:${entityId}:${suffix}`;
+  if (raw.length >= 8 && raw.length <= 120) return raw;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+  }
+  return `cp:${prefix}:${entityId.slice(0, 48)}:${suffix.slice(0, 24)}:${h1.toString(16)}${h2.toString(16)}`;
+}
+
+function resolveEntityCheckpointHlc(
+  rec: Record<string, unknown>,
+  devId: string,
+  deskWallMsById: ReadonlyMap<string, number>,
+  maxSnapshotWallMs: number
+): string {
+  if (typeof rec.deletedAtHlc === 'string' && rec.deletedAtHlc.includes(':')) {
+    return rec.deletedAtHlc;
+  }
+  const deskFallback =
+    typeof rec.deskId === 'string' ? deskWallMsById.get(rec.deskId) : undefined;
+  const rawMs = Number(
+    rec.updatedAt ?? rec.createdAt ?? deskFallback ?? (maxSnapshotWallMs > 0 ? maxSnapshotWallMs : 1)
+  );
+  const wallMs = Number.isFinite(rawMs) && rawMs > 0 ? Math.floor(rawMs) : 1;
+  return `${String(wallMs).padStart(13, '0')}:0000:${devId}`;
+}
+
+export function encodeVaultSnapshotToCheckpointOps(
+  snapshot: VaultSnapshotCheckpointInput,
+  options?: { deviceId?: string }
+): SyncPushOp[] {
+  const devId = sanitizeWebDavDeviceId(options?.deviceId ?? snapshot.meta?.deviceId ?? 'checkpoint');
+  const ops: SyncPushOp[] = [];
+  const leafHlcById = new Map<string, string>();
+  const deskWallMsById = new Map<string, number>();
+  let maxSnapshotWallMs = 0;
+
+  const trackMaxMs = (items?: ReadonlyArray<Record<string, unknown>>, indexDesks = false) => {
+    if (!items) return;
+    for (const rec of items) {
+      const ms = Number(rec.updatedAt ?? rec.createdAt ?? 0);
+      if (Number.isFinite(ms) && ms > 0) {
+        const cleanMs = Math.floor(ms);
+        if (cleanMs > maxSnapshotWallMs) maxSnapshotWallMs = cleanMs;
+        if (indexDesks && typeof rec.id === 'string' && rec.id.trim()) {
+          deskWallMsById.set(rec.id.trim(), cleanMs);
+        }
+      }
+    }
+  };
+  trackMaxMs(snapshot.desks, true);
+  trackMaxMs(snapshot.leaves);
+  trackMaxMs(snapshot.sources);
+  trackMaxMs(snapshot.annotations);
+  trackMaxMs(snapshot.inkStrokes);
+
+  const collections: ReadonlyArray<[SyncPushOp['entityType'], ReadonlyArray<Record<string, unknown>> | undefined]> = [
+    ['desk', snapshot.desks],
+    ['folio', snapshot.folios],
+    ['leaf', snapshot.leaves],
+    ['placement', snapshot.placements],
+    ['thread', snapshot.threads],
+    ['source', snapshot.sources],
+    ['annotation', snapshot.annotations],
+    ['ink_stroke', snapshot.inkStrokes]
+  ];
+
+  for (const [entityType, items] of collections) {
+    if (!items) continue;
+    for (const rec of items) {
+      const entityId = typeof rec.id === 'string' ? rec.id.trim() : '';
+      if (!entityId) continue;
+      const entityHlc = resolveEntityCheckpointHlc(rec, devId, deskWallMsById, maxSnapshotWallMs);
+      if (entityType === 'leaf') leafHlcById.set(entityId, entityHlc);
+      for (const [field, value] of Object.entries(rec)) {
+        if (field === 'id' || value === undefined) continue;
+        const explicitClock =
+          snapshot.fieldClocks?.[`${entityType}:${entityId}:${field}`] ??
+          snapshot.fieldClocks?.[`${entityType}\0${entityId}\0${field}`];
+        const hlc =
+          typeof explicitClock === 'string' && explicitClock.includes(':')
+            ? explicitClock
+            : entityHlc;
+        ops.push({
+          clientOpId: makeDeterministicCheckpointOpId(entityType, entityId, field),
+          hlc,
+          entityType,
+          entityId,
+          kind: 'field',
+          encryptionMode: 'none',
+          keyId: null,
+          nonce: null,
+          payload: bytesToBase64(textEncoder.encode(JSON.stringify({ field, value })))
+        });
+      }
+    }
+  }
+
+  if (snapshot.yjsStates) {
+    for (const [leafId, rawState] of Object.entries(snapshot.yjsStates)) {
+      if (!leafId || !rawState) continue;
+      let chunks: string[] = [];
+      if (Array.isArray(rawState)) {
+        chunks = rawState.filter((x): x is string => typeof x === 'string' && x.length > 0);
+      } else if (typeof rawState === 'string') {
+        const trimmed = rawState.trim();
+        if (trimmed.startsWith('[')) {
+          try {
+            const parsed = JSON.parse(trimmed) as unknown;
+            if (Array.isArray(parsed)) {
+              chunks = parsed.filter((x): x is string => typeof x === 'string' && x.length > 0);
+            }
+          } catch {
+            // ignore malformed JSON state list
+          }
+        } else if (trimmed.length > 0) {
+          chunks = [trimmed];
+        }
+      }
+      const hlc = leafHlcById.get(leafId) ?? `${String(1).padStart(13, '0')}:0000:${devId}`;
+      const kind: SyncPushOp['kind'] = chunks.length === 1 ? 'yjs_snapshot' : 'yjs_update';
+      for (let i = 0; i < chunks.length; i++) {
+        ops.push({
+          clientOpId: makeDeterministicCheckpointOpId('yjs', leafId, String(i)),
+          hlc,
+          entityType: 'leaf',
+          entityId: leafId,
+          kind,
+          encryptionMode: 'none',
+          keyId: null,
+          nonce: null,
+          payload: chunks[i]!
+        });
+      }
+    }
+  }
+
+  return ops;
 }

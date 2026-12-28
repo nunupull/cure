@@ -99,6 +99,7 @@ export interface WebDavLocalSyncStore {
   countOutbox(): Promise<number>;
   removeOutbox(clientOpIds: string[]): Promise<void>;
   applyRemoteOps(ops: SequencedOp[]): Promise<void>;
+  buildCheckpointSnapshotOps?: () => Promise<SyncPushOp[]>;
   listPendingUploadBlobs?: () => Promise<WebDavBlobDescriptor[]>;
   readLocalBlob?: (blobId: string) => Promise<Uint8Array | null>;
   markBlobUploaded?: (blobId: string) => Promise<void>;

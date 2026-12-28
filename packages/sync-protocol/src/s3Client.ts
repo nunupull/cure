@@ -88,6 +88,7 @@ export interface S3PullBatchesResult {
   nextCursor: WebDavDeviceCursorMap;
   serializedCursor: string;
   fetchedBatches: number;
+  usedCheckpoint?: boolean;
   hasMore: boolean;
 }
 
@@ -595,12 +596,14 @@ export class S3VaultClient {
     }
 
     const ops = dedupeAndSequenceInboundOps(rawCollected, options?.baseSeq ?? 0);
+    const usedCheckpoint = checkpointCollected.length > 0;
     return {
       vaultId: manifest.vaultId,
       ops,
       nextCursor,
       serializedCursor: serializeWebDavCursor(nextCursor),
-      fetchedBatches: slice.length + (checkpointCollected.length > 0 ? 1 : 0),
+      fetchedBatches: slice.length + (usedCheckpoint ? 1 : 0),
+      usedCheckpoint,
       hasMore
     };
   }

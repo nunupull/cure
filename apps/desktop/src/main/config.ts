@@ -3,12 +3,20 @@ import path from 'node:path';
 import type { ThemePreference } from '@cure/core';
 
 export const ZOOM_STEPS = [60, 75, 80, 90, 95, 100, 105, 110, 115, 125, 150, 175] as const;
+export const DEFAULT_AUTO_BACKUP_KEEP_LAST = 7 as const;
+
+export interface AutoBackupConfig {
+  enabled: boolean;
+  keepLast: number;
+  backupsDir?: string | null;
+}
 
 export interface AppConfig {
   theme: ThemePreference;
   zoomPercent: number;
   windowBounds?: { width: number; height: number; x?: number; y?: number; isMaximized?: boolean };
   mirrorDir?: string | null;
+  autoBackup?: AutoBackupConfig;
 }
 
 const DEFAULT_CONFIG: AppConfig = {
@@ -32,7 +40,27 @@ export function readAppConfig(userDataPath: string): AppConfig {
         ? Math.round(raw.zoomPercent)
         : DEFAULT_CONFIG.zoomPercent;
     const mirrorDir = typeof raw.mirrorDir === 'string' && raw.mirrorDir.trim() ? raw.mirrorDir.trim() : null;
-    return { theme, zoomPercent, windowBounds: raw.windowBounds, mirrorDir };
+    const autoBackup: AutoBackupConfig | undefined =
+      raw.autoBackup && typeof raw.autoBackup === 'object'
+        ? {
+            enabled: Boolean(raw.autoBackup.enabled),
+            keepLast:
+              typeof raw.autoBackup.keepLast === 'number' && Number.isFinite(raw.autoBackup.keepLast)
+                ? Math.max(1, Math.min(60, Math.round(raw.autoBackup.keepLast)))
+                : DEFAULT_AUTO_BACKUP_KEEP_LAST,
+            backupsDir:
+              typeof raw.autoBackup.backupsDir === 'string' && raw.autoBackup.backupsDir.trim()
+                ? raw.autoBackup.backupsDir.trim()
+                : null
+          }
+        : undefined;
+    return {
+      theme,
+      zoomPercent,
+      windowBounds: raw.windowBounds,
+      mirrorDir,
+      ...(autoBackup ? { autoBackup } : {})
+    };
   } catch {
     return { ...DEFAULT_CONFIG };
   }

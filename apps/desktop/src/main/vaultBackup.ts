@@ -35,8 +35,24 @@ import {
   validateManifestHistoryEntries,
   type CureBackupHistoryEntry
 } from './vaultBackupHistory';
+import {
+  DEFAULT_BACKUP_PBKDF2_ITERATIONS,
+  ENCRYPTED_BACKUP_MAGIC,
+  EncryptedBackupError,
+  decryptCurebak2ToFile,
+  encryptFileToCurebak2,
+  isEncryptedVaultBackupFile,
+  type BackupCryptoErrorCode
+} from './vaultBackupCrypto';
 
 export type { CureBackupHistoryEntry } from './vaultBackupHistory';
+export {
+  DEFAULT_BACKUP_PBKDF2_ITERATIONS,
+  ENCRYPTED_BACKUP_MAGIC,
+  EncryptedBackupError,
+  isEncryptedVaultBackupFile,
+  type BackupCryptoErrorCode
+};
 export const CURE_BACKUP_FORMAT = 'cure-vault-backup' as const;
 export const CURE_BACKUP_FORMAT_VERSION = 1 as const;
 
@@ -187,8 +203,15 @@ export async function exportVaultBackupFile(params: {
   historyDir?: string;
   destPath: string;
   appVersion: string;
-}): Promise<{ archiveBytes: number; manifest: CureBackupManifest }> {
+  passphrase?: string;
+  pbkdf2Iterations?: number;
+}): Promise<{ archiveBytes: number; manifest: CureBackupManifest; encrypted: boolean }> {
   const { db, blobsDir, appVersion } = params;
+  const rawPassphrase = params.passphrase ?? '';
+  const shouldEncrypt = rawPassphrase.length > 0;
+  if (shouldEncrypt && rawPassphrase.length < 8) {
+    throw new EncryptedBackupError('PASSPHRASE_TOO_SHORT', '备份加密口令至少需要 8 个字符');
+  }
   const historyDir = params.historyDir
     ? path.resolve(params.historyDir)
     : path.join(path.dirname(path.resolve(blobsDir)), 'history');
@@ -297,7 +320,8 @@ export async function exportVaultBackupFile(params: {
       histories: manifestHistories
     };
 
-    const outFd = fs.openSync(tmpArchivePath, 'w');
+    const zipOutPath = shouldEncrypt ? path.join(stageDir, 'plain.curebak.zip') : tmpArchivePath;
+    const outFd = fs.openSync(zipOutPath, 'w');
     let zipError: Error | null = null;
     try {
       const zip = new Zip((err, chunk) => {
@@ -340,8 +364,17 @@ export async function exportVaultBackupFile(params: {
       fs.closeSync(outFd);
     }
 
+    if (shouldEncrypt) {
+      await encryptFileToCurebak2({
+        srcZipPath: zipOutPath,
+        destPath: tmpArchivePath,
+        passphrase: rawPassphrase,
+        iterations: params.pbkdf2Iterations
+      });
+    }
+
     await renameWithRetry(tmpArchivePath, destPath);
-    return { archiveBytes: fs.statSync(destPath).size, manifest };
+    return { archiveBytes: fs.statSync(destPath).size, manifest, encrypted: shouldEncrypt };
   } catch (err) {
     try { fs.rmSync(tmpArchivePath, { force: true }); } catch {}
     throw err;
@@ -411,8 +444,23 @@ function parseAndValidateManifest(rawJson: string): CureBackupManifest {
 
 export async function extractAndVerifyVaultBackup(
   archivePath: string,
-  extractDir: string
+  extractDir: string,
+  options?: { passphrase?: string }
 ): Promise<CureBackupManifest> {
+  if (isEncryptedVaultBackupFile(archivePath)) {
+    const decDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cure-dec-bak-'));
+    const decZip = path.join(decDir, 'decrypted.curebak.zip');
+    try {
+      await decryptCurebak2ToFile({
+        srcEncryptedPath: archivePath,
+        destZipPath: decZip,
+        passphrase: options?.passphrase
+      });
+      return await extractAndVerifyVaultBackup(decZip, extractDir);
+    } finally {
+      try { fs.rmSync(decDir, { recursive: true, force: true }); } catch {}
+    }
+  }
   verifyZipFramingOnDisk(archivePath);
   fs.mkdirSync(path.join(extractDir, 'vault', 'blobs'), { recursive: true });
   fs.mkdirSync(path.join(extractDir, 'vault', 'history'), { recursive: true });
@@ -567,10 +615,13 @@ export async function extractAndVerifyVaultBackup(
   return manifest;
 }
 
-export async function inspectVaultBackupFile(archivePath: string): Promise<CureBackupManifest> {
+export async function inspectVaultBackupFile(
+  archivePath: string,
+  options?: { passphrase?: string }
+): Promise<CureBackupManifest> {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cure-verify-bak-'));
   try {
-    return await extractAndVerifyVaultBackup(archivePath, tempDir);
+    return await extractAndVerifyVaultBackup(archivePath, tempDir, options);
   } finally {
     try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch {}
   }
@@ -581,6 +632,7 @@ export async function restoreVaultBackupFile(params: {
   vaultDir: string;
   stopLiveServices: () => Promise<void>;
   reopenLiveServices: () => Promise<void>;
+  passphrase?: string;
   preverifiedStagingDir?: string;
   preverifiedManifest?: CureBackupManifest;
   renameImpl?: (from: string, to: string) => void;
@@ -602,7 +654,9 @@ export async function restoreVaultBackupFile(params: {
     manifest =
       params.preverifiedManifest && params.preverifiedStagingDir
         ? params.preverifiedManifest
-        : await extractAndVerifyVaultBackup(params.archivePath, stagingDir);
+        : await extractAndVerifyVaultBackup(params.archivePath, stagingDir, {
+            passphrase: params.passphrase
+          });
   } catch (err) {
     try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch {}
     throw err;

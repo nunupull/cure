@@ -21,11 +21,19 @@ const HttpUrlStringSchema = z
     }
   }, 'URL 必须以 http:// 或 https:// 开头');
 
+export const CureSyncE2eeEpochSchema = z.object({
+  salt: z.string().min(1).max(256),
+  keyId: z.string().min(1).max(64),
+  passphrase: z.string().max(512).optional()
+});
+export type CureSyncE2eeEpoch = z.infer<typeof CureSyncE2eeEpochSchema>;
+
 export const CureSyncE2eeBundleSchema = z.object({
   enabled: z.boolean(),
   salt: z.string().max(256).optional(),
   keyId: z.string().max(64).optional(),
-  passphrase: z.string().max(512).optional()
+  passphrase: z.string().max(512).optional(),
+  previousEpochs: z.array(CureSyncE2eeEpochSchema).max(8).optional()
 });
 export type CureSyncE2eeBundle = z.infer<typeof CureSyncE2eeBundleSchema>;
 
@@ -107,11 +115,18 @@ function sanitizeE2eeBundle(
   includeSecrets: boolean
 ): CureSyncE2eeBundle | undefined {
   if (!e2ee) return undefined;
-  const { passphrase, ...publicRest } = e2ee;
-  if (includeSecrets && passphrase) {
-    return { ...publicRest, passphrase };
-  }
-  return publicRest;
+  const { passphrase, previousEpochs, ...publicRest } = e2ee;
+  const cleanPrevious =
+    previousEpochs && previousEpochs.length > 0
+      ? previousEpochs.slice(0, 8).map(({ passphrase: epPass, ...epRest }) =>
+          includeSecrets && epPass ? { ...epRest, passphrase: epPass } : epRest
+        )
+      : undefined;
+  return {
+    ...publicRest,
+    ...(includeSecrets && passphrase ? { passphrase } : {}),
+    ...(cleanPrevious ? { previousEpochs: cleanPrevious } : {})
+  };
 }
 
 function stripLanUrlPairQuery(rawUrl: string, includeSecrets: boolean): string {
@@ -321,7 +336,12 @@ export function generateSelfHostDockerCompose(options?: SelfHostDockerComposeOpt
     '      CURE_DATA_DIR: "/data"',
     `      CURE_JWT_SECRET: "\${CURE_JWT_SECRET:-${generatedJwtSecret}}"`,
     `      CURE_ALLOW_SIGNUP: "${allowSignup ? 'true' : 'false'}"`,
-    ...(publicOrigin ? [`      CURE_CORS_ORIGIN: "${publicOrigin}"`] : []),
+    ...(publicOrigin
+      ? [
+          `      CURE_CORS_ORIGIN: "${publicOrigin}"`,
+          '      CURE_TRUST_PROXY: "loopback"'
+        ]
+      : []),
     '      CURE_MAX_BLOB_BYTES: "268435456"',
     '    volumes:',
     '      - cure_sync_data:/data',

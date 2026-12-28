@@ -4,6 +4,10 @@
  */
 
 import type { SyncState } from './engine';
+import {
+  AUTO_CHECKPOINT_BATCH_THRESHOLD,
+  mergeCheckpointWatermarks
+} from './vaultCheckpoints';
 import type { WebDavVaultClient } from './webdavClient';
 import {
   WebDavSyncError,
@@ -25,10 +29,16 @@ export interface WebDavSyncState extends SyncState {
   blobFailures: WebDavBlobFailure[];
 }
 
+export interface WebDavSyncEngineOptions {
+  autoCheckpointBatchThreshold?: number;
+}
+
 export class WebDavSyncEngine {
   private readonly defaultBatchSize = 50;
+  private readonly checkpointThreshold: number;
   private batchSize = 50;
   private consecutiveSuccess = 0;
+  private batchesSinceCheckpoint = 0;
   private running = false;
   private rerunRequested = false;
   private cancelled = false;
@@ -47,8 +57,18 @@ export class WebDavSyncEngine {
     private readonly deviceId: string,
     private readonly client: WebDavVaultClient,
     private readonly store: WebDavLocalSyncStore,
-    private readonly preferredVaultId?: string
-  ) {}
+    private readonly preferredVaultId?: string,
+    options?: WebDavSyncEngineOptions
+  ) {
+    this.checkpointThreshold = Math.max(
+      1,
+      Math.floor(options?.autoCheckpointBatchThreshold ?? AUTO_CHECKPOINT_BATCH_THRESHOLD)
+    );
+  }
+
+  getBatchesSinceCheckpoint(): number {
+    return this.batchesSinceCheckpoint;
+  }
 
   subscribe(listener: (s: WebDavSyncState) => void): () => void {
     this.listeners.add(listener);
@@ -199,6 +219,7 @@ export class WebDavSyncEngine {
           if (pushRes.batchKey) {
             latestKnownOwnBatchKey = pushRes.batchKey;
             pushedBatchKeys.add(pushRes.batchKey);
+            this.batchesSinceCheckpoint += 1;
           }
           this.consecutiveSuccess += 1;
           if (this.consecutiveSuccess >= 20 && this.batchSize < this.defaultBatchSize) {
@@ -244,12 +265,46 @@ export class WebDavSyncEngine {
           if (this.cancelled) return;
           seqOffset += pullRes.ops.length;
         }
+        const deltaPulled = Math.max(
+          0,
+          pullRes.fetchedBatches - (pullRes.usedCheckpoint ? 1 : 0)
+        );
+        this.batchesSinceCheckpoint += deltaPulled;
         cursorMap = pullRes.nextCursor;
         if (pullRes.serializedCursor !== currentSerializedCursor) {
           currentSerializedCursor = pullRes.serializedCursor;
           await this.store.setCursor(currentSerializedCursor);
         }
         if (!pullRes.hasMore) break;
+      }
+
+      if (this.cancelled) return;
+
+      if (
+        this.store.buildCheckpointSnapshotOps &&
+        this.batchesSinceCheckpoint >= this.checkpointThreshold
+      ) {
+        try {
+          if ((await this.store.countOutbox()) === 0 && !this.cancelled) {
+            const snapshotOps = await this.store.buildCheckpointSnapshotOps();
+            if (!this.cancelled && (await this.store.countOutbox()) === 0) {
+              const covered = mergeCheckpointWatermarks(
+                cursorMap,
+                latestKnownOwnBatchKey ? { [mySanitizedId]: latestKnownOwnBatchKey } : {}
+              );
+              if (Object.keys(covered).length > 0) {
+                await this.client.writeCheckpoint({
+                  ops: snapshotOps,
+                  coveredThroughByDevice: covered,
+                  preferredVaultId: activeVaultId ?? this.preferredVaultId
+                });
+                this.batchesSinceCheckpoint = 0;
+              }
+            }
+          }
+        } catch {
+          // Best-effort remote checkpoint rollup: never fail a clean sync cycle on transient write error
+        }
       }
 
       if (this.cancelled) return;

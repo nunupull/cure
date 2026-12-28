@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { VaultStreamClient, diagnoseCureSyncServer, type VaultStreamSeqEvent } from '@cure/sync-protocol';
 import { parseS3ConfigFromEnv, presignS3Url, type S3Config } from '../s3.ts';
 import { createSyncServer, redactSensitiveUrl } from '../server.ts';
+import { runServerHotBackup, runServerOrphanBlobGc } from '../serverOps.ts';
 
 describe('@cure/sync-server end-to-end HTTP', { timeout: 25_000 }, () => {
   const tmpDirs: string[] = [];
@@ -822,5 +823,192 @@ describe('@cure/sync-server end-to-end HTTP', { timeout: 25_000 }, () => {
       openApps.delete(app);
       await app.close();
     }
+  });
+
+  it('serves authenticated GET /v1/vaults/:vaultId/stats, exports hot VACUUM INTO backups, and safely GCs orphan plaintext/temp blobs while protecting E2EE blobs (v0.7.0)', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cure-sync-ops-'));
+    tmpDirs.push(dataDir);
+    const app = await createSyncServer({
+      port: 0,
+      host: '127.0.0.1',
+      dataDir,
+      jwtSecret: 'test-secret-at-least-32-characters-long',
+      allowSignup: true,
+      corsOrigin: true,
+      maxBlobBytes: 1024 * 1024,
+      logger: false
+    });
+    openApps.add(app);
+
+    let plainVaultId = '';
+    let e2eeVaultId = '';
+    let livePlainBlobId = '';
+    let orphanPlainBlobId = '';
+    let e2eeOpaqueBlobId = '';
+
+    try {
+      // User 1: Plaintext vault with 1 referenced blob + 1 unreferenced orphan blob
+      const reg1 = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/register',
+        payload: { username: 'plainops', password: 'password-1234', deviceId: 'dev-p1', deviceName: 'PC' }
+      });
+      expect(reg1.statusCode).toBe(200);
+      const u1 = reg1.json() as { accessToken: string; defaultVaultId: string };
+      plainVaultId = u1.defaultVaultId;
+
+      const liveBytes = Buffer.from('live-referenced-pdf-bytes');
+      livePlainBlobId = crypto.createHash('sha256').update(liveBytes).digest('hex');
+      const orphanBytes = Buffer.from('unreferenced-orphan-pdf-bytes');
+      orphanPlainBlobId = crypto.createHash('sha256').update(orphanBytes).digest('hex');
+
+      for (const [bid, buf] of [
+        [livePlainBlobId, liveBytes],
+        [orphanPlainBlobId, orphanBytes]
+      ] as const) {
+        const putRes = await app.inject({
+          method: 'PUT',
+          url: `/v1/vaults/${plainVaultId}/blobs/${bid}`,
+          headers: {
+            authorization: `Bearer ${u1.accessToken}`,
+            'content-type': 'application/octet-stream',
+            'x-cure-e2ee': '0',
+            'x-cure-sha256': bid
+          },
+          payload: buf
+        });
+        expect(putRes.statusCode).toBe(200);
+      }
+
+      const pushPlain = await app.inject({
+        method: 'POST',
+        url: `/v1/vaults/${plainVaultId}/push`,
+        headers: { authorization: `Bearer ${u1.accessToken}` },
+        payload: {
+          deviceId: 'dev-p1',
+          ops: [
+            {
+              clientOpId: 'op-ref-blob-1',
+              hlc: '0000000001000:0001:dev-p1',
+              entityType: 'source',
+              entityId: 'src-1',
+              kind: 'field',
+              encryptionMode: 'none',
+              keyId: null,
+              nonce: null,
+              payload: Buffer.from(JSON.stringify({ field: 'blobId', value: livePlainBlobId }), 'utf8').toString('base64')
+            }
+          ]
+        }
+      });
+      expect(pushPlain.statusCode).toBe(200);
+
+      // User 2: E2EE vault whose opaque HMAC blobId never appears in encrypted op payload — MUST BE PROTECTED!
+      const reg2 = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/register',
+        payload: { username: 'e2eeops', password: 'password-1234', deviceId: 'dev-e1', deviceName: 'Mac' }
+      });
+      const u2 = reg2.json() as { accessToken: string; defaultVaultId: string };
+      e2eeVaultId = u2.defaultVaultId;
+      e2eeOpaqueBlobId = 'e'.repeat(64);
+      const e2eeBlobBytes = Buffer.from('encrypted-ciphertext-attachment');
+      const e2eeBlobSha = crypto.createHash('sha256').update(e2eeBlobBytes).digest('hex');
+
+      const putE2ee = await app.inject({
+        method: 'PUT',
+        url: `/v1/vaults/${e2eeVaultId}/blobs/${e2eeOpaqueBlobId}`,
+        headers: {
+          authorization: `Bearer ${u2.accessToken}`,
+          'content-type': 'application/octet-stream',
+          'x-cure-e2ee': '1',
+          'x-cure-sha256': e2eeBlobSha
+        },
+        payload: e2eeBlobBytes
+      });
+      expect(putE2ee.statusCode).toBe(200);
+
+      await app.inject({
+        method: 'POST',
+        url: `/v1/vaults/${e2eeVaultId}/push`,
+        headers: { authorization: `Bearer ${u2.accessToken}` },
+        payload: {
+          deviceId: 'dev-e1',
+          ops: [
+            {
+              clientOpId: 'op-e2ee-opaque-1',
+              hlc: '0000000002000:0001:dev-e1',
+              entityType: 'leaf',
+              entityId: 'leaf-e1',
+              kind: 'field',
+              encryptionMode: 'e2ee',
+              keyId: '1122334455667788',
+              nonce: Buffer.alloc(12, 7).toString('base64'),
+              payload: Buffer.from('opaque-aes-gcm-ciphertext').toString('base64')
+            }
+          ]
+        }
+      });
+
+      // Verify GET /v1/vaults/:vaultId/stats auth, ownership isolation, and exact metrics
+      const unauthStats = await app.inject({ method: 'GET', url: `/v1/vaults/${plainVaultId}/stats` });
+      expect(unauthStats.statusCode).toBe(401);
+
+      const crossOwnerStats = await app.inject({
+        method: 'GET',
+        url: `/v1/vaults/${e2eeVaultId}/stats`,
+        headers: { authorization: `Bearer ${u1.accessToken}` }
+      });
+      expect(crossOwnerStats.statusCode).toBe(404);
+
+      const stats1 = await app.inject({
+        method: 'GET',
+        url: `/v1/vaults/${plainVaultId}/stats`,
+        headers: { authorization: `Bearer ${u1.accessToken}` }
+      });
+      expect(stats1.statusCode).toBe(200);
+      expect(stats1.json()).toEqual({
+        vaultId: plainVaultId,
+        opCount: 1,
+        latestSeq: 1,
+        minRetainedSeq: 0,
+        blobCount: 2,
+        totalBlobBytes: liveBytes.byteLength + orphanBytes.byteLength
+      });
+    } finally {
+      openApps.delete(app);
+      await app.close();
+    }
+
+    // Add a leftover crashed `.tmp` upload file in blobsDir
+    const staleTmp = path.join(dataDir, 'blobs', `${plainVaultId}_deadbeef.tmp`);
+    fs.writeFileSync(staleTmp, 'partial-upload');
+
+    // Hot backup (`VACUUM INTO` + quick_check)
+    const backupOutPath = path.join(dataDir, 'backups', 'sync-hot-backup.db');
+    const hotBackup = runServerHotBackup({ dataDir, outDbPath: backupOutPath });
+    expect(hotBackup.ok).toBe(true);
+    expect(hotBackup.users).toBe(2);
+    expect(hotBackup.vaults).toBe(2);
+    expect(hotBackup.ops).toBe(2);
+    expect(hotBackup.blobs).toBe(3);
+    expect(() => runServerHotBackup({ dataDir, outDbPath: path.join(dataDir, 'sync.db') })).toThrow();
+
+    // Server orphan blob GC: dry-run -> apply (gracePeriodMs: 0, future nowMs)
+    const futureNow = Date.now() + 10_000;
+    const preview = runServerOrphanBlobGc({ dataDir, apply: false, gracePeriodMs: 0, nowMs: futureNow });
+    expect(preview.dryRun).toBe(true);
+    expect(preview.protectedE2eeBlobs).toBe(1);
+    expect(preview.orphanCount).toBe(2); // 1 unreferenced plaintext blob + 1 stale .tmp file!
+    expect(preview.deletedCount).toBe(0);
+
+    const applied = runServerOrphanBlobGc({ dataDir, apply: true, gracePeriodMs: 0, nowMs: futureNow });
+    expect(applied.dryRun).toBe(false);
+    expect(applied.protectedE2eeBlobs).toBe(1);
+    expect(applied.deletedCount).toBe(2);
+    expect(fs.existsSync(staleTmp)).toBe(false);
+    expect(fs.existsSync(path.join(dataDir, 'blobs', `${plainVaultId}_${orphanPlainBlobId}`))).toBe(false);
+    expect(fs.existsSync(path.join(dataDir, 'blobs', `${plainVaultId}_${livePlainBlobId}`))).toBe(true);
+    expect(fs.existsSync(path.join(dataDir, 'blobs', `${e2eeVaultId}_${e2eeOpaqueBlobId}`))).toBe(true);
   });
 });

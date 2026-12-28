@@ -36,7 +36,9 @@ import {
 } from '../../../apps/desktop/src/main/orphanBlobGc.ts';
 import {
   exportVaultBackupFile,
-  inspectVaultBackupFile
+  inspectVaultBackupFile,
+  isEncryptedVaultBackupFile,
+  restoreVaultBackupFile
 } from '../../../apps/desktop/src/main/vaultBackup.ts';
 import {
   createDirectSqliteImportExecutor,
@@ -80,6 +82,8 @@ export async function runCliBackup(params: {
   outPath: string;
   dbPath: string;
   appVersion?: string;
+  passphrase?: string;
+  pbkdf2Iterations?: number;
 }) {
   const dbPath = path.resolve(params.dbPath);
   if (!fs.existsSync(dbPath)) {
@@ -93,7 +97,7 @@ export async function runCliBackup(params: {
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA busy_timeout = 5000;');
   try {
-    const { archiveBytes, manifest } = await exportVaultBackupFile({
+    const { archiveBytes, manifest, encrypted } = await exportVaultBackupFile({
       db: {
         backupTo: async (destPath: string) => {
           fs.mkdirSync(path.dirname(destPath), { recursive: true });
@@ -104,12 +108,15 @@ export async function runCliBackup(params: {
       blobsDir,
       historyDir,
       destPath: outPath,
-      appVersion: params.appVersion ?? readCliPackageVersion()
+      appVersion: params.appVersion ?? readCliPackageVersion(),
+      passphrase: params.passphrase,
+      pbkdf2Iterations: params.pbkdf2Iterations
     });
     return {
       ok: true as const,
       archivePath: outPath,
       archiveBytes,
+      encrypted,
       appVersion: manifest.appVersion,
       schemaVersion: manifest.schemaVersion,
       counts: manifest.counts,
@@ -121,14 +128,49 @@ export async function runCliBackup(params: {
   }
 }
 
-export async function runCliVerifyBackup(params: { archivePath: string }) {
+export async function runCliVerifyBackup(params: { archivePath: string; passphrase?: string }) {
   const archivePath = path.resolve(params.archivePath);
-  const manifest = await inspectVaultBackupFile(archivePath);
+  const encrypted = isEncryptedVaultBackupFile(archivePath);
+  const manifest = await inspectVaultBackupFile(archivePath, { passphrase: params.passphrase });
   return {
     ok: true as const,
     archivePath,
+    encrypted,
     format: manifest.format,
     formatVersion: manifest.formatVersion,
+    appVersion: manifest.appVersion,
+    schemaVersion: manifest.schemaVersion,
+    counts: manifest.counts,
+    blobsCount: manifest.blobs.length,
+    historiesCount: manifest.histories?.length ?? 0
+  };
+}
+
+export async function runCliRestoreBackup(params: {
+  archivePath: string;
+  dbPath: string;
+  passphrase?: string;
+}) {
+  const archivePath = path.resolve(params.archivePath);
+  const resolvedDbPath = path.resolve(params.dbPath);
+  const vaultDir = path.dirname(resolvedDbPath);
+  const encrypted = isEncryptedVaultBackupFile(archivePath);
+  const manifest = await restoreVaultBackupFile({
+    archivePath,
+    vaultDir,
+    passphrase: params.passphrase,
+    stopLiveServices: async () => {},
+    reopenLiveServices: async () => {
+      const checkDb = ensureCliSqliteSchema(path.join(vaultDir, 'cure.db'));
+      checkDb.close();
+    }
+  });
+  return {
+    ok: true as const,
+    archivePath,
+    dbPath: path.join(vaultDir, 'cure.db'),
+    vaultDir,
+    encrypted,
     appVersion: manifest.appVersion,
     schemaVersion: manifest.schemaVersion,
     counts: manifest.counts,
