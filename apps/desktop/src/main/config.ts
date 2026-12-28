@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ThemePreference } from '@cure/core';
+import { isPaperStockId, type PaperStockId } from '@cure/design-tokens/paper-stocks';
+import { parseSavedWindowBounds, type SavedWindowBounds } from './windowBounds';
 
 export const ZOOM_STEPS = [60, 75, 80, 90, 95, 100, 105, 110, 115, 125, 150, 175] as const;
 export const DEFAULT_AUTO_BACKUP_KEEP_LAST = 7 as const;
@@ -13,14 +15,16 @@ export interface AutoBackupConfig {
 
 export interface AppConfig {
   theme: ThemePreference;
+  paperStock?: PaperStockId;
   zoomPercent: number;
-  windowBounds?: { width: number; height: number; x?: number; y?: number; isMaximized?: boolean };
+  windowBounds?: SavedWindowBounds;
   mirrorDir?: string | null;
   autoBackup?: AutoBackupConfig;
 }
 
 const DEFAULT_CONFIG: AppConfig = {
   theme: 'system',
+  paperStock: 'xuan',
   zoomPercent: 100
 };
 
@@ -32,6 +36,7 @@ export function readAppConfig(userDataPath: string): AppConfig {
       raw.theme === 'light' || raw.theme === 'dark' || raw.theme === 'system'
         ? raw.theme
         : DEFAULT_CONFIG.theme;
+    const paperStock: PaperStockId = isPaperStockId(raw.paperStock) ? raw.paperStock : 'xuan';
     const zoomPercent =
       typeof raw.zoomPercent === 'number' &&
       Number.isFinite(raw.zoomPercent) &&
@@ -39,6 +44,7 @@ export function readAppConfig(userDataPath: string): AppConfig {
       raw.zoomPercent <= 200
         ? Math.round(raw.zoomPercent)
         : DEFAULT_CONFIG.zoomPercent;
+    const windowBounds = parseSavedWindowBounds(raw.windowBounds);
     const mirrorDir = typeof raw.mirrorDir === 'string' && raw.mirrorDir.trim() ? raw.mirrorDir.trim() : null;
     const autoBackup: AutoBackupConfig | undefined =
       raw.autoBackup && typeof raw.autoBackup === 'object'
@@ -56,8 +62,9 @@ export function readAppConfig(userDataPath: string): AppConfig {
         : undefined;
     return {
       theme,
+      paperStock,
       zoomPercent,
-      windowBounds: raw.windowBounds,
+      ...(windowBounds ? { windowBounds } : {}),
       mirrorDir,
       ...(autoBackup ? { autoBackup } : {})
     };

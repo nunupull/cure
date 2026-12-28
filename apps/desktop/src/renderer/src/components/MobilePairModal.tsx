@@ -1,13 +1,21 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, RefreshCw, Smartphone, Wifi, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { MobileBridgeInfo } from '../../../shared/ipc';
+import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap';
 import { desktopApi } from '../store/api';
 
 export function MobilePairModal({ onClose }: { onClose: () => void }) {
   const [info, setInfo] = useState<MobileBridgeInfo | null>(null);
   const [copied, setCopied] = useState(false);
   const [rotating, setRotating] = useState(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useDialogFocusTrap({
+    open: true,
+    containerRef: dialogRef,
+    onClose
+  });
 
   const load = async (): Promise<void> => {
     try {
@@ -41,14 +49,9 @@ export function MobilePairModal({ onClose }: { onClose: () => void }) {
     };
     start();
     document.addEventListener('visibilitychange', onVisibility);
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
     return () => {
       stop();
       document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('keydown', onKey);
     };
   }, [onClose]);
 
@@ -89,6 +92,7 @@ export function MobilePairModal({ onClose }: { onClose: () => void }) {
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label="手机扫码直连"
@@ -96,7 +100,7 @@ export function MobilePairModal({ onClose }: { onClose: () => void }) {
       >
         <div className="flex items-center justify-between border-b border-[var(--hairline)] px-4 py-3">
           <div className="flex items-center gap-2">
-            <Smartphone size={15} style={{ color: 'var(--accent-seal)' }} />
+            <Smartphone size={15} strokeWidth={1.65} style={{ color: 'var(--accent-seal)' }} />
             <span className="text-[13.5px] font-semibold text-ink">手机扫码直连</span>
             {info?.running && (
               <span
@@ -107,7 +111,7 @@ export function MobilePairModal({ onClose }: { onClose: () => void }) {
                   color: info.connectedClients > 0 ? 'var(--sem-success)' : 'var(--ink-muted)'
                 }}
               >
-                <Wifi size={10.5} />
+                <Wifi size={10.5} strokeWidth={1.65} />
                 {info.connectedClients > 0 ? `已连 ${info.connectedClients} 台` : '同一 Wi-Fi'}
               </span>
             )}
@@ -118,7 +122,7 @@ export function MobilePairModal({ onClose }: { onClose: () => void }) {
             onClick={onClose}
             className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)] text-ink-muted"
           >
-            <X size={14} />
+            <X size={14} strokeWidth={1.65} />
           </button>
         </div>
 
@@ -155,7 +159,7 @@ export function MobilePairModal({ onClose }: { onClose: () => void }) {
                     {info.url}
                   </span>
                   <span className="shrink-0 text-ink-muted">
-                    {copied ? <Check size={13.5} style={{ color: 'var(--sem-success)' }} /> : <Copy size={13.5} />}
+                    {copied ? <Check size={13.5} strokeWidth={1.65} style={{ color: 'var(--sem-success)' }} /> : <Copy size={13.5} strokeWidth={1.65} />}
                   </span>
                 </button>
               </div>
@@ -185,7 +189,7 @@ export function MobilePairModal({ onClose }: { onClose: () => void }) {
                   onClick={() => void handleRotate()}
                   className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-xs)] px-2.5 py-1 text-[12px] text-ink-secondary"
                 >
-                  <RefreshCw size={12.5} className={rotating ? 'animate-spin' : ''} />
+                  <RefreshCw size={12.5} strokeWidth={1.65} className={rotating ? 'animate-spin' : ''} />
                   刷新配对码
                 </button>
                 <span className="text-[12px] text-ink-muted">

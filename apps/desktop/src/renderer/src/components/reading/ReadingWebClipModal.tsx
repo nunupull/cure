@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Loader2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { ClippedArticlePayload } from '../../../../shared/ipc';
+import { useDialogFocusTrap } from '../../hooks/useDialogFocusTrap';
 import { desktopApi, isElectronEnv } from '../../store/api';
 
 export function ReadingWebClipModal({
@@ -17,6 +18,15 @@ export function ReadingWebClipModal({
   const [clipUrl, setClipUrl] = useState('');
   const [clipHtml, setClipHtml] = useState('');
   const [clipBusy, setClipBusy] = useState(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const urlInputRef = useRef<HTMLInputElement | null>(null);
+
+  useDialogFocusTrap({
+    open,
+    containerRef: dialogRef,
+    onClose,
+    initialFocusRef: urlInputRef
+  });
 
   if (!open) return null;
 
@@ -52,6 +62,7 @@ export function ReadingWebClipModal({
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="cure-clip-title"
@@ -104,8 +115,21 @@ export function ReadingWebClipModal({
               {clipTab === 'url' ? '网页链接（支持公网 http/https 网址）' : '来源网址（可选，用于记录出处）'}
             </span>
             <input
+              ref={urlInputRef}
               value={clipUrl}
               onChange={(e) => setClipUrl(e.target.value)}
+              onKeyDown={(e) => {
+                if (
+                  e.key === 'Enter' &&
+                  clipTab === 'url' &&
+                  !e.nativeEvent.isComposing &&
+                  clipUrl.trim() &&
+                  !clipBusy
+                ) {
+                  e.preventDefault();
+                  void handleSubmit();
+                }
+              }}
               placeholder="https://example.com/article"
               className="rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper px-3 py-1.5 text-[13px] text-ink"
             />

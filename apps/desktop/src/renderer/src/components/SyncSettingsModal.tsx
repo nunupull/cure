@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { AlertTriangle, Cloud, Database, HardDrive, Lock, RefreshCw, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type {
@@ -7,6 +7,7 @@ import type {
   SyncPairingBundle,
   WebDavPairingProfile
 } from '@cure/sync-protocol';
+import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap';
 import { syncController } from '../store/syncClient';
 import { useUiStore } from '../store/uiStore';
 import { useVaultStore } from '../store/vaultStore';
@@ -38,6 +39,13 @@ export function SyncSettingsModal() {
   const [webdavPrefill, setWebdavPrefill] = useState<WebDavPairingProfile | null>(null);
   const [s3Prefill, setS3Prefill] = useState<S3PairingProfile | null>(null);
   const [attSummary, setAttSummary] = useState({ totalRequired: 0, missingLocal: 0, pendingUpload: 0 });
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useDialogFocusTrap({
+    open,
+    containerRef: dialogRef,
+    onClose: () => setOpen(false)
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -89,6 +97,7 @@ export function SyncSettingsModal() {
       onPointerDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="cure-settings-title"
@@ -105,7 +114,7 @@ export function SyncSettingsModal() {
             onClick={() => setOpen(false)}
             className="cure-wash rounded-[var(--radius-xs)] p-1 text-ink-muted"
           >
-            <X size={16} />
+            <X size={16} strokeWidth={1.65} />
           </button>
         </div>
 
@@ -113,7 +122,7 @@ export function SyncSettingsModal() {
           <section>
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <h3 className="flex items-center gap-1.5 text-[12px] font-semibold tracking-wider text-ink-muted uppercase">
-                <Cloud size={13.5} />
+                <Cloud size={13.5} strokeWidth={1.65} />
                 多设备云同步（自建服务 / WebDAV / S3 对象存储）
               </h3>
               <div className="cure-tabular flex flex-wrap items-center gap-1.5 text-[12px]">
@@ -134,7 +143,7 @@ export function SyncSettingsModal() {
                           : 'var(--ink-secondary)'
                   }}
                 >
-                  {activeE2ee?.enabled && <Lock size={11} />}
+                  {activeE2ee?.enabled && <Lock size={11} strokeWidth={1.65} />}
                   {statusLabel}
                   {syncState.lastSyncedAt ? ` · ${new Date(syncState.lastSyncedAt).toLocaleTimeString()}` : ''}
                 </span>
@@ -158,7 +167,7 @@ export function SyncSettingsModal() {
                       color: syncTab === 'cure-server' ? 'var(--accent-seal)' : 'var(--ink-secondary)'
                     }}
                   >
-                    <Cloud size={13} />
+                    <Cloud size={13} strokeWidth={1.65} />
                     自建同步服务
                     {activeBackend === 'cure-server' && <span className="h-1.5 w-1.5 rounded-full bg-[var(--sem-success)]" />}
                   </button>
@@ -172,7 +181,7 @@ export function SyncSettingsModal() {
                       color: syncTab === 'webdav' ? 'var(--accent-seal)' : 'var(--ink-secondary)'
                     }}
                   >
-                    <HardDrive size={13} />
+                    <HardDrive size={13} strokeWidth={1.65} />
                     WebDAV / NAS
                     {activeBackend === 'webdav' && <span className="h-1.5 w-1.5 rounded-full bg-[var(--sem-success)]" />}
                   </button>
@@ -186,7 +195,7 @@ export function SyncSettingsModal() {
                       color: syncTab === 's3' ? 'var(--accent-seal)' : 'var(--ink-secondary)'
                     }}
                   >
-                    <Database size={13} />
+                    <Database size={13} strokeWidth={1.65} />
                     S3 对象存储
                     {activeBackend === 's3' && <span className="h-1.5 w-1.5 rounded-full bg-[var(--sem-success)]" />}
                   </button>
@@ -200,7 +209,7 @@ export function SyncSettingsModal() {
               {(syncState.lastError || missingLocalBlobCount > 0) && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-xs)] bg-[var(--sem-danger-soft)] px-3 py-2 text-[12px] text-[var(--sem-danger)]">
                   <span className="inline-flex min-w-0 flex-1 items-center gap-1.5">
-                    <AlertTriangle size={13.5} className="shrink-0" />
+                    <AlertTriangle size={13.5} strokeWidth={1.65} className="shrink-0" />
                     <span>
                       {syncState.lastError ?? `有 ${missingLocalBlobCount} 份同步附件尚未下载或未通过 SHA-256 校验`}
                     </span>
@@ -212,7 +221,7 @@ export function SyncSettingsModal() {
                       onClick={() => void syncController.syncNow()}
                       className="cure-wash inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--sem-danger)]/40 bg-paper px-2.5 py-0.5 text-[12px] font-medium text-[var(--sem-danger)]"
                     >
-                      <RefreshCw size={11.5} className={syncState.status === 'syncing' ? 'animate-spin' : ''} />
+                      <RefreshCw size={11.5} strokeWidth={1.65} className={syncState.status === 'syncing' ? 'animate-spin' : ''} />
                       重试同步附件
                     </button>
                   )}

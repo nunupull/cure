@@ -121,6 +121,21 @@ export function buildThinkingDisableFields(baseUrl: string, model: string): Reco
   return { enable_thinking: false };
 }
 
+const liveAiRunControllers = new Set<AbortController>();
+
+export function abortAllActiveAiRuns(): number {
+  const count = liveAiRunControllers.size;
+  for (const ctrl of liveAiRunControllers) {
+    try {
+      ctrl.abort();
+    } catch {
+      // ignore
+    }
+  }
+  liveAiRunControllers.clear();
+  return count;
+}
+
 function linkAbortSignals(externalSignal: AbortSignal | undefined, timeoutMs: number): {
   signal: AbortSignal;
   cleanup: () => void;
@@ -413,9 +428,16 @@ export async function runAiAgent(params: {
   };
   let allowVendorThinkingFields = Boolean(config.disableThinking);
 
+  const runShutdownCtrl = new AbortController();
+  liveAiRunControllers.add(runShutdownCtrl);
+  const onParentAbort = (): void => runShutdownCtrl.abort();
+  if (externalSignal?.aborted) runShutdownCtrl.abort();
+  else externalSignal?.addEventListener('abort', onParentAbort, { once: true });
+  const effectiveSignal = runShutdownCtrl.signal;
+
   try {
     while (true) {
-      if (externalSignal?.aborted) {
+      if (effectiveSignal.aborted) {
         return {
           ok: false,
           aborted: true,
@@ -428,7 +450,7 @@ export async function runAiAgent(params: {
       budget.consumeStep();
       const stepNum = budget.snapshot().steps;
 
-      const linked = linkAbortSignals(externalSignal, 60_000);
+      const linked = linkAbortSignals(effectiveSignal, 60_000);
       let parsedTurn: Awaited<ReturnType<typeof consumeChatCompletionResponse>>;
       try {
         const sendCompletionRequest = async (includeThinkingFields: boolean): Promise<Response> => {
@@ -502,7 +524,7 @@ export async function runAiAgent(params: {
       });
 
       for (const call of parsedTurn.toolCalls) {
-        if (externalSignal?.aborted) {
+        if (effectiveSignal.aborted) {
           return {
             ok: false,
             aborted: true,
@@ -556,7 +578,7 @@ export async function runAiAgent(params: {
       }
     }
   } catch (err) {
-    if (err instanceof Error && (err.name === 'UserAbortError' || externalSignal?.aborted)) {
+    if (err instanceof Error && (err.name === 'UserAbortError' || effectiveSignal.aborted)) {
       return {
         ok: false,
         aborted: true,
@@ -576,5 +598,8 @@ export async function runAiAgent(params: {
       steps,
       budget: budget.snapshot()
     };
+  } finally {
+    externalSignal?.removeEventListener('abort', onParentAbort);
+    liveAiRunControllers.delete(runShutdownCtrl);
   }
 }

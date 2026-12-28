@@ -53,19 +53,27 @@ export function registerSearchOcrIpc(deps: RegisterSearchOcrIpcDeps): void {
     const fetchLimit = Math.min(200, safeLimit * 2);
     const match = buildFtsMatchQuery(trimmed);
 
+    const ftsCandidatesLimit = Math.min(256, fetchLimit + 16);
     const [ftsHits, semHits] = await Promise.all([
       match
         ? getPool()
             .query<{ leaf_id: string; title: string; snip: string; rank: number }>(
-              `SELECT l.id AS leaf_id, l.title AS title,
-                      replace(snippet(search_fts, 2, '[[', ']]', '…', 24), 'ㅤ', '') AS snip,
-                      bm25(search_fts, 0.0, 6.0, 1.0) AS rank
-                 FROM search_fts
-                 JOIN leaves l ON l.id = search_fts.leaf_id
-                WHERE search_fts MATCH ? AND l.deleted_at_hlc IS NULL
-                ORDER BY rank ASC
+              `WITH top_fts AS (
+                 SELECT leaf_id,
+                        replace(snippet(search_fts, 2, '[[', ']]', '…', 24), 'ㅤ', '') AS snip,
+                        bm25(search_fts, 0.0, 6.0, 1.0) AS rank
+                   FROM search_fts
+                  WHERE search_fts MATCH ?
+                  ORDER BY rank ASC
+                  LIMIT ?
+               )
+               SELECT l.id AS leaf_id, l.title AS title, top_fts.snip AS snip, top_fts.rank AS rank
+                 FROM top_fts
+                 JOIN leaves l ON l.id = top_fts.leaf_id
+                WHERE l.deleted_at_hlc IS NULL
+                ORDER BY top_fts.rank ASC
                 LIMIT ?`,
-              [match, fetchLimit]
+              [match, ftsCandidatesLimit, fetchLimit]
             )
             .then((rows) =>
               rows.map((r) => ({
@@ -76,7 +84,11 @@ export function registerSearchOcrIpc(deps: RegisterSearchOcrIpcDeps): void {
               }))
             )
         : Promise.resolve<SearchHit[]>([]),
-      embeddingIndexer.searchSemantic(trimmed, fetchLimit, 1500)
+      // Return Stage-1 FTS5 immediately (< 10ms) without blocking on 1,500ms HTTP /embeddings;
+      // cached query vectors fuse synchronously against the contiguous Float32Array slab.
+      typeof embeddingIndexer.searchSemanticNonBlocking === 'function'
+        ? embeddingIndexer.searchSemanticNonBlocking(trimmed, fetchLimit, 0)
+        : embeddingIndexer.searchSemantic(trimmed, fetchLimit, 1500)
     ]);
 
     if (semHits.length === 0) return ftsHits.slice(0, safeLimit);
@@ -123,21 +135,32 @@ export function registerSearchOcrIpc(deps: RegisterSearchOcrIpcDeps): void {
     const match = buildFtsMatchQuery(String(query ?? ''));
     if (!match) return [];
     const safeLimit = Math.max(1, Math.min(50, Math.floor(limit)));
+    const sourceFetchLimit = Math.min(160, safeLimit * 3);
     const rows = await getPool().query<{
       source_id: string; page: string | number; title: string; kind: string; snip: string; rank: number;
     }>(
-      `SELECT s.id AS source_id,
-              CAST(source_fts.page AS INTEGER) AS page,
+      `WITH top_src_fts AS (
+         SELECT source_id,
+                CAST(page AS INTEGER) AS page,
+                replace(snippet(source_fts, 3, '[[', ']]', '…', 24), 'ㅤ', '') AS snip,
+                bm25(source_fts, 0.0, 0.0, 4.0, 1.0) AS rank
+           FROM source_fts
+          WHERE source_fts MATCH ?
+          ORDER BY rank ASC
+          LIMIT ?
+       )
+       SELECT s.id AS source_id,
+              top_src_fts.page AS page,
               s.title AS title,
               s.kind AS kind,
-              replace(snippet(source_fts, 3, '[[', ']]', '…', 24), 'ㅤ', '') AS snip,
-              bm25(source_fts, 0.0, 0.0, 4.0, 1.0) AS rank
-         FROM source_fts
-         JOIN sources s ON s.id = source_fts.source_id
-        WHERE source_fts MATCH ? AND s.deleted_at_hlc IS NULL
-        ORDER BY rank ASC
+              top_src_fts.snip AS snip,
+              top_src_fts.rank AS rank
+         FROM top_src_fts
+         JOIN sources s ON s.id = top_src_fts.source_id
+        WHERE s.deleted_at_hlc IS NULL
+        ORDER BY top_src_fts.rank ASC
         LIMIT ?`,
-      [match, safeLimit * 2]
+      [match, sourceFetchLimit + 16, sourceFetchLimit]
     );
     const seen = new Set<string>();
     const out: SourceSearchHit[] = [];
@@ -206,7 +229,7 @@ export function registerSearchOcrIpc(deps: RegisterSearchOcrIpcDeps): void {
     'cure:ocr:run-page',
     async (
       event,
-      params: { sourceId: string; page: number; pngBase64: string; lang?: string }
+      params: { sourceId: string; page: number; pngBase64?: string; pngBytes?: Uint8Array; lang?: string }
     ): Promise<OcrPageResultPayload> => {
       if (!isTrustedSender(event)) throw new Error('Untrusted sender');
       const sid = String(params?.sourceId ?? '').trim();
@@ -233,7 +256,11 @@ export function registerSearchOcrIpc(deps: RegisterSearchOcrIpcDeps): void {
         return { ok: false, lang: '', text: '', words: [], error: '未找到对应文献' };
       }
 
-      const res = await ocrService.recognizePng(String(params.pngBase64 ?? ''), params.lang);
+      const encodedPng =
+        params.pngBytes instanceof Uint8Array && params.pngBytes.byteLength > 0
+          ? Buffer.from(params.pngBytes).toString('base64')
+          : String(params.pngBase64 ?? '');
+      const res = await ocrService.recognizePng(encodedPng, params.lang);
       if (!res.ok) return res;
 
       const stillExists = await db.queryOnWriter<{ title: string; deleted_at_hlc: string | null }>(

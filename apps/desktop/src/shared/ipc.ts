@@ -339,6 +339,9 @@ export interface CureDesktopApi {
   setZoomPercent: (percent: number) => Promise<number>;
   getZoomPercent: () => Promise<number>;
   setNativeTheme: (pref: ThemePreference) => Promise<void>;
+  setNativeAppearance?: (params: { theme: ThemePreference; paperStock?: string }) => Promise<void>;
+  onFlushBeforeClose?: (cb: (nonce: string) => void) => () => void;
+  ackFlushBeforeClose?: (nonce: string) => Promise<void>;
   loadVault: () => Promise<VaultSnapshot>;
   loadVaultCore: (preferredDeskId?: string | null) => Promise<VaultCoreSnapshot>;
   loadDeskEntities: (deskId: string) => Promise<DeskBundleSlice>;
@@ -380,7 +383,8 @@ export interface CureDesktopApi {
   runPdfPageOcr: (params: {
     sourceId: string;
     page: number;
-    pngBase64: string;
+    pngBase64?: string;
+    pngBytes?: Uint8Array;
     lang?: string;
   }) => Promise<OcrPageResultPayload>;
   getEmbeddingStatus: () => Promise<EmbeddingIndexStatusPayload>;

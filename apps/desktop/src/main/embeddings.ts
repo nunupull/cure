@@ -10,7 +10,6 @@
 import crypto from 'node:crypto';
 import {
   bytesToFloat32,
-  cosineSimilarity,
   float32ToBytes,
   normalizeVector,
   prepareEmbeddingText
@@ -161,9 +160,27 @@ interface EmbeddingRow {
   vector_blob: Uint8Array;
 }
 
+interface CountWatermarkRow {
+  cnt: number;
+  max_ts: number;
+}
+
 interface CountRow {
   cnt: number;
 }
+
+interface ContiguousVectorSlab {
+  pool: SqlitePool;
+  model: string;
+  dims: number;
+  count: number;
+  leafIds: string[];
+  slab: Float32Array;
+  watermarkCount: number;
+  watermarkMaxTs: number;
+}
+
+const MAX_QUERY_VECTOR_CACHE = 128;
 
 export class LocalEmbeddingIndexer {
   private readonly getPool: () => SqlitePool;
@@ -173,10 +190,116 @@ export class LocalEmbeddingIndexer {
   private lastError: string | null = null;
   private pendingTimer: ReturnType<typeof setTimeout> | null = null;
   private generation = 0;
+  private slabCache: ContiguousVectorSlab | null = null;
+  private readonly queryVectorCache = new Map<string, Float32Array>();
+  private readonly inFlightQueries = new Map<string, Promise<Float32Array | undefined>>();
 
   constructor(getPool: () => SqlitePool, getConfig: () => AiConfigPayload) {
     this.getPool = getPool;
     this.getConfig = getConfig;
+  }
+
+  private invalidateCaches(clearQueryVectors = false): void {
+    this.slabCache = null;
+    if (clearQueryVectors) {
+      this.queryVectorCache.clear();
+    }
+  }
+
+  private rememberQueryVector(cacheKey: string, vec: Float32Array): void {
+    if (this.queryVectorCache.has(cacheKey)) {
+      this.queryVectorCache.delete(cacheKey);
+    } else if (this.queryVectorCache.size >= MAX_QUERY_VECTOR_CACHE) {
+      const oldest = this.queryVectorCache.keys().next().value;
+      if (oldest !== undefined) this.queryVectorCache.delete(oldest);
+    }
+    this.queryVectorCache.set(cacheKey, vec);
+  }
+
+  private async ensureVectorSlab(
+    pool: SqlitePool,
+    activeModel: string,
+    dims: number,
+    watermarkCount: number,
+    watermarkMaxTs: number
+  ): Promise<ContiguousVectorSlab | null> {
+    const cached = this.slabCache;
+    if (
+      cached &&
+      cached.pool === pool &&
+      cached.model === activeModel &&
+      cached.dims === dims &&
+      cached.watermarkCount === watermarkCount &&
+      cached.watermarkMaxTs === watermarkMaxTs
+    ) {
+      return cached;
+    }
+
+    const rows = await pool.query<EmbeddingRow>(
+      `SELECT e.leaf_id, e.dims, e.vector_blob
+         FROM leaf_embeddings e
+         JOIN leaves l ON l.id = e.leaf_id
+        WHERE e.model = ? AND e.dims = ? AND l.deleted_at_hlc IS NULL
+        ORDER BY e.leaf_id ASC`,
+      [activeModel, dims]
+    );
+
+    const valid: Array<{ leafId: string; vec: Float32Array }> = [];
+    const expectedByteLen = dims * Float32Array.BYTES_PER_ELEMENT;
+    for (const row of rows) {
+      if (!(row.vector_blob instanceof Uint8Array)) continue;
+      if (Number(row.dims) !== dims || row.vector_blob.byteLength !== expectedByteLen) continue;
+      valid.push({ leafId: row.leaf_id, vec: normalizeVector(bytesToFloat32(row.vector_blob)) });
+    }
+
+    const slab = new Float32Array(valid.length * dims);
+    const leafIds = new Array<string>(valid.length);
+    for (let i = 0; i < valid.length; i++) {
+      const item = valid[i]!;
+      leafIds[i] = item.leafId;
+      slab.set(item.vec, i * dims);
+    }
+
+    const built: ContiguousVectorSlab = {
+      pool,
+      model: activeModel,
+      dims,
+      count: valid.length,
+      leafIds,
+      slab,
+      watermarkCount,
+      watermarkMaxTs
+    };
+    this.slabCache = built;
+    return built;
+  }
+
+  private scoreAgainstSlab(
+    slabData: ContiguousVectorSlab,
+    queryVector: Float32Array,
+    maxResults: number
+  ): Array<{ leafId: string; score: number }> {
+    const { slab, dims, count, leafIds } = slabData;
+    if (count === 0 || queryVector.length !== dims) return [];
+
+    const scored: Array<{ leafId: string; score: number }> = [];
+    for (let r = 0; r < count; r++) {
+      const base = r * dims;
+      let dot = 0;
+      for (let d = 0; d < dims; d++) {
+        dot += queryVector[d]! * slab[base + d]!;
+      }
+      if (dot > SEMANTIC_MIN_SCORE) {
+        scored.push({ leafId: leafIds[r]!, score: dot });
+      }
+    }
+
+    scored.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return a.leafId < b.leafId ? -1 : a.leafId > b.leafId ? 1 : 0;
+    });
+
+    return scored.slice(0, maxResults);
   }
 
   private getActiveModel(cfg: AiConfigPayload = this.getConfig()): string {
@@ -302,6 +425,7 @@ export class LocalEmbeddingIndexer {
         });
       }
       await pool.execute(pruneStatements);
+      this.invalidateCaches(false);
 
       for (let offset = 0; offset < dirty.length; offset += safeBatchSize) {
         if (!this.isContextCurrent(generation, pool, activeModel)) {
@@ -348,6 +472,7 @@ export class LocalEmbeddingIndexer {
         if (statements.length > 0) {
           await pool.execute(statements);
           indexed += statements.length;
+          this.invalidateCaches(false);
         }
       }
 
@@ -363,6 +488,7 @@ export class LocalEmbeddingIndexer {
              OR leaf_id NOT IN (SELECT id FROM leaves)`,
         [activeModel]
       );
+      this.invalidateCaches(false);
 
       this.lastError = null;
       return { indexed, skipped };
@@ -376,6 +502,115 @@ export class LocalEmbeddingIndexer {
         this.rerunNeeded = false;
         this.scheduleBackgroundIndex(0);
       }
+    }
+  }
+
+  private async fetchOrGetCachedQueryVector(
+    cfg: AiConfigPayload,
+    activeModel: string,
+    trimmed: string,
+    timeoutMs: number
+  ): Promise<Float32Array | undefined> {
+    const cacheKey = `${activeModel}\0${trimmed}`;
+    const hit = this.queryVectorCache.get(cacheKey);
+    if (hit) {
+      this.rememberQueryVector(cacheKey, hit);
+      return hit;
+    }
+
+    const existing = this.inFlightQueries.get(cacheKey);
+    if (existing) return existing;
+
+    const reqPromise = requestEmbeddings(cfg, [trimmed], timeoutMs)
+      .then((vecs) => {
+        const vec = vecs[0];
+        if (vec && vec.length > 0) {
+          this.rememberQueryVector(cacheKey, vec);
+        }
+        return vec;
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        this.inFlightQueries.delete(cacheKey);
+      });
+
+    this.inFlightQueries.set(cacheKey, reqPromise);
+    return reqPromise;
+  }
+
+  private async queryWatermark(
+    pool: SqlitePool,
+    activeModel: string
+  ): Promise<{ count: number; maxTs: number }> {
+    try {
+      const rows = await pool.query<CountWatermarkRow>(
+        `SELECT COUNT(*) AS cnt, COALESCE(MAX(e.updated_at), 0) AS max_ts
+           FROM leaf_embeddings e
+           JOIN leaves l ON l.id = e.leaf_id
+          WHERE e.model = ? AND l.deleted_at_hlc IS NULL`,
+        [activeModel]
+      );
+      return {
+        count: Number(rows[0]?.cnt ?? 0),
+        maxTs: Number(rows[0]?.max_ts ?? 0)
+      };
+    } catch {
+      return { count: 0, maxTs: 0 };
+    }
+  }
+
+  /**
+   * Non-blocking semantic lookup for interactive keystroke search (`cure:search:leaves`):
+   * - If the query vector is already cached in RAM, scores against the contiguous
+   *   `Float32Array` slab immediately (`0` HTTP wait, `< 10ms` total).
+   * - Otherwise triggers background query-vector warm-up without blocking Stage-1 FTS5
+   *   behind `1,500ms` HTTP `/embeddings` latency (`fastWaitMs = 0` by default).
+   */
+  async searchSemanticNonBlocking(
+    query: string,
+    limit = 30,
+    fastWaitMs = 0
+  ): Promise<Array<{ leafId: string; score: number }>> {
+    const trimmed = query.trim();
+    const maxResults = Math.floor(limit);
+    if (!trimmed || maxResults <= 0) return [];
+
+    const cfg = this.getConfig();
+    const activeModel = this.getActiveModel(cfg);
+    if (!this.isConfigEnabled(cfg) || !activeModel) return [];
+
+    const generation = this.generation;
+    let pool: SqlitePool;
+    try {
+      pool = this.getPool();
+    } catch {
+      return [];
+    }
+
+    const { count, maxTs } = await this.queryWatermark(pool, activeModel);
+    if (count === 0) return [];
+
+    const cacheKey = `${activeModel}\0${trimmed}`;
+    let queryVector = this.queryVectorCache.get(cacheKey);
+    if (!queryVector) {
+      const bgPromise = this.fetchOrGetCachedQueryVector(cfg, activeModel, trimmed, 1500);
+      if (fastWaitMs <= 0) {
+        return [];
+      }
+      queryVector = await Promise.race([
+        bgPromise,
+        new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), fastWaitMs))
+      ]);
+      if (!queryVector) return [];
+    }
+
+    if (!this.isContextCurrent(generation, pool, activeModel)) return [];
+    try {
+      const slabData = await this.ensureVectorSlab(pool, activeModel, queryVector.length, count, maxTs);
+      if (!slabData) return [];
+      return this.scoreAgainstSlab(slabData, queryVector, maxResults);
+    } catch {
+      return [];
     }
   }
 
@@ -401,63 +636,21 @@ export class LocalEmbeddingIndexer {
       return [];
     }
 
-    let existingCount = 0;
-    try {
-      const countRows = await pool.query<CountRow>(
-        `SELECT COUNT(*) AS cnt
-           FROM leaf_embeddings e
-           JOIN leaves l ON l.id = e.leaf_id
-          WHERE e.model = ? AND l.deleted_at_hlc IS NULL`,
-        [activeModel]
-      );
-      existingCount = Number(countRows[0]?.cnt ?? 0);
-    } catch {
-      return [];
-    }
-    if (existingCount === 0) return [];
+    const { count, maxTs } = await this.queryWatermark(pool, activeModel);
+    if (count === 0) return [];
 
-    let queryVector: Float32Array | undefined;
-    try {
-      const vectors = await requestEmbeddings(cfg, [trimmed], timeoutMs);
-      queryVector = vectors[0];
-    } catch {
-      return [];
-    }
+    const queryVector = await this.fetchOrGetCachedQueryVector(cfg, activeModel, trimmed, timeoutMs);
     if (!queryVector || queryVector.length === 0) return [];
 
     if (!this.isContextCurrent(generation, pool, activeModel)) return [];
 
-    let rows: EmbeddingRow[];
     try {
-      rows = await pool.query<EmbeddingRow>(
-        `SELECT e.leaf_id, e.dims, e.vector_blob
-           FROM leaf_embeddings e
-           JOIN leaves l ON l.id = e.leaf_id
-          WHERE e.model = ? AND l.deleted_at_hlc IS NULL`,
-        [activeModel]
-      );
+      const slabData = await this.ensureVectorSlab(pool, activeModel, queryVector.length, count, maxTs);
+      if (!slabData) return [];
+      return this.scoreAgainstSlab(slabData, queryVector, maxResults);
     } catch {
       return [];
     }
-
-    const scored: Array<{ leafId: string; score: number }> = [];
-    for (const row of rows) {
-      if (!(row.vector_blob instanceof Uint8Array)) continue;
-      const dims = Number(row.dims);
-      if (dims !== queryVector.length) continue;
-      if (row.vector_blob.byteLength !== dims * Float32Array.BYTES_PER_ELEMENT) continue;
-      const score = cosineSimilarity(queryVector, bytesToFloat32(row.vector_blob));
-      if (score > SEMANTIC_MIN_SCORE) {
-        scored.push({ leafId: row.leaf_id, score });
-      }
-    }
-
-    scored.sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      return a.leafId < b.leafId ? -1 : a.leafId > b.leafId ? 1 : 0;
-    });
-
-    return scored.slice(0, maxResults);
   }
 
   scheduleBackgroundIndex(delayMs = 1500): void {
@@ -479,6 +672,7 @@ export class LocalEmbeddingIndexer {
   dispose(): void {
     this.generation++;
     this.rerunNeeded = false;
+    this.invalidateCaches(true);
     if (this.pendingTimer !== null) {
       clearTimeout(this.pendingTimer);
       this.pendingTimer = null;

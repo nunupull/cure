@@ -2,10 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import 'pdfjs-dist/web/pdf_viewer.css';
-import { CloudDownload, Loader2, RefreshCw, Settings } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
-  HIGHLIGHT_COLOR_LIST, unrotateNormalizedRect,
+  unrotateNormalizedRect,
   type Annotation, type HighlightColor, type NormalizedRect, type PageRotation, type Source
 } from '@cure/core';
 import { desktopApi } from '../../store/api';
@@ -13,13 +13,26 @@ import { syncController } from '../../store/syncClient';
 import { useUiStore } from '../../store/uiStore';
 import { useVaultStore } from '../../store/vaultStore';
 import { PdfOutlinePanel } from './PdfOutlinePanel';
-import { PdfPageCanvas, type PageExcerptCardRef, type PdfAreaSelectPayload } from './PdfPageCanvas';
+import { PdfPageCanvas, type PdfAreaSelectPayload } from './PdfPageCanvas';
+import {
+  PdfLoadErrorCard,
+  PdfMissingAttachmentCard,
+  PdfSelectionColorPopover,
+  type PdfPendingTextSelection
+} from './PdfReaderStatusViews';
 import { PdfReaderToolbar, type PdfPageLayout, type PdfZoomPreset } from './PdfReaderToolbar';
 import { extractIntersectingOcrCaption, formatPdfAreaSnipQuote } from './pdfAreaSnip';
 import {
-  classifyPdfLoadError, openPdfDocumentFromUrl, schedulePdfFullTextIndex, type PdfMissingReason
+  DEFAULT_PDF_UNROTATED_PAGE_SIZE,
+  classifyPdfLoadError,
+  computeVirtualizedPdfWindow,
+  groupPdfAnnotationsAndExcerpts,
+  openPdfDocumentFromUrl,
+  schedulePdfFullTextIndex,
+  type PdfMissingReason,
+  type PdfUnscaledPageSize
 } from './pdfBlobTransport';
-import { extractPdfSelectionFromDom } from './pdfColumnSelection';
+import { resolvePdfPageTextSelection } from './pdfColumnSelection';
 import pdfWorkerSource from 'pdfjs-dist/build/pdf.worker.min.mjs?raw';
 
 const pdfWorkerBlobUrl = URL.createObjectURL(new Blob([pdfWorkerSource], { type: 'text/javascript' }));
@@ -58,15 +71,15 @@ export default function PdfReader({
   const [zoomPreset, setZoomPreset] = useState<PdfZoomPreset>('manual');
   const [pageLayout, setPageLayout] = useState<PdfPageLayout>('continuous');
   const [outlineOpen, setOutlineOpen] = useState(false);
-  const [basePageSize, setBasePageSize] = useState<{ width: number; height: number } | null>(null);
+  const [baseUnrotatedSize, setBaseUnrotatedSize] = useState<PdfUnscaledPageSize | null>(null);
+  const [unrotatedSizes, setUnrotatedSizes] = useState<Map<number, PdfUnscaledPageSize>>(() => new Map());
   const [containerBox, setContainerBox] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
   const [rotation, setRotation] = useState<PageRotation>(0);
   const [mode, setMode] = useState<'text' | 'area'>('text');
   const [activeColor, setActiveColor] = useState<HighlightColor>('amber');
   const [visiblePages, setVisiblePages] = useState<Set<number>>(() => new Set([1, 2]));
-  const [pendingSelection, setPendingSelection] = useState<{
-    page: number; quote: string; rects: NormalizedRect[]; x: number; y: number;
-  } | null>(null);
+  const lastInteractionAtRef = useRef(0);
+  const [pendingSelection, setPendingSelection] = useState<PdfPendingTextSelection | null>(null);
 
   const leaves = useVaultStore((s) => s.leaves);
   const hasSyncTarget = useSyncExternalStore(syncController.subscribe, syncController.hasActiveTarget);
@@ -84,7 +97,9 @@ export default function PdfReader({
   useEffect(() => {
     let cancelled = false;
     let disposeTransport: (() => void) | null = null;
+    let activeDoc: PDFDocumentProxy | null = null;
     setLoading(true); setError(null); setMissingReason(null); setPdfDoc(null);
+    setUnrotatedSizes(new Map()); setBaseUnrotatedSize(null);
 
     (async () => {
       try {
@@ -93,7 +108,27 @@ export default function PdfReader({
         const handle = await openPdfDocumentFromUrl({ blobId: source.blobId, url });
         disposeTransport = handle.dispose;
         const loadedDoc = await handle.task.promise;
-        if (cancelled) { handle.dispose(); return; }
+        if (cancelled) {
+          void (loadedDoc as PDFDocumentProxy & { destroy?: () => Promise<void> }).destroy?.().catch(() => {});
+          handle.dispose();
+          return;
+        }
+        activeDoc = loadedDoc;
+        const firstPage = await loadedDoc.getPage(1).catch(() => null);
+        if (firstPage) {
+          const vp0 = firstPage.getViewport({ scale: 1, rotation: 0 });
+          const sz = { width: vp0.width, height: vp0.height };
+          if (!cancelled) {
+            setBaseUnrotatedSize(sz);
+            setUnrotatedSizes(new Map([[1, sz]]));
+          }
+          try { firstPage.cleanup(); } catch {}
+        }
+        if (cancelled) {
+          void (loadedDoc as PDFDocumentProxy & { destroy?: () => Promise<void> }).destroy?.().catch(() => {});
+          handle.dispose();
+          return;
+        }
         setPdfDoc(loadedDoc);
         setNumPages(loadedDoc.numPages);
         setCurrentPage(1);
@@ -109,25 +144,48 @@ export default function PdfReader({
       }
     })();
 
-    return () => { cancelled = true; disposeTransport?.(); };
+    return () => {
+      cancelled = true;
+      if (activeDoc) {
+        void activeDoc.cleanup().catch(() => {});
+        void (activeDoc as PDFDocumentProxy & { destroy?: () => Promise<void> }).destroy?.().catch(() => {});
+      }
+      disposeTransport?.();
+    };
   }, [source.id, source.blobId, reloadNonce]);
 
   useEffect(() => {
     if (!pdfDoc || pdfDoc.numPages <= 0) return;
-    return schedulePdfFullTextIndex(source.id, pdfDoc, desktopApi);
+    return schedulePdfFullTextIndex(source.id, pdfDoc, desktopApi, {
+      settleMs: 1500,
+      isUserBusy: () => Date.now() - lastInteractionAtRef.current < 600
+    });
   }, [pdfDoc, source.id]);
 
-  useEffect(() => {
-    if (!pdfDoc || pdfDoc.numPages <= 0) { setBasePageSize(null); return; }
-    let cancelled = false;
-    const target = Math.max(1, Math.min(pdfDoc.numPages, currentPage));
-    void pdfDoc.getPage(target).then((page) => {
-      if (cancelled) return;
-      const vp = page.getViewport({ scale: 1, rotation });
-      setBasePageSize({ width: vp.width, height: vp.height });
-    }).catch(() => {});
-    return () => { cancelled = true; };
-  }, [pdfDoc, currentPage, rotation]);
+  const handlePageUnrotatedSizeResolved = useCallback((pageNum: number, sz: PdfUnscaledPageSize) => {
+    setUnrotatedSizes((prev) => {
+      const cur = prev.get(pageNum);
+      if (cur && Math.abs(cur.width - sz.width) < 0.5 && Math.abs(cur.height - sz.height) < 0.5) {
+        return prev;
+      }
+      const next = new Map(prev);
+      next.set(pageNum, sz);
+      return next;
+    });
+  }, []);
+
+  const registerPageEl = useCallback((pageNum: number, el: HTMLDivElement | null) => {
+    if (el) pageRefs.current.set(pageNum, el);
+    else pageRefs.current.delete(pageNum);
+  }, []);
+
+  const basePageSize = useMemo(() => {
+    const raw = unrotatedSizes.get(currentPage) ?? baseUnrotatedSize;
+    if (!raw) return null;
+    return rotation === 90 || rotation === 270
+      ? { width: raw.height, height: raw.width }
+      : raw;
+  }, [unrotatedSizes, currentPage, baseUnrotatedSize, rotation]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -168,7 +226,24 @@ export default function PdfReader({
     } finally { setSyncPullBusy(false); }
   };
 
+  const virtualWindow = useMemo(
+    () =>
+      computeVirtualizedPdfWindow({
+        numPages,
+        currentPage,
+        pageLayout,
+        radius: 12,
+        unrotatedSizes,
+        fallbackUnrotated: baseUnrotatedSize ?? DEFAULT_PDF_UNROTATED_PAGE_SIZE,
+        scale,
+        rotation,
+        gapPx: 20
+      }),
+    [numPages, currentPage, pageLayout, unrotatedSizes, baseUnrotatedSize, scale, rotation]
+  );
+
   const scrollToPage = useCallback((pageNum: number) => {
+    lastInteractionAtRef.current = Date.now();
     const clamped = Math.max(1, Math.min(numPages || 1, pageNum));
     currentPageRef.current = clamped;
     setCurrentPage(clamped);
@@ -183,9 +258,14 @@ export default function PdfReader({
     if (pageLayout === 'single') {
       scrollRef.current?.scrollTo({ top: 0, behavior: 'auto' });
     } else {
-      pageRefs.current.get(clamped)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const mountedEl = pageRefs.current.get(clamped);
+      if (mountedEl) {
+        mountedEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else {
+        scrollRef.current?.scrollTo({ top: virtualWindow.getPageScrollOffset(clamped, 24), behavior: 'auto' });
+      }
     }
-  }, [numPages, pageLayout]);
+  }, [numPages, pageLayout, virtualWindow]);
 
   useEffect(() => {
     if (!jumpToPageRequest || !pdfDoc) return;
@@ -225,109 +305,42 @@ export default function PdfReader({
     );
     for (const el of pageRefs.current.values()) io.observe(el);
     return () => io.disconnect();
-  }, [pdfDoc, numPages, pageLayout]);
+  }, [pdfDoc, numPages, pageLayout, virtualWindow.startPage, virtualWindow.endPage]);
 
-  const annsByPage = useMemo(() => {
-    const m = new Map<number, Annotation[]>();
-    for (const a of annotations) {
-      const arr = m.get(a.page) ?? [];
-      arr.push(a);
-      m.set(a.page, arr);
-    }
-    return m;
-  }, [annotations]);
+  const { annsByPage, excerptCardsByPage } = useMemo(
+    () => groupPdfAnnotationsAndExcerpts(annotations, leaves, source.id),
+    [annotations, leaves, source.id]
+  );
 
-  const excerptCardsByPage = useMemo(() => {
-    const byPage = new Map<number, PageExcerptCardRef[]>();
-    const seenByPage = new Map<number, Set<string>>();
-    const pushCard = (page: number, leafId: string): void => {
-      if (page <= 0) return;
-      const leaf = leaves.get(leafId);
-      if (!leaf || leaf.deletedAtHlc !== null) return;
-      let seen = seenByPage.get(page);
-      if (!seen) { seen = new Set(); seenByPage.set(page, seen); }
-      if (seen.has(leafId)) return;
-      seen.add(leafId);
-      const arr = byPage.get(page) ?? [];
-      arr.push({ leafId: leaf.id, title: leaf.title || '未命名卡片' });
-      byPage.set(page, arr);
-    };
-    for (const ann of annotations) if (ann.leafId && ann.page > 0) pushCard(ann.page, ann.leafId);
-    for (const leaf of leaves.values()) {
-      if (leaf.deletedAtHlc === null && leaf.sourceId === source.id && typeof leaf.sourcePage === 'number') {
-        pushCard(leaf.sourcePage, leaf.id);
-      }
-    }
-    return byPage;
-  }, [annotations, leaves, source.id]);
-
-  const handleTextMouseUp = (pageNum: number, pageEl: HTMLDivElement): void => {
+  const handleTextMouseUp = useCallback((pageNum: number, pageEl: HTMLDivElement): void => {
     if (mode !== 'text') return;
-    const sel = window.getSelection();
-    if (!sel || sel.isCollapsed) { setPendingSelection(null); return; }
-    const range = sel.getRangeAt(0);
-    if (!pageEl.contains(range.commonAncestorContainer)) return;
-    const pRect = pageEl.getBoundingClientRect();
-    if (pRect.width <= 0 || pRect.height <= 0) return;
+    setPendingSelection(resolvePdfPageTextSelection(pageNum, pageEl, rotation));
+  }, [mode, rotation]);
 
-    const smart = extractPdfSelectionFromDom(range, pageEl);
-    const quote = smart?.quote ?? sel.toString().replace(/\s+/g, ' ').trim();
-    if (!quote) { setPendingSelection(null); return; }
+  const handleAreaSelect = useCallback((pageNum: number, payload: PdfAreaSelectPayload): void => {
+    void (async () => {
+      const canonical = unrotateNormalizedRect(payload.viewportRect, rotation);
+      let words = payload.ocrWords;
+      if (words.length === 0) {
+        const cached = await desktopApi.getPdfPageOcr(source.id, pageNum).catch(() => null);
+        if (cached?.ok && cached.words.length > 0) words = cached.words;
+      }
+      const ocrCaption = extractIntersectingOcrCaption(words, canonical);
+      let quote = ocrCaption;
+      if (payload.pngBytes && payload.pngBytes.byteLength > 0) {
+        try {
+          const meta = await desktopApi.writeBlobBytes({ filename: `pdf-snip-p${pageNum}.png`, mime: 'image/png', bytes: payload.pngBytes });
+          quote = formatPdfAreaSnipQuote({ pageNum, blobId: meta.blobId, ocrCaption });
+        } catch (err) { toast.error(err instanceof Error ? err.message : '保存图表截图失败'); }
+      }
+      onCreateHighlight({ kind: 'pdf_area', page: pageNum, rotation, rects: [canonical], quote, color: activeColor });
+    })();
+  }, [rotation, source.id, onCreateHighlight, activeColor]);
 
-    let canonicalRects: NormalizedRect[];
-    let firstClientLeft: number, firstClientWidth: number, firstClientTop: number;
-
-    if (smart && smart.spanRects.length > 0) {
-      canonicalRects = smart.spanRects.map((b) =>
-        unrotateNormalizedRect(
-          { x: b.left / pRect.width, y: b.top / pRect.height, width: b.width / pRect.width, height: b.height / pRect.height },
-          rotation
-        )
-      );
-      const f = smart.spanRects[0]!;
-      firstClientLeft = pRect.left + f.left; firstClientWidth = f.width; firstClientTop = pRect.top + f.top;
-    } else {
-      const rawRects = [...range.getClientRects()].filter((r) => r.width > 1 && r.height > 1);
-      if (rawRects.length === 0) return;
-      canonicalRects = rawRects.map((r) =>
-        unrotateNormalizedRect(
-          { x: (r.left - pRect.left) / pRect.width, y: (r.top - pRect.top) / pRect.height, width: r.width / pRect.width, height: r.height / pRect.height },
-          rotation
-        )
-      );
-      const f = rawRects[0]!;
-      firstClientLeft = f.left; firstClientWidth = f.width; firstClientTop = f.top;
-    }
-
-    setPendingSelection({
-      page: pageNum, quote, rects: canonicalRects,
-      x: Math.max(120, Math.min(window.innerWidth - 120, firstClientLeft + firstClientWidth / 2)),
-      y: Math.max(60, firstClientTop - 42)
-    });
-  };
-
-  const handleAreaSelect = async (pageNum: number, payload: PdfAreaSelectPayload): Promise<void> => {
-    const canonical = unrotateNormalizedRect(payload.viewportRect, rotation);
-    let words = payload.ocrWords;
-    if (words.length === 0) {
-      const cached = await desktopApi.getPdfPageOcr(source.id, pageNum).catch(() => null);
-      if (cached?.ok && cached.words.length > 0) words = cached.words;
-    }
-    const ocrCaption = extractIntersectingOcrCaption(words, canonical);
-    let quote = ocrCaption;
-    if (payload.pngBytes && payload.pngBytes.byteLength > 0) {
-      try {
-        const meta = await desktopApi.writeBlobBytes({ filename: `pdf-snip-p${pageNum}.png`, mime: 'image/png', bytes: payload.pngBytes });
-        quote = formatPdfAreaSnipQuote({ pageNum, blobId: meta.blobId, ocrCaption });
-      } catch (err) { toast.error(err instanceof Error ? err.message : '保存图表截图失败'); }
-    }
-    onCreateHighlight({ kind: 'pdf_area', page: pageNum, rotation, rects: [canonical], quote, color: activeColor });
-  };
-
-  const handleJumpCard = (leafId: string): void => {
+  const handleJumpCard = useCallback((leafId: string): void => {
     if (onJumpToLeaf) onJumpToLeaf(leafId);
     else void useVaultStore.getState().jumpToLeafLocation(leafId);
-  };
+  }, [onJumpToLeaf]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>): void => {
     if (e.altKey || e.ctrlKey || e.metaKey || numPages <= 0) return;
@@ -344,8 +357,6 @@ export default function PdfReader({
       e.preventDefault(); scrollToPage(numPages);
     }
   };
-
-  const renderedPages = pageLayout === 'single' ? [currentPage] : Array.from({ length: numPages }, (_, i) => i + 1);
 
   return (
     <div
@@ -368,12 +379,13 @@ export default function PdfReader({
         onSetMode={(m) => { setMode(m); if (m === 'area') setPendingSelection(null); }}
         onSetActiveColor={setActiveColor}
         onTogglePageLayout={() => setPageLayout((l) => (l === 'single' ? 'continuous' : 'single'))}
-        onSelectZoomPreset={(p) => setZoomPreset((cur) => (cur === p ? 'manual' : p))}
+        onSelectZoomPreset={(p) => { lastInteractionAtRef.current = Date.now(); setZoomPreset((cur) => (cur === p ? 'manual' : p)); }}
         onStepScale={(delta) => {
+          lastInteractionAtRef.current = Date.now();
           setZoomPreset('manual');
           setScale((s) => Math.max(0.5, Math.min(2.8, Math.round((s + delta) * 100) / 100)));
         }}
-        onRotate={() => setRotation((r) => (((r + 90) % 360) as PageRotation))}
+        onRotate={() => { lastInteractionAtRef.current = Date.now(); setRotation((r) => (((r + 90) % 360) as PageRotation)); }}
       />
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -386,7 +398,22 @@ export default function PdfReader({
           />
         )}
 
-        <div ref={scrollRef} className="flex-1 overflow-auto px-6 py-6" onScroll={() => { if (pendingSelection) setPendingSelection(null); }}>
+        <div
+          ref={scrollRef}
+          className="flex-1 overflow-auto px-6 py-6"
+          onScroll={(e) => {
+            lastInteractionAtRef.current = Date.now();
+            if (pendingSelection) setPendingSelection(null);
+            if (pageLayout === 'continuous' && numPages > 25) {
+              const target = virtualWindow.findPageAtScrollOffset(e.currentTarget.scrollTop + 56, 24);
+              if (target < virtualWindow.startPage + 2 || target > virtualWindow.endPage - 2) {
+                currentPageRef.current = target;
+                setCurrentPage(target);
+                setVisiblePages(new Set([target - 1, target, target + 1].filter((n) => n >= 1 && n <= numPages)));
+              }
+            }
+          }}
+        >
           {loading && (
             <div className="flex h-64 flex-col items-center justify-center gap-2 text-ink-muted">
               <Loader2 size={20} strokeWidth={1.65} className="animate-spin" />
@@ -395,101 +422,66 @@ export default function PdfReader({
           )}
 
           {!loading && missingReason && (
-            <div
-              data-testid="pdf-missing-blob-prompt"
-              className="mx-auto mt-14 max-w-md rounded-[var(--radius-lg)] border border-[var(--hairline-strong)] bg-paper p-6 text-center shadow-sm"
-            >
-              <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-[var(--accent-seal-soft)] text-[var(--accent-seal)]">
-                <CloudDownload size={20} strokeWidth={1.65} />
-              </div>
-              <h3 className="mt-3 text-[15px] font-semibold text-ink">该 PDF 附件尚未下载到本机，点击立即同步拉取附件</h3>
-              <p className="mt-2 text-[13px] leading-relaxed text-ink-secondary">
-                {hasSyncTarget
-                  ? '文献标题与笔记批注已同步到本机，点击下方按钮即可立即从同步端拉取对应的 PDF 原文件。'
-                  : '本机附件目录中尚未存有此 PDF 原文件。若该文献来自其他设备，请先连接同步服务或 WebDAV 网盘拉取附件。'}
-              </p>
-              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-                {hasSyncTarget ? (
-                  <button
-                    type="button" disabled={syncPullBusy} onClick={() => void handleSyncPullAttachment()}
-                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-seal)] px-4 py-2 text-[13px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)] disabled:opacity-50"
-                  >
-                    {syncPullBusy ? <Loader2 size={14} strokeWidth={1.65} className="animate-spin" /> : <CloudDownload size={14} strokeWidth={1.65} />}
-                    {syncPullBusy ? '正在同步拉取附件…' : '立即同步拉取附件'}
-                  </button>
-                ) : (
-                  <button
-                    type="button" onClick={() => useUiStore.getState().setSettingsOpen(true)}
-                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-seal)] px-4 py-2 text-[13px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)]"
-                  >
-                    <Settings size={14} strokeWidth={1.65} />打开同步设置
-                  </button>
-                )}
-                <button
-                  type="button" disabled={syncPullBusy} onClick={() => setReloadNonce((n) => n + 1)}
-                  className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--hairline-strong)] bg-paper px-3.5 py-2 text-[13px] font-medium text-ink disabled:opacity-50"
-                >
-                  <RefreshCw size={13.5} strokeWidth={1.65} />重试加载
-                </button>
-              </div>
-            </div>
+            <PdfMissingAttachmentCard
+              hasSyncTarget={hasSyncTarget}
+              syncPullBusy={syncPullBusy}
+              onSyncPull={() => void handleSyncPullAttachment()}
+              onOpenSettings={() => useUiStore.getState().setSettingsOpen(true)}
+              onRetry={() => setReloadNonce((n) => n + 1)}
+            />
           )}
 
           {!loading && error && !missingReason && (
-            <div className="mx-auto mt-12 max-w-md rounded-[var(--radius-md)] border border-[var(--hairline)] bg-paper p-6 text-center text-[13px]">
-              <p className="font-medium text-[var(--sem-danger)]">{error}</p>
-              <button
-                type="button" onClick={() => setReloadNonce((n) => n + 1)}
-                className="cure-wash mt-4 inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--hairline-strong)] bg-paper px-3.5 py-1.5 text-[12.5px] font-medium text-ink"
-              >
-                <RefreshCw size={13} strokeWidth={1.65} />重试加载
-              </button>
-            </div>
+            <PdfLoadErrorCard error={error} onRetry={() => setReloadNonce((n) => n + 1)} />
           )}
 
           {pdfDoc && (
             <div className="flex w-max min-w-full flex-col gap-5">
-              {renderedPages.map((pageNum) => (
+              {virtualWindow.topSpacerPx > 0 && (
+                <div aria-hidden="true" style={{ height: virtualWindow.topSpacerPx }} />
+              )}
+              {virtualWindow.pages.map((pageNum) => (
                 <PdfPageCanvas
                   key={`${source.id}-${pageNum}`}
-                  refCb={(el) => { if (el) pageRefs.current.set(pageNum, el); else pageRefs.current.delete(pageNum); }}
+                  refCb={registerPageEl}
                   sourceId={source.id} pdfDoc={pdfDoc} pageNum={pageNum}
                   scale={scale} rotation={rotation}
+                  expectedSize={virtualWindow.pageSizesByNum.get(pageNum) ?? { width: Math.round(595 * scale), height: Math.round(842 * scale) }}
                   shouldRender={pageLayout === 'single' || visiblePages.has(pageNum)} mode={mode}
-                  annotations={annsByPage.get(pageNum) ?? []}
+                  annotations={annsByPage.get(pageNum)}
                   activeAnnotationId={activeAnnotationId} flashAnnotationId={flashAnnotationId}
                   pageExcerptCards={excerptCardsByPage.get(pageNum)}
+                  onPageUnrotatedSizeResolved={handlePageUnrotatedSizeResolved}
                   onTextMouseUp={handleTextMouseUp}
-                  onAreaSelect={(payload) => void handleAreaSelect(pageNum, payload)}
+                  onAreaSelect={handleAreaSelect}
                   onSelectAnnotation={onSelectAnnotation} onJumpToLeaf={handleJumpCard}
                 />
               ))}
+              {virtualWindow.bottomSpacerPx > 0 && (
+                <div aria-hidden="true" style={{ height: virtualWindow.bottomSpacerPx }} />
+              )}
             </div>
           )}
         </div>
       </div>
 
       {pendingSelection && (
-        <div
-          className="cure-elevated cure-pop-in fixed flex -translate-x-1/2 items-center gap-1.5 rounded-full px-2.5 py-1.5"
-          style={{ left: pendingSelection.x, top: pendingSelection.y, zIndex: 'var(--z-popover)' }}
-          onMouseDown={(e) => e.preventDefault()}
-        >
-          {HIGHLIGHT_COLOR_LIST.map((c) => (
-            <button
-              key={c.id} type="button" aria-label={`以${c.label}高亮`}
-              onClick={() => {
-                onCreateHighlight({
-                  kind: 'pdf_text', page: pendingSelection.page, rotation,
-                  rects: pendingSelection.rects, quote: pendingSelection.quote, color: c.id
-                });
-                setActiveColor(c.id); setPendingSelection(null); window.getSelection()?.removeAllRanges();
-              }}
-              className="h-5 w-5 rounded-full transition-transform hover:scale-110"
-              style={{ backgroundColor: `var(${c.cssVar})`, boxShadow: 'inset 0 0 0 1px var(--hairline-strong)' }}
-            />
-          ))}
-        </div>
+        <PdfSelectionColorPopover
+          selection={pendingSelection}
+          onPickColor={(color) => {
+            onCreateHighlight({
+              kind: 'pdf_text',
+              page: pendingSelection.page,
+              rotation,
+              rects: pendingSelection.rects,
+              quote: pendingSelection.quote,
+              color
+            });
+            setActiveColor(color);
+            setPendingSelection(null);
+            window.getSelection()?.removeAllRanges();
+          }}
+        />
       )}
     </div>
   );

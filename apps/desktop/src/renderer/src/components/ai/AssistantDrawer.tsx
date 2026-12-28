@@ -53,6 +53,30 @@ export function AssistantDrawer() {
   const [busy, setBusy] = useState(false);
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const activeReqRef = useRef<{ requestId: string; assistantTurnId: string } | null>(null);
+  const drawerRef = useRef<HTMLElement | null>(null);
+  const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const raf = window.requestAnimationFrame(() => {
+      promptInputRef.current?.focus({ preventScroll: true });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf);
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (prev && prev.isConnected && typeof prev.focus === 'function') {
+        try {
+          prev.focus({ preventScroll: true });
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) {
@@ -188,8 +212,17 @@ export function AssistantDrawer() {
 
   return (
     <aside
+      ref={drawerRef}
       role="complementary"
       aria-label="AI 研究助手"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (showConfig) setShowConfig(false);
+          else setOpen(false);
+        }
+      }}
       className="cure-no-print absolute top-0 right-0 bottom-0 flex w-80 max-w-[90vw] shrink-0 flex-col border-l border-[var(--hairline)] bg-shell text-[12.5px] shadow-xl xl:static xl:z-auto xl:shadow-none"
       style={{ zIndex: 'var(--z-chrome)' }}
     >
@@ -313,6 +346,7 @@ export function AssistantDrawer() {
       <div className="border-t border-[var(--hairline)] p-2.5">
         <div className="flex items-end gap-1.5 rounded-[var(--radius-md)] border border-[var(--hairline-strong)] bg-paper p-1.5">
           <textarea
+            ref={promptInputRef}
             rows={2}
             value={input}
             onChange={(e) => setInput(e.target.value)}

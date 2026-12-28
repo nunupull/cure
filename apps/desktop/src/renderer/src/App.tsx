@@ -5,6 +5,7 @@ import { applyThemeToDom, useUiStore } from './store/uiStore';
 import type { syncController as SyncControllerType } from './store/syncClient';
 import { useVaultStore } from './store/vaultStore';
 import { desktopApi } from './store/api';
+import { flushAllRegisteredEditors } from './editor/editorFlushRegistry';
 import { DeskTabContextMenu } from './components/DeskTabContextMenu';
 import { DeskCanvas } from './components/desk/DeskCanvas';
 import { DeskTopBar } from './components/desk/DeskTopBar';
@@ -83,6 +84,7 @@ export function App() {
   const viewMode = useUiStore((s) => s.viewMode);
   const sidebarOpen = useUiStore((s) => s.sidebarOpen);
   const theme = useUiStore((s) => s.theme);
+  const paperStock = useUiStore((s) => s.paperStock);
   const commandPaletteOpen = useUiStore((s) => s.commandPaletteOpen);
   const settingsOpen = useUiStore((s) => s.settingsOpen);
   const inspectorLeafId = useUiStore((s) => s.inspectorLeafId);
@@ -185,14 +187,46 @@ export function App() {
   }, [outboxCount, hasSyncTarget]);
 
   useLayoutEffect(() => {
-    applyThemeToDom(theme);
+    applyThemeToDom(theme, paperStock);
+    void window.cureApi?.setNativeAppearance?.({ theme, paperStock });
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const onChange = (): void => {
-      if (useUiStore.getState().theme === 'system') applyThemeToDom('system');
+      if (useUiStore.getState().theme === 'system') {
+        const curStock = useUiStore.getState().paperStock;
+        applyThemeToDom('system', curStock);
+        void window.cureApi?.setNativeAppearance?.({ theme: 'system', paperStock: curStock });
+      }
     };
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
-  }, [theme]);
+  }, [theme, paperStock]);
+
+  useEffect(() => {
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'hidden') {
+        void flushAllRegisteredEditors();
+      }
+    };
+    const onPageHide = (): void => {
+      void flushAllRegisteredEditors();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+    const offPreClose = window.cureApi?.onFlushBeforeClose?.((nonce) => {
+      void (async () => {
+        try {
+          await flushAllRegisteredEditors();
+        } finally {
+          await window.cureApi?.ackFlushBeforeClose?.(nonce);
+        }
+      })();
+    });
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+      offPreClose?.();
+    };
+  }, []);
 
   useEffect(() => {
     const onMove = (e: PointerEvent): void => {

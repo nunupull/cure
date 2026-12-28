@@ -4,6 +4,8 @@
  * word-wrap hyphens (`algo-\nrithm` -> `algorithm`), and preserves CJK spacing without gaps.
  */
 
+import { unrotateNormalizedRect, type NormalizedRect, type PageRotation } from '@cure/core';
+
 export interface PdfTextSpan {
   text: string;
   left: number;
@@ -228,4 +230,70 @@ export function extractPdfSelectionFromDom(
   if (spans.length === 0) return null;
   const quote = reconstructPdfSelectionText(spans, pageRect.width);
   return quote ? { quote, spanRects } : null;
+}
+
+export function resolvePdfPageTextSelection(
+  pageNum: number,
+  pageEl: HTMLElement,
+  rotation: PageRotation
+): { page: number; quote: string; rects: NormalizedRect[]; x: number; y: number } | null {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed) return null;
+  const range = sel.getRangeAt(0);
+  if (!pageEl.contains(range.commonAncestorContainer)) return null;
+  const pRect = pageEl.getBoundingClientRect();
+  if (pRect.width <= 0 || pRect.height <= 0) return null;
+
+  const smart = extractPdfSelectionFromDom(range, pageEl);
+  const quote = smart?.quote ?? sel.toString().replace(/\s+/g, ' ').trim();
+  if (!quote) return null;
+
+  let canonicalRects: NormalizedRect[];
+  let firstClientLeft: number;
+  let firstClientWidth: number;
+  let firstClientTop: number;
+
+  if (smart && smart.spanRects.length > 0) {
+    canonicalRects = smart.spanRects.map((b) =>
+      unrotateNormalizedRect(
+        {
+          x: b.left / pRect.width,
+          y: b.top / pRect.height,
+          width: b.width / pRect.width,
+          height: b.height / pRect.height
+        },
+        rotation
+      )
+    );
+    const f = smart.spanRects[0]!;
+    firstClientLeft = pRect.left + f.left;
+    firstClientWidth = f.width;
+    firstClientTop = pRect.top + f.top;
+  } else {
+    const rawRects = [...range.getClientRects()].filter((r) => r.width > 1 && r.height > 1);
+    if (rawRects.length === 0) return null;
+    canonicalRects = rawRects.map((r) =>
+      unrotateNormalizedRect(
+        {
+          x: (r.left - pRect.left) / pRect.width,
+          y: (r.top - pRect.top) / pRect.height,
+          width: r.width / pRect.width,
+          height: r.height / pRect.height
+        },
+        rotation
+      )
+    );
+    const f = rawRects[0]!;
+    firstClientLeft = f.left;
+    firstClientWidth = f.width;
+    firstClientTop = f.top;
+  }
+
+  return {
+    page: pageNum,
+    quote,
+    rects: canonicalRects,
+    x: Math.max(120, Math.min(window.innerWidth - 120, firstClientLeft + firstClientWidth / 2)),
+    y: Math.max(60, firstClientTop - 42)
+  };
 }

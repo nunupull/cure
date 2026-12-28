@@ -30,7 +30,6 @@ import {
   operationsToOpenAiTools,
   projectDeskToManuscript,
   restoreFtsText,
-  tokenizeForFts,
   type Desk,
   type Folio,
   type Leaf,
@@ -41,6 +40,7 @@ import {
   type Thread
 } from '@cure/core';
 import type { SqlitePool } from './db/pool';
+import { buildUpsertSearchFtsStmts } from './db/searchFtsHelper';
 import { normalizeSourceKind } from './vaultRepository';
 
 const academicYjsCodec = createAcademicYjsCodec(Y);
@@ -399,12 +399,24 @@ export function createMainOperationAdapter(deps: {
     searchLeaves: async (query, limit) => {
       const match = buildFtsMatchQuery(query);
       if (!match) return [];
+      const safeLim = Math.max(1, Math.min(100, Math.floor(Number(limit) || 12)));
       const rows = await deps.getPool().query<{ leaf_id: string; title: string; snip: string }>(
-        `SELECT l.id AS leaf_id, l.title, replace(snippet(search_fts, 2, '[[', ']]', '…', 20), 'ㅤ', '') AS snip
-           FROM search_fts JOIN leaves l ON l.id = search_fts.leaf_id
-          WHERE search_fts MATCH ? AND l.deleted_at_hlc IS NULL
-          ORDER BY bm25(search_fts, 0.0, 6.0, 1.0) ASC LIMIT ?`,
-        [match, limit]
+        `WITH top_fts AS (
+           SELECT leaf_id,
+                  replace(snippet(search_fts, 2, '[[', ']]', '…', 20), 'ㅤ', '') AS snip,
+                  bm25(search_fts, 0.0, 6.0, 1.0) AS rank
+             FROM search_fts
+            WHERE search_fts MATCH ?
+            ORDER BY rank ASC
+            LIMIT ?
+         )
+         SELECT l.id AS leaf_id, l.title, top_fts.snip AS snip
+           FROM top_fts
+           JOIN leaves l ON l.id = top_fts.leaf_id
+          WHERE l.deleted_at_hlc IS NULL
+          ORDER BY top_fts.rank ASC
+          LIMIT ?`,
+        [match, safeLim + 12, safeLim]
       );
       return rows.map((r) => ({ leafId: r.leaf_id, title: r.title, snippet: restoreFtsText(r.snip ?? '') }));
     },
@@ -439,7 +451,7 @@ export function createMainOperationAdapter(deps: {
                 VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, NULL)`,
           params: [leafId, title, plainText, input.contentMd, JSON.stringify(tags), status, input.createdBy, kind, widgetCode, JSON.stringify(widgetData), now, now]
         },
-        { sql: 'INSERT INTO search_fts(leaf_id, title, body) VALUES (?, ?, ?)', params: [leafId, tokenizeForFts(title), tokenizeForFts(plainText)] },
+        ...buildUpsertSearchFtsStmts(leafId, title, plainText),
         ...(await buildCausalYjsStmts(db, leafId, input.contentMd, now)),
         ...(await emitFieldOps('leaf', leafId, { title, plainText, contentMd: input.contentMd, tags, status, createdBy: input.createdBy, kind, widgetCode, widgetData, createdAt: now, updatedAt: now }))
       ];
@@ -498,8 +510,7 @@ export function createMainOperationAdapter(deps: {
           params: [title, plainText, contentMd, JSON.stringify(tags), status, updatedAt, input.leafId]
         },
         ...(input.contentMd !== undefined ? await buildCausalYjsStmts(db, input.leafId, contentMd, updatedAt) : []),
-        { sql: 'DELETE FROM search_fts WHERE leaf_id = ?', params: [input.leafId] },
-        { sql: 'INSERT INTO search_fts(leaf_id, title, body) VALUES (?, ?, ?)', params: [input.leafId, tokenizeForFts(title), tokenizeForFts(plainText)] },
+        ...buildUpsertSearchFtsStmts(input.leafId, title, plainText),
         ...(await emitFieldOps('leaf', input.leafId, { title, plainText, contentMd, tags, status, updatedAt }))
       ];
       await db.execute(stmts);
@@ -761,6 +772,7 @@ export async function startLocalBridge(
     port,
     tokenFile,
     close: async () => {
+      server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       fs.rmSync(tokenFile, { force: true });
     }

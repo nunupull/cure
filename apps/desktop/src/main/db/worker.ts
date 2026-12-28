@@ -153,6 +153,14 @@ function closeDb(): void {
   stmtCache.clear();
   if (db) {
     try {
+      if (init?.role === 'writer') {
+        try {
+          db.exec('PRAGMA optimize;');
+          db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+        } catch {
+          // Best-effort checkpoint; may be busy if an external CLI reader holds a lock
+        }
+      }
       db.close();
     } finally {
       db = null;

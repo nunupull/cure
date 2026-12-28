@@ -26,6 +26,7 @@ export class SqlitePool {
   private readQueue: PendingJob[] = [];
   private writeQueue: PendingJob[] = [];
   private nextId = 1;
+  private closing = false;
   private closed = false;
 
   constructor(dbPath: string, workerScript = path.join(__dirname, 'dbWorker.js')) {
@@ -53,7 +54,7 @@ export class SqlitePool {
         slot.busy.reject(new Error(`SQLite ${role} worker exited unexpectedly (code ${code})`));
         slot.busy = null;
       }
-      if (this.closed) return;
+      if (this.closed || this.closing) return;
       if (role === 'writer') {
         this.writer = this.spawn('writer');
       } else {
@@ -82,6 +83,7 @@ export class SqlitePool {
   }
 
   async open(): Promise<void> {
+    this.closing = false;
     this.closed = false;
     try {
       this.writer = this.spawn('writer');
@@ -96,7 +98,7 @@ export class SqlitePool {
   }
 
   private enqueue(role: 'reader' | 'writer', payload: Record<string, unknown>): Promise<unknown> {
-    if (this.closed) {
+    if (this.closed || this.closing) {
       return Promise.reject(new Error('SqlitePool is closed'));
     }
     return new Promise((resolve, reject) => {
@@ -147,19 +149,24 @@ export class SqlitePool {
   }
 
   async close(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    const queued = [...this.readQueue.splice(0), ...this.writeQueue.splice(0)];
-    for (const q of queued) {
+    if (this.closed || this.closing) return;
+    this.closing = true;
+
+    // Reject queued reads immediately so readers finish fast, while draining queued writes cleanly.
+    const droppedReads = this.readQueue.splice(0);
+    for (const q of droppedReads) {
       q.reject(new Error('SqlitePool is closing'));
     }
-    const all = [...this.readers, ...(this.writer ? [this.writer] : [])];
-    const deadline = Date.now() + 1500;
-    while (all.some((s) => s.busy !== null) && Date.now() < deadline) {
-      await new Promise<void>((r) => setTimeout(r, 15));
+
+    const readers = [...this.readers];
+    const readDeadline = Date.now() + 600;
+    while (readers.some((r) => r.busy !== null) && Date.now() < readDeadline) {
+      await new Promise<void>((r) => setTimeout(r, 12));
     }
+
+    // 1. Detach & terminate all reader connections FIRST so the writer can TRUNCATE the WAL cleanly.
     await Promise.allSettled(
-      all.map(async (slot) => {
+      readers.map(async (slot) => {
         if (!slot.busy) {
           await this.sendDirect(slot, { op: 'close' }).catch(() => {});
         }
@@ -167,6 +174,32 @@ export class SqlitePool {
       })
     );
     this.readers = [];
+
+    // 2. Drain any in-flight or queued writes before closing & checkpointing the writer.
+    const writeDeadline = Date.now() + 2000;
+    while (
+      this.writer &&
+      (this.writer.busy !== null || this.writeQueue.length > 0) &&
+      Date.now() < writeDeadline
+    ) {
+      this.pump();
+      await new Promise<void>((r) => setTimeout(r, 12));
+    }
+
+    const stalledWrites = this.writeQueue.splice(0);
+    for (const q of stalledWrites) {
+      q.reject(new Error('SqlitePool closed before queued write completed'));
+    }
+
+    // 3. Close the writer worker (runs PRAGMA optimize + PRAGMA wal_checkpoint(TRUNCATE) + db.close()).
+    const writerSlot = this.writer;
     this.writer = null;
+    this.closed = true;
+    if (writerSlot) {
+      if (!writerSlot.busy) {
+        await this.sendDirect(writerSlot, { op: 'close' }).catch(() => {});
+      }
+      await writerSlot.worker.terminate();
+    }
   }
 }

@@ -2,20 +2,29 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  BrowserWindow, Menu, app, dialog, ipcMain, nativeTheme, protocol, safeStorage, shell
+  BrowserWindow, app, dialog, ipcMain, nativeTheme, protocol, safeStorage, screen, shell
 } from 'electron';
 import {
-  HlcClock, sanitizeFilename, tokenizeForFts, type ThemePreference, type VaultMeta
+  HlcClock, sanitizeFilename, type ThemePreference, type VaultMeta
 } from '@cure/core';
+import { isPaperStockId } from '@cure/design-tokens/paper-stocks';
 import { DEFAULT_AUTO_BACKUP_KEEP_LAST, readAppConfig, writeAppConfig, type AppConfig } from './config';
 import {
   getDefaultAutoBackupsDir, listAutoBackups, readAutoBackupState, runAutoBackupIfDue
 } from './autoBackup';
 import { SqlitePool } from './db/pool';
+import { buildUpsertSearchFtsStmts } from './db/searchFtsHelper';
 import { CURE_BLOB_PRIVILEGED_SCHEMES, registerCureBlobProtocol } from './blobProtocol';
 import { createMainOperationAdapter, startLocalBridge, type LocalBridgeHandle } from './localBridge';
 import { startMobileBridge, type MobileBridgeHandle } from './mobileBridge';
-import { loadAiConfigFile } from './aiRunner';
+import { abortAllActiveAiRuns, loadAiConfigFile } from './aiRunner';
+import {
+  captureSafeWindowBounds,
+  createPreCloseFlushCoordinator,
+  resolveNativeWindowChromeHex,
+  sanitizeWindowBoundsForDisplays,
+  setupCureApplicationMenu
+} from './windowBounds';
 import { LocalEmbeddingIndexer } from './embeddings';
 import { NativeOcrService } from './ocr';
 import { exportVaultBackupFile, extractAndVerifyVaultBackup, restoreVaultBackupFile } from './vaultBackup';
@@ -68,6 +77,7 @@ let localBridge: LocalBridgeHandle | null = null;
 let mobileBridge: MobileBridgeHandle | null = null;
 let mobileBridgePort: number | null = null;
 let mainHlcClock: HlcClock | null = null;
+const preCloseFlush = createPreCloseFlushCoordinator(800);
 
 async function ensureMainHlcClock(db: SqlitePool): Promise<HlcClock> {
   if (!mainHlcClock) {
@@ -342,8 +352,24 @@ function registerIpc(): void {
     nativeTheme.themeSource = pref;
     writeAppConfig(userDataPath, config);
     if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#1d1b19' : '#f8f5ef');
+      mainWindow.setBackgroundColor(resolveNativeWindowChromeHex(config.paperStock, nativeTheme.shouldUseDarkColors));
     }
+  });
+  ipcMain.handle('cure:appearance:set', (event, params: { theme: ThemePreference; paperStock?: string }) => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+    const pref = params?.theme;
+    const nextTheme = pref === 'system' || pref === 'light' || pref === 'dark' ? pref : config.theme;
+    const nextStock = isPaperStockId(params?.paperStock) ? params.paperStock : config.paperStock ?? 'xuan';
+    config = { ...config, theme: nextTheme, paperStock: nextStock };
+    nativeTheme.themeSource = nextTheme;
+    writeAppConfig(userDataPath, config);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setBackgroundColor(resolveNativeWindowChromeHex(nextStock, nativeTheme.shouldUseDarkColors));
+    }
+  });
+  ipcMain.handle('cure:app:flush-before-close-ack', (event, nonce: string) => {
+    if (!isTrustedSender(event)) return false;
+    return preCloseFlush.acknowledgeFlush(nonce);
   });
 
   ipcMain.handle('cure:vault:path', (event) => { if (!isTrustedSender(event)) throw new Error('Untrusted sender'); return vaultDir; });
@@ -359,11 +385,12 @@ function registerIpc(): void {
   ipcMain.handle('cure:vault:load-all-leaves', async (event) => {
     if (!isTrustedSender(event)) throw new Error('Untrusted sender');
     const db = getPool();
-    const [leafRows, yjsRows] = await Promise.all([
+    const [leafRows, yjsRows, snapRows] = await Promise.all([
       db.queryOnWriter<Record<string, unknown>>('SELECT * FROM leaves WHERE deleted_at_hlc IS NULL'),
-      db.queryOnWriter<{ leaf_id: string; update_blob: Uint8Array }>('SELECT leaf_id, update_blob FROM yjs_updates ORDER BY id ASC')
+      db.queryOnWriter<{ leaf_id: string; update_blob: Uint8Array }>('SELECT leaf_id, update_blob FROM yjs_updates ORDER BY id ASC'),
+      db.queryOnWriter<{ leaf_id: string; snapshot_blob: Uint8Array }>('SELECT leaf_id, snapshot_blob FROM yjs_snapshots')
     ]);
-    return { leaves: leafRows.map(mapLeafRow), yjsStates: groupYjsRows(yjsRows) };
+    return { leaves: leafRows.map(mapLeafRow), yjsStates: groupYjsRows(yjsRows, snapRows) };
   });
   ipcMain.handle('cure:leaf:find-desks', async (event, leafId: string) => {
     if (!isTrustedSender(event)) throw new Error('Untrusted sender');
@@ -447,11 +474,7 @@ function registerIpc(): void {
           params: [params.clientOpId, params.hlc, params.leafId, buf, params.updatedAt]
         },
         ...fieldStmts,
-        { sql: 'DELETE FROM search_fts WHERE leaf_id = ?', params: [params.leafId] },
-        {
-          sql: 'INSERT INTO search_fts(leaf_id, title, body) VALUES (?, ?, ?)',
-          params: [params.leafId, tokenizeForFts(params.title), tokenizeForFts(params.plainText)]
-        }
+        ...buildUpsertSearchFtsStmts(params.leafId, params.title, params.plainText)
       ]);
       const stats = await getPool().queryOnWriter<{ cnt: number; max_id: number }>(
         'SELECT COUNT(*) AS cnt, COALESCE(MAX(id), 0) AS max_id FROM yjs_updates WHERE leaf_id = ?',
@@ -559,19 +582,22 @@ function registerIpc(): void {
 
 function createMainWindow(): BrowserWindow {
   nativeTheme.themeSource = config.theme;
-  const bounds = config.windowBounds;
+  const displays = screen.getAllDisplays().map((d) => d.workArea);
+  const primaryWorkArea = screen.getPrimaryDisplay().workArea;
+  const bounds = sanitizeWindowBoundsForDisplays(config.windowBounds, displays, primaryWorkArea);
   const iconPath = path.join(__dirname, '../../build/icon.png');
   const win = new BrowserWindow({
-    width: bounds?.width ?? 1380, height: bounds?.height ?? 880, x: bounds?.x, y: bounds?.y,
+    width: bounds.width, height: bounds.height, x: bounds.x, y: bounds.y,
     minWidth: 720, minHeight: 520, title: 'Cure', ...(fs.existsSync(iconPath) ? { icon: iconPath } : {}),
-    autoHideMenuBar: true, backgroundColor: nativeTheme.shouldUseDarkColors ? '#1d1b19' : '#f8f5ef',
+    autoHideMenuBar: true,
+    backgroundColor: resolveNativeWindowChromeHex(config.paperStock, nativeTheme.shouldUseDarkColors),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.cjs'),
       contextIsolation: true, sandbox: true, nodeIntegration: false, nodeIntegrationInWorker: false, webSecurity: true
     }
   });
 
-  if (bounds?.isMaximized) win.maximize();
+  if (bounds.isMaximized) win.maximize();
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
@@ -583,36 +609,49 @@ function createMainWindow(): BrowserWindow {
   });
 
   let allowClose = false;
+  let closeInProgress = false;
   win.on('close', (e) => {
     if (win.isDestroyed()) return;
-    const isMaximized = win.isMaximized();
-    const b = isMaximized ? win.getNormalBounds() : win.getBounds();
-    config = { ...config, windowBounds: { ...b, isMaximized } };
-    try { writeAppConfig(userDataPath, config); } catch {}
-
-    const sessionFile = path.join(userDataPath, 'cure-sync-session.bin');
-    if (allowClose || !pool || !fs.existsSync(sessionFile)) return;
+    const savedBounds = captureSafeWindowBounds(win, config.windowBounds);
+    if (savedBounds) {
+      config = { ...config, windowBounds: savedBounds };
+      try { writeAppConfig(userDataPath, config); } catch {}
+    }
+    if (allowClose) return;
 
     e.preventDefault();
+    if (closeInProgress) return;
+    closeInProgress = true;
     const activePool = pool;
     void (async () => {
       try {
-        const [metaRows, outRows, blobRows] = await Promise.all([
-          activePool.queryOnWriter<{ value: string }>("SELECT value FROM vault_meta WHERE key = 'sync_enabled'"),
-          activePool.queryOnWriter<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM sync_outbox'),
-          activePool.queryOnWriter<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM blobs WHERE local_present = 1 AND is_uploaded = 0')
-        ]);
-        const pending = (outRows[0]?.cnt ?? 0) + (blobRows[0]?.cnt ?? 0);
-        if (metaRows[0]?.value === '1' && pending > 0 && !win.isDestroyed()) {
-          const { response } = await dialog.showMessageBox(win, {
-            type: 'warning', buttons: ['取消', '仍要退出'], defaultId: 0, cancelId: 0,
-            title: '仍有未同步变更', message: `仍有 ${pending} 条变更尚未同步`,
-            detail: '你的修改已安全保存在本机，但尚未上传到同步服务器。确定现在退出吗？'
-          });
-          if (response !== 1) return;
+        if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+          await preCloseFlush.requestFlush((nonce) => {
+            if (win.isDestroyed() || win.webContents.isDestroyed()) return false;
+            win.webContents.send('cure:app:flush-before-close', nonce);
+            return true;
+          }, 800);
+        }
+        const sessionFile = path.join(userDataPath, 'cure-sync-session.bin');
+        if (activePool && fs.existsSync(sessionFile) && !win.isDestroyed()) {
+          const [metaRows, outRows, blobRows] = await Promise.all([
+            activePool.queryOnWriter<{ value: string }>("SELECT value FROM vault_meta WHERE key = 'sync_enabled'"),
+            activePool.queryOnWriter<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM sync_outbox'),
+            activePool.queryOnWriter<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM blobs WHERE local_present = 1 AND is_uploaded = 0')
+          ]);
+          const pending = (outRows[0]?.cnt ?? 0) + (blobRows[0]?.cnt ?? 0);
+          if (metaRows[0]?.value === '1' && pending > 0 && !win.isDestroyed()) {
+            const { response } = await dialog.showMessageBox(win, {
+              type: 'warning', buttons: ['取消', '仍要退出'], defaultId: 0, cancelId: 0,
+              title: '仍有未同步变更', message: `仍有 ${pending} 条变更尚未同步`,
+              detail: '你的修改已安全保存在本机，但尚未上传到同步服务器。确定现在退出吗？'
+            });
+            if (response !== 1) { closeInProgress = false; return; }
+          }
         }
       } catch {}
       allowClose = true;
+      closeInProgress = false;
       if (!win.isDestroyed()) win.close();
     })();
   });
@@ -629,46 +668,6 @@ async function loadRenderer(win: BrowserWindow, query: string): Promise<void> {
       search: query.replace(/^\?/, '')
     });
   }
-}
-
-function setupMenu(): void {
-  const isMac = process.platform === 'darwin';
-  const showMenuErr = (title: string, err: unknown): void => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      void dialog.showMessageBox(mainWindow, {
-        type: 'error', title, message: err instanceof Error ? err.message : String(err)
-      });
-    }
-  };
-  Menu.setApplicationMenu(
-    Menu.buildFromTemplate([
-      ...(isMac ? [{ role: 'appMenu' as const }] : []),
-      {
-        label: '文件',
-        submenu: [
-          {
-            label: '导出整库备份 (.curebak)…',
-            click: () => { void promptExportVaultBackup().catch((err) => showMenuErr('导出备份失败', err)); }
-          },
-          {
-            label: '从备份恢复文库…',
-            click: () => { void promptRestoreVaultBackup().catch((err) => showMenuErr('恢复备份失败', err)); }
-          },
-          { type: 'separator' },
-          { role: 'close', accelerator: 'CommandOrControl+Shift+W' },
-          ...(isMac ? [] : [{ role: 'quit' as const }])
-        ]
-      },
-      { role: 'editMenu' },
-      {
-        label: '视图',
-        submenu: [
-          { role: 'reload' }, { role: 'toggleDevTools' },
-          { type: 'separator' }, { role: 'togglefullscreen' }
-        ]
-      }
-    ])
-  );
 }
 
 const gotLock = !app.isPackaged || app.requestSingleInstanceLock();
@@ -745,7 +744,11 @@ if (!gotLock) {
       console.warn('[cure] mobile bridge failed:', err);
     }
     registerIpc();
-    setupMenu();
+    setupCureApplicationMenu({
+      getMainWindow: () => mainWindow,
+      onExportBackup: () => promptExportVaultBackup(),
+      onRestoreBackup: () => promptRestoreVaultBackup()
+    });
     mainWindow = createMainWindow();
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) mainWindow = createMainWindow();
@@ -761,9 +764,11 @@ if (!gotLock) {
     if (isQuitting) return;
     isQuitting = true;
     e.preventDefault();
+    abortAllActiveAiRuns();
     ocrService.dispose();
     embeddingIndexer.dispose();
     vaultMirror.stop();
+    try { fs.rmSync(path.join(userDataPath, 'cure-mobile-bridge.json'), { force: true }); } catch {}
     void Promise.race([
       Promise.allSettled([localBridge?.close(), mobileBridge?.close(), pool?.close()]),
       new Promise<void>((resolve) => setTimeout(resolve, 2500))

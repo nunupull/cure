@@ -11,21 +11,46 @@ try {
   // ignore
 }
 
+const inFlightMutations = new Set<Promise<unknown>>();
+
+function trackMutation<T>(promise: Promise<T>): Promise<T> {
+  inFlightMutations.add(promise);
+  return promise.finally(() => {
+    inFlightMutations.delete(promise);
+  });
+}
+
+async function drainInFlightMutations(maxPasses = 4): Promise<void> {
+  for (let pass = 0; pass < maxPasses && inFlightMutations.size > 0; pass++) {
+    await Promise.allSettled([...inFlightMutations]);
+  }
+}
+
 const api: CureDesktopApi = {
   getZoomFactorSync: () => ipcRenderer.sendSync('cure:zoom:get-sync') as number,
   getZoomPercent: () => ipcRenderer.invoke('cure:zoom:get'),
   setZoomPercent: (percent) => ipcRenderer.invoke('cure:zoom:set', percent),
   setNativeTheme: (pref) => ipcRenderer.invoke('cure:theme:set', pref),
+  setNativeAppearance: (params) => ipcRenderer.invoke('cure:appearance:set', params),
+  onFlushBeforeClose: (cb) => {
+    const handler = (_event: unknown, nonce: string): void => cb(nonce);
+    ipcRenderer.on('cure:app:flush-before-close', handler);
+    return () => ipcRenderer.removeListener('cure:app:flush-before-close', handler);
+  },
+  ackFlushBeforeClose: async (nonce) => {
+    await drainInFlightMutations();
+    await ipcRenderer.invoke('cure:app:flush-before-close-ack', nonce);
+  },
   loadVault: () => ipcRenderer.invoke('cure:vault:load'),
   loadVaultCore: (preferredDeskId) => ipcRenderer.invoke('cure:vault:load-core', preferredDeskId),
   loadDeskEntities: (deskId) => ipcRenderer.invoke('cure:vault:load-desk', deskId),
   loadAllLeaves: () => ipcRenderer.invoke('cure:vault:load-all-leaves'),
   findLeafDesks: (leafId) => ipcRenderer.invoke('cure:leaf:find-desks', leafId),
   getVaultPath: () => ipcRenderer.invoke('cure:vault:path'),
-  commitMutations: (params) => ipcRenderer.invoke('cure:vault:commit', params),
-  saveYjsUpdate: (params) => ipcRenderer.invoke('cure:leaf:save-yjs', params),
-  compactYjsUpdates: (params) => ipcRenderer.invoke('cure:leaf:compact-yjs', params),
-  updateVaultMeta: (patch) => ipcRenderer.invoke('cure:vault:meta-update', patch),
+  commitMutations: (params) => trackMutation(ipcRenderer.invoke('cure:vault:commit', params)),
+  saveYjsUpdate: (params) => trackMutation(ipcRenderer.invoke('cure:leaf:save-yjs', params)),
+  compactYjsUpdates: (params) => trackMutation(ipcRenderer.invoke('cure:leaf:compact-yjs', params)),
+  updateVaultMeta: (patch) => trackMutation(ipcRenderer.invoke('cure:vault:meta-update', patch)),
   searchLeaves: (query, limit) => ipcRenderer.invoke('cure:search:leaves', query, limit),
   searchSources: (query, limit) => ipcRenderer.invoke('cure:search:sources', query, limit),
   getIndexedPdfPageCount: (sourceId) => ipcRenderer.invoke('cure:search:pdf-indexed-count', sourceId),

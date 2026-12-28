@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { ArrowUpRight } from 'lucide-react';
@@ -12,6 +12,11 @@ import {
 import { desktopApi, isElectronEnv } from '../../store/api';
 import type { OcrWordBoxPayload } from '../../../../shared/ipc';
 import { cropCanvasRegionToPngBytes } from './pdfAreaSnip';
+import {
+  encodeCanvasToPngPayload,
+  type PdfPageExcerptCardRef,
+  type PdfUnscaledPageSize
+} from './pdfBlobTransport';
 
 const HL_VAR: Record<HighlightColor, string> = {
   amber: 'var(--hl-amber)',
@@ -21,10 +26,7 @@ const HL_VAR: Record<HighlightColor, string> = {
   plum: 'var(--hl-plum)'
 };
 
-export interface PageExcerptCardRef {
-  leafId: string;
-  title: string;
-}
+export type PageExcerptCardRef = PdfPageExcerptCardRef;
 
 export interface PdfAreaSelectPayload {
   viewportRect: NormalizedRect;
@@ -33,37 +35,44 @@ export interface PdfAreaSelectPayload {
 }
 
 export interface PdfPageCanvasProps {
-  refCb: (el: HTMLDivElement | null) => void;
+  refCb: (pageNum: number, el: HTMLDivElement | null) => void;
   sourceId: string;
   pdfDoc: PDFDocumentProxy;
   pageNum: number;
   scale: number;
   rotation: PageRotation;
+  expectedSize: { width: number; height: number };
   shouldRender: boolean;
   mode: 'text' | 'area';
-  annotations: Annotation[];
+  annotations?: ReadonlyArray<Annotation>;
   activeAnnotationId: string | null;
   flashAnnotationId?: string | null;
   pageExcerptCards?: ReadonlyArray<PageExcerptCardRef>;
+  onPageUnrotatedSizeResolved?: (pageNum: number, size: PdfUnscaledPageSize) => void;
   onTextMouseUp: (pageNum: number, el: HTMLDivElement) => void;
-  onAreaSelect: (payload: PdfAreaSelectPayload) => void;
+  onAreaSelect: (pageNum: number, payload: PdfAreaSelectPayload) => void;
   onSelectAnnotation: (id: string) => void;
   onJumpToLeaf?: (leafId: string) => void;
 }
 
-export function PdfPageCanvas({
+const EMPTY_ANNOTATIONS: ReadonlyArray<Annotation> = [];
+const EMPTY_EXCERPTS: ReadonlyArray<PageExcerptCardRef> = [];
+
+function PdfPageCanvasInner({
   refCb,
   sourceId,
   pdfDoc,
   pageNum,
   scale,
   rotation,
+  expectedSize,
   shouldRender,
   mode,
-  annotations,
+  annotations = EMPTY_ANNOTATIONS,
   activeAnnotationId,
   flashAnnotationId = null,
-  pageExcerptCards = [],
+  pageExcerptCards = EMPTY_EXCERPTS,
+  onPageUnrotatedSizeResolved,
   onTextMouseUp,
   onAreaSelect,
   onSelectAnnotation,
@@ -72,13 +81,23 @@ export function PdfPageCanvas({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
-  const [size, setSize] = useState({ width: Math.round(595 * scale), height: Math.round(842 * scale) });
+  const [renderedBox, setRenderedBox] = useState<{
+    scale: number;
+    rotation: PageRotation;
+    width: number;
+    height: number;
+  } | null>(null);
   const [draftBox, setDraftBox] = useState<NormalizedRect | null>(null);
   const [ocrWords, setOcrWords] = useState<OcrWordBoxPayload[]>([]);
   const [ocrBusy, setOcrBusy] = useState(false);
   const [citationsOpen, setCitationsOpen] = useState(false);
   const draftBoxRef = useRef<NormalizedRect | null>(null);
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  const size =
+    renderedBox && renderedBox.scale === scale && renderedBox.rotation === rotation
+      ? { width: renderedBox.width, height: renderedBox.height }
+      : expectedSize;
 
   useEffect(() => {
     if (!shouldRender) return;
@@ -92,8 +111,15 @@ export function PdfPageCanvas({
         const page = await pdfDoc.getPage(pageNum);
         pageRef = page;
         if (cancelled) return;
+        const unrotatedVp = page.getViewport({ scale: 1, rotation: 0 });
+        onPageUnrotatedSizeResolved?.(pageNum, { width: unrotatedVp.width, height: unrotatedVp.height });
         const viewport = page.getViewport({ scale, rotation });
-        setSize({ width: Math.round(viewport.width), height: Math.round(viewport.height) });
+        setRenderedBox({
+          scale,
+          rotation,
+          width: Math.round(viewport.width),
+          height: Math.round(viewport.height)
+        });
 
         const canvas = canvasRef.current;
         if (canvas) {
@@ -138,8 +164,13 @@ export function PdfPageCanvas({
             } else if (isElectronEnv && canvas && rotation === 0) {
               setOcrBusy(true);
               try {
-                const pngBase64 = canvas.toDataURL('image/png');
-                const res = await desktopApi.runPdfPageOcr({ sourceId, page: pageNum, pngBase64 });
+                const payload = await encodeCanvasToPngPayload(canvas);
+                if (cancelled) return;
+                const res = await desktopApi.runPdfPageOcr({
+                  sourceId,
+                  page: pageNum,
+                  ...payload
+                });
                 if (!cancelled && res.ok) setOcrWords(res.words);
               } finally {
                 if (!cancelled) setOcrBusy(false);
@@ -173,7 +204,7 @@ export function PdfPageCanvas({
 
   return (
     <div
-      ref={(el) => { wrapRef.current = el; refCb(el); }}
+      ref={(el) => { wrapRef.current = el; refCb(pageNum, el); }}
       data-pdf-page={pageNum}
       className={`relative mx-auto overflow-hidden bg-white shadow-md ${mode === 'area' ? 'cursor-crosshair select-none' : ''}`}
       style={{ width: size.width, height: size.height }}
@@ -223,7 +254,7 @@ export function PdfPageCanvas({
         if (finalBox && finalBox.width > 0.015 && finalBox.height > 0.01) {
           const wordsSnap = ocrWords;
           void cropCanvasRegionToPngBytes(canvasRef.current, finalBox).then((pngBytes) => {
-            onAreaSelect({ viewportRect: finalBox, pngBytes, ocrWords: wordsSnap });
+            onAreaSelect(pageNum, { viewportRect: finalBox, pngBytes, ocrWords: wordsSnap });
           });
         }
       }}
@@ -366,3 +397,5 @@ export function PdfPageCanvas({
     </div>
   );
 }
+
+export const PdfPageCanvas = memo(PdfPageCanvasInner);
