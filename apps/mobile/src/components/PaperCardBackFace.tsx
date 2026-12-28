@@ -122,9 +122,9 @@ export function PaperCardBackFace({
               haptic(8);
               onFlipFront();
             }}
-            className="inline-flex min-h-[30px] items-center gap-1 rounded-full bg-sunken px-2.5 py-1 text-[12px] font-medium text-ink"
+            className="inline-flex min-h-[30px] items-center gap-1 rounded-[8px] bg-sunken px-2.5 py-1 text-[12px] font-medium text-ink"
           >
-            <RotateCw size={11.5} />
+            <RotateCw size={11.5} strokeWidth={1.65} />
             翻回正面
           </button>
         </div>
@@ -138,25 +138,25 @@ export function PaperCardBackFace({
               onFlipFront();
               setHistoryLeafId(leaf.id);
             }}
-            className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-[10px] bg-sunken px-2 text-[12px] font-medium text-ink-secondary ring-1 ring-[var(--hairline)] active:scale-95"
+            className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-[8px] bg-sunken px-2 text-[12px] font-medium text-ink-secondary ring-1 ring-[var(--hairline)] active:scale-95"
           >
-            <History size={12.5} />
+            <History size={12.5} strokeWidth={1.65} />
             <span>历史版本</span>
           </button>
           <button
             type="button"
             onClick={() => void handleShareText()}
-            className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-[10px] bg-sunken px-2 text-[12px] font-medium text-ink-secondary ring-1 ring-[var(--hairline)] active:scale-95"
+            className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-[8px] bg-sunken px-2 text-[12px] font-medium text-ink-secondary ring-1 ring-[var(--hairline)] active:scale-95"
           >
-            <Share2 size={12.5} />
+            <Share2 size={12.5} strokeWidth={1.65} />
             <span>分享文本</span>
           </button>
           <button
             type="button"
             onClick={() => void handleShareQuoteImage()}
-            className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-[10px] bg-[var(--accent-seal-soft)] px-2 text-[12px] font-semibold text-[var(--accent-seal)] active:scale-95"
+            className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-[8px] bg-[var(--accent-seal-soft)] px-2 text-[12px] font-semibold text-[var(--accent-seal)] active:scale-95"
           >
-            <ImageIcon size={12.5} />
+            <ImageIcon size={12.5} strokeWidth={1.65} />
             <span>宣纸长图</span>
           </button>
         </div>
@@ -169,9 +169,9 @@ export function PaperCardBackFace({
               onFlipFront();
               setReadingLeafId(leaf.id);
             }}
-            className="flex w-full items-center gap-2 rounded-[10px] bg-[var(--accent-indigo-soft)] px-3 py-2 text-left text-[12px] text-[var(--accent-indigo)] active:scale-[0.99]"
+            className="flex w-full items-center gap-2 rounded-[8px] bg-[var(--accent-indigo-soft)] px-3 py-2 text-left text-[12px] text-[var(--accent-indigo)] active:scale-[0.99]"
           >
-            <BookOpen size={13.5} className="shrink-0" />
+            <BookOpen size={13.5} strokeWidth={1.65} className="shrink-0" />
             <span className="min-w-0 flex-1 truncate font-medium">
               {source.title}
               {leaf.sourcePage ? ` · 第 ${leaf.sourcePage} 页` : ''}
@@ -282,14 +282,14 @@ export function PaperCardBackFace({
                     onUpdateRole(opt.id);
                     onFlipFront();
                   }}
-                  className="flex items-center justify-center gap-1 rounded-[10px] py-1.5 text-[12px] font-medium ring-1 transition-colors"
+                  className="flex items-center justify-center gap-1 rounded-[8px] py-1.5 text-[12px] font-medium ring-1 transition-colors"
                   style={{
                     backgroundColor: active ? 'var(--accent-seal-soft)' : 'var(--surface-sunken)',
                     color: active ? 'var(--accent-seal)' : 'var(--ink-secondary)',
                     borderColor: active ? 'var(--accent-seal)' : 'transparent'
                   }}
                 >
-                  <Icon size={12} />
+                  <Icon size={12} strokeWidth={1.65} />
                   {opt.label}
                 </button>
               );

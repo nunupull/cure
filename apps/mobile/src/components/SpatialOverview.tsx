@@ -5,7 +5,7 @@ import {
   collapsedFolioWidth, estimateThreadLabelWidth, routeThread,
   type Folio, type Leaf, type Placement, type Thread
 } from '@cure/core';
-import { Layers, Move, Sparkles } from 'lucide-react';
+import { Move, Sparkles } from 'lucide-react';
 import { haptic } from '../utils/haptic';
 
 interface SpatialOverviewProps {
@@ -298,29 +298,26 @@ export function SpatialOverview({
         ref={containerRef}
         {...bindCanvas()}
         style={{ touchAction: 'none' }}
-        className="relative h-full w-full overflow-hidden"
+        className="cure-spatial-dot-grid relative h-full w-full overflow-hidden"
       >
-      {/* Subtle floating magnetic stacking feedback pill */}
-      <div className="pointer-events-none absolute top-3 right-0 left-0 z-20 flex justify-center px-4">
-        <div className="cure-elevated inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-medium text-ink-secondary">
-          {dropIntent ? (
-            <>
-              <Sparkles size={13} style={{ color: 'var(--accent-seal)' }} />
-              <span className="text-ink">{dropIntent.label}</span>
-            </>
-          ) : liftedId ? (
-            <>
-              <Move size={13} style={{ color: 'var(--accent-seal)' }} />
-              <span>拖到卡片右侧吸成旁注 · 拖到卡片上重排顺序</span>
-            </>
-          ) : (
-            <>
-              <Layers size={13} style={{ color: 'var(--accent-seal)' }} />
-              <span>轻点推近读写 · 长按叠牌改旁注与顺序</span>
-            </>
-          )}
+      {/* Active-only magnetic stacking feedback pill (resting canvas stays 100% clean) */}
+      {(dropIntent || liftedId) && (
+        <div className="pointer-events-none absolute top-3 right-0 left-0 z-20 flex justify-center px-4">
+          <div className="cure-elevated inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-medium text-ink-secondary">
+            {dropIntent ? (
+              <>
+                <Sparkles size={13} strokeWidth={1.65} style={{ color: 'var(--accent-seal)' }} />
+                <span className="text-ink">{dropIntent.label}</span>
+              </>
+            ) : (
+              <>
+                <Move size={13} strokeWidth={1.65} style={{ color: 'var(--accent-seal)' }} />
+                <span>拖到卡片右侧吸成旁注 · 拖到卡片上重排顺序</span>
+              </>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Transformed Miniature World */}
       <div

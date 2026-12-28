@@ -83,13 +83,19 @@ export function TearCaptureTemplateStrip({
 }) {
   if (!visible) return null;
   return (
-    <div className="cure-no-scrollbar flex items-center gap-1.5 overflow-x-auto border-t border-[var(--hairline)] px-3.5 py-2">
+    <div
+      style={{
+        maskImage: 'linear-gradient(to right, #000 86%, transparent)',
+        WebkitMaskImage: 'linear-gradient(to right, #000 86%, transparent)'
+      }}
+      className="cure-no-scrollbar flex items-center gap-1.5 overflow-x-auto border-t border-[var(--hairline)] py-2 pr-8 pl-4"
+    >
       {STARTER_CARD_TEMPLATES.map((tpl) => (
         <button
           key={tpl.id}
           type="button"
           onClick={() => onSelectTemplate(tpl.markdown)}
-          className="min-h-[34px] shrink-0 rounded-full border border-[var(--hairline-strong)] bg-sunken/65 px-3 text-[12px] font-medium text-ink-secondary active:bg-paper"
+          className="min-h-[34px] shrink-0 rounded-[8px] border border-[var(--hairline-strong)] bg-sunken/65 px-3 text-[12px] font-medium text-ink-secondary active:bg-paper"
         >
           {tpl.title}
         </button>

@@ -1,16 +1,17 @@
 import { useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  CalendarDays, Check, Cloud, CloudOff, Layers, Monitor,
-  Moon, Pencil, Plus, Share2, Sun, Trash2, Wifi, X
+  CalendarDays, Check, Cloud, CloudOff, Layers,
+  Pencil, Plus, Share2, Trash2, Wifi, X
 } from 'lucide-react';
-import type { Desk, ThemePreference } from '@cure/core';
+import type { Desk } from '@cure/core';
 import { useMobileStore } from '../store/mobileStore';
 import { todayIsoDate } from '../sync/mobileMutations';
 import { haptic } from '../utils/haptic';
 import { shareDeskManuscriptMarkdown } from '../utils/mobileShare';
 import { CureLogo } from './CureLogo';
 import { MiniConstellation } from './MiniConstellation';
+import { MobileAppearanceTrigger } from './MobileAppearancePopover';
 
 const COVER_ACCENTS = [
   'var(--accent-seal)',
@@ -38,8 +39,6 @@ export function WalletDeck() {
   const setJournalOpen = useMobileStore((s) => s.setJournalOpen);
   const leaves = useMobileStore((s) => s.leaves);
   const sources = useMobileStore((s) => s.sources);
-  const theme = useMobileStore((s) => s.theme);
-  const setTheme = useMobileStore((s) => s.setTheme);
   const showBanner = useMobileStore((s) => s.showBanner);
   const todayLeaf = leaves.find((l) => l.daybookDate === todayIsoDate()) ?? null;
 
@@ -59,12 +58,6 @@ export function WalletDeck() {
     setNewTitle('');
     setCreatingMode('none');
   };
-
-  const themes: Array<{ id: ThemePreference; icon: typeof Sun; label: string }> = [
-    { id: 'system', icon: Monitor, label: '自动' },
-    { id: 'light', icon: Sun, label: '浅色' },
-    { id: 'dark', icon: Moon, label: '深色' }
-  ];
 
   return (
     <AnimatePresence>
@@ -141,35 +134,15 @@ export function WalletDeck() {
             </div>
 
             <div className="flex items-center gap-2">
-              <div className="flex items-center rounded-full bg-sunken p-0.5 ring-1 ring-[var(--hairline)]">
-                {themes.map((t) => {
-                  const Icon = t.icon;
-                  const active = theme === t.id;
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      aria-label={t.label}
-                      onClick={() => setTheme(t.id)}
-                      className="flex h-7 w-7 items-center justify-center rounded-full transition-colors"
-                      style={{
-                        backgroundColor: active ? 'var(--surface-paper)' : 'transparent',
-                        color: active ? 'var(--ink-primary)' : 'var(--ink-muted)'
-                      }}
-                    >
-                      <Icon size={13} />
-                    </button>
-                  );
-                })}
-              </div>
+              <MobileAppearanceTrigger />
 
               <button
                 type="button"
                 aria-label="关闭白板列表"
                 onClick={() => setWalletOpen(false)}
-                className="flex h-8 w-8 items-center justify-center rounded-full bg-sunken text-ink-secondary ring-1 ring-[var(--hairline)]"
+                className="flex h-9 w-9 items-center justify-center rounded-[10px] bg-sunken text-ink-secondary ring-1 ring-[var(--hairline)]"
               >
-                <X size={16} />
+                <X size={16} strokeWidth={1.65} />
               </button>
             </div>
           </div>

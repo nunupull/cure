@@ -64,7 +64,7 @@ export function SpineScrubber({
           setPreviewIdx(null);
           lastIdxRef.current = -1;
         }}
-        className="fixed top-1/2 right-0.5 z-30 flex -translate-y-1/2 flex-col items-end justify-center gap-[5px] py-4 pr-1 pl-3"
+        className="absolute top-1/2 right-1 z-30 flex -translate-y-1/2 flex-col items-end justify-center gap-[5px] py-4 pr-1 pl-3"
       >
         {items.map((it, idx) => {
           const isActive =
@@ -95,7 +95,7 @@ export function SpineScrubber({
             initial={{ opacity: 0, x: 12 }}
             animate={{ opacity: 1, x: 0 }}
             exit={{ opacity: 0, x: 12 }}
-            className="cure-elevated pointer-events-none fixed top-1/2 right-7 z-40 max-w-[200px] -translate-y-1/2 truncate rounded-full px-3 py-1.5 text-[12.5px] font-medium text-ink"
+            className="cure-elevated pointer-events-none absolute top-1/2 right-6 z-40 max-w-[200px] -translate-y-1/2 truncate rounded-full px-3 py-1.5 text-[12.5px] font-medium text-ink"
           >
             {items[previewIdx]!.title || '未命名卡片'}
           </motion.div>

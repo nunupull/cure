@@ -69,7 +69,7 @@ export function MiniConstellation({
     <svg
       viewBox={viewBox}
       preserveAspectRatio="xMidYMid meet"
-      className="h-[66px] w-full rounded-[10px] bg-sunken/75 p-1.5 ring-1 ring-[var(--hairline)]"
+      className="cure-spatial-dot-grid h-[66px] w-full rounded-[8px] p-1.5 ring-1 ring-[var(--hairline)]"
       aria-hidden="true"
     >
       {normFolios.map((f) => (
@@ -82,7 +82,8 @@ export function MiniConstellation({
           rx={24}
           fill="var(--wash-subtle)"
           stroke="var(--hairline-strong)"
-          strokeWidth={8}
+          strokeWidth={1.25}
+          vectorEffect="non-scaling-stroke"
         />
       ))}
       {normLines.map((l) => (
@@ -93,9 +94,10 @@ export function MiniConstellation({
           x2={l.x2}
           y2={l.y2}
           stroke={l.kind === 'spine' ? 'var(--accent-seal)' : 'var(--accent-indigo)'}
-          strokeWidth={l.kind === 'spine' ? 12 : 9}
-          strokeDasharray={l.kind === 'spine' ? undefined : '24 18'}
-          strokeOpacity={0.75}
+          strokeWidth={l.kind === 'spine' ? 1.65 : 1.35}
+          strokeDasharray={l.kind === 'spine' ? undefined : '4 3'}
+          strokeOpacity={0.82}
+          vectorEffect="non-scaling-stroke"
         />
       ))}
       {normPlaces.map((p) => (
@@ -107,9 +109,10 @@ export function MiniConstellation({
           height={p.h}
           rx={18}
           fill={p.role === 'aside' ? 'var(--accent-seal)' : 'var(--surface-paper)'}
-          fillOpacity={p.role === 'aside' ? 0.45 : 0.92}
+          fillOpacity={p.role === 'aside' ? 0.36 : 0.95}
           stroke="var(--hairline-strong)"
-          strokeWidth={6}
+          strokeWidth={1}
+          vectorEffect="non-scaling-stroke"
         />
       ))}
     </svg>

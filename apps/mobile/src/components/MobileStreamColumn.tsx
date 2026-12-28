@@ -106,7 +106,9 @@ export function MobileStreamColumn({
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
-        className="cure-no-scrollbar h-full w-full overflow-y-auto px-4 pt-3 pb-28"
+        className={`cure-no-scrollbar h-full w-full overflow-y-auto pt-3 pb-28 ${
+          wideLayout ? 'pl-4 pr-6' : 'px-4'
+        }`}
         style={{ touchAction: 'pan-y' }}
       >
         {pullOffset > 4 && (

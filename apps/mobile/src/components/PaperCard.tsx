@@ -107,6 +107,7 @@ export function PaperCard({
   );
 
   const evidenceCount = incomingLinks.length + outgoingLinks.length + (source ? 1 : 0);
+  const hasBookmarkTab = asides.length > 0 && !flipped;
 
   return (
     <div data-mobile-placement={placement.id} className="relative">
@@ -115,12 +116,16 @@ export function PaperCard({
           aria-hidden="true"
           className="pointer-events-none absolute top-1/2 right-4 flex -translate-y-1/2 items-center gap-1 rounded-full bg-[var(--accent-seal-soft)] px-2.5 py-1 text-[12px] font-medium text-[var(--accent-seal)]"
         >
-          <MessageSquarePlus size={12.5} />
+          <MessageSquarePlus size={12.5} strokeWidth={1.65} />
           <span>{asides.length > 0 ? '拉出旁注' : '挂旁注'}</span>
         </div>
       )}
 
-      <div className="cure-flip-scene relative mr-2.5" {...bindCardSwipe()} style={{ touchAction: 'pan-y' }}>
+      <div
+        className={`cure-flip-scene relative ${hasBookmarkTab ? 'mr-6' : ''}`}
+        {...bindCardSwipe()}
+        style={{ touchAction: 'pan-y' }}
+      >
         <motion.div
           animate={{
             rotateY: flipped ? 180 : 0,
@@ -158,7 +163,7 @@ export function PaperCard({
               className="absolute top-2.5 right-2.5 flex h-7 items-center gap-1 rounded-full px-2 text-[12px] text-ink-faint transition-colors active:bg-sunken"
             >
               {evidenceCount > 0 && <span className="cure-tabular font-medium">{evidenceCount}</span>}
-              <RotateCw size={12.5} />
+              <RotateCw size={12.5} strokeWidth={1.65} />
             </button>
 
             <div className="pr-6">
@@ -219,44 +224,44 @@ export function PaperCard({
             onDelete={onDelete}
           />
         </motion.div>
-      </div>
 
-      {asides.length > 0 && !flipped && (
-        <div
-          {...bindTabDrag()}
-          style={{ touchAction: 'none' }}
-          className="absolute top-10 -right-4 z-10"
-        >
-          <motion.button
-            type="button"
-            aria-label={`拉出 ${asides.length} 条旁注`}
-            onClick={(e) => {
-              e.stopPropagation();
-              haptic(10);
-              onOpenAsideDrawer();
-            }}
-            animate={{ x: tabPull }}
-            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-            className="flex flex-col items-center justify-center gap-1 rounded-l-[10px] border border-r-0 py-3 pr-2 pl-2 shadow-md"
-            style={{
-              backgroundColor: 'var(--tint-camellia-bg)',
-              borderColor: 'color-mix(in oklch, var(--accent-seal) 52%, transparent)',
-              boxShadow: '-3px 2px 12px oklch(0.06 0.004 72 / 0.22)'
-            }}
+        {hasBookmarkTab && (
+          <div
+            {...bindTabDrag()}
+            style={{ touchAction: 'none' }}
+            className="absolute top-9 left-[calc(100%-1px)] z-10"
           >
-            <span
-              className="h-4 w-[2.5px] rounded-full"
-              style={{ backgroundColor: 'var(--accent-seal)' }}
-            />
-            <span
-              className="cure-tabular text-[12px] leading-none font-bold"
-              style={{ color: 'var(--accent-seal)' }}
+            <motion.button
+              type="button"
+              aria-label={`拉出 ${asides.length} 条旁注`}
+              onClick={(e) => {
+                e.stopPropagation();
+                haptic(10);
+                onOpenAsideDrawer();
+              }}
+              animate={{ x: tabPull }}
+              transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+              className="flex min-w-[22px] flex-col items-center justify-center gap-1 rounded-r-[8px] border border-l-0 py-2.5 pr-1.5 pl-1.5"
+              style={{
+                backgroundColor: 'var(--tint-camellia-bg)',
+                borderColor: 'color-mix(in oklch, var(--accent-seal) 48%, transparent)',
+                boxShadow: 'var(--shadow-leaf)'
+              }}
             >
-              {asides.length}
-            </span>
-          </motion.button>
-        </div>
-      )}
+              <span
+                className="h-3.5 w-[2px] rounded-full"
+                style={{ backgroundColor: 'var(--accent-seal)' }}
+              />
+              <span
+                className="cure-tabular text-[12px] leading-none font-bold"
+                style={{ color: 'var(--accent-seal)' }}
+              >
+                {asides.length}
+              </span>
+            </motion.button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

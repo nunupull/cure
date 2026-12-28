@@ -17,6 +17,15 @@ import type {
   ThemePreference,
   Thread
 } from '@cure/core';
+import {
+  DEFAULT_PAPER_STOCK,
+  isPaperStockId,
+  resolvePaperChromeHex,
+  type PaperPolarity,
+  type PaperStockId,
+  type ReadingScale,
+  type ReadingVoice
+} from '@cure/design-tokens/paper-stocks';
 import { buildS3SyncTargetKey, type SyncOpEnvelope } from '@cure/sync-protocol';
 import type { BuildMobileE2eeInput } from '../sync/mobileKeyring';
 import {
@@ -123,7 +132,11 @@ export type MobileSyncTab = 'cloud' | 'webdav' | 's3' | 'lan';
 
 export const TOKEN_STORAGE_KEY = 'cure:mobile:pair-token';
 export const LAN_URL_STORAGE_KEY = 'cure:mobile:lan-url';
-export const THEME_STORAGE_KEY = 'cure:mobile:theme';
+export const THEME_STORAGE_KEY = 'cure:theme';
+export const LEGACY_MOBILE_THEME_KEY = 'cure:mobile:theme';
+export const PAPER_STOCK_STORAGE_KEY = 'cure:paper-stock';
+export const READING_VOICE_STORAGE_KEY = 'cure:reading-voice';
+export const READING_SCALE_STORAGE_KEY = 'cure:reading-scale';
 export const DEVICE_ID_KEY = 'cure:mobile:device-id';
 
 /**
@@ -288,6 +301,9 @@ export interface MobileState {
   focusPlacementId: string | null;
   banner: AutoFileBanner | null;
   theme: ThemePreference;
+  paperStock: PaperStockId;
+  readingVoice: ReadingVoice;
+  readingScale: ReadingScale;
 
   bootstrap: () => Promise<void>;
   pairWithToken: (token: string, lanUrlOverride?: string) => Promise<boolean>;
@@ -396,6 +412,9 @@ export interface MobileState {
   clearBanner: () => void;
   showBanner: (banner: Omit<AutoFileBanner, 'id'>) => void;
   setTheme: (pref: ThemePreference) => void;
+  setPaperStock: (stock: PaperStockId) => void;
+  setReadingVoice: (voice: ReadingVoice) => void;
+  setReadingScale: (scale: ReadingScale) => void;
 
   ensureDailyJournal: (dateIso?: string) => Promise<Leaf | null>;
   createDesk: (title: string) => Promise<string | null>;
@@ -503,37 +522,104 @@ export function readStoredLanUrl(): string {
   }
 }
 
-export function applyMobileTheme(pref: ThemePreference): void {
+export interface MobileAppearancePrefs {
+  theme: ThemePreference;
+  paperStock: PaperStockId;
+  readingVoice: ReadingVoice;
+  readingScale: ReadingScale;
+}
+
+export function resolveMobilePolarity(pref: ThemePreference): PaperPolarity {
   const dark =
     pref === 'dark' ||
     (pref === 'system' &&
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-color-scheme: dark)').matches);
-  const resolved = dark ? 'dark' : 'light';
+  return dark ? 'dark' : 'light';
+}
+
+export function applyMobileAppearance(prefs: MobileAppearancePrefs): void {
+  const polarity = resolveMobilePolarity(prefs.theme);
+  const dark = polarity === 'dark';
+  const stock = isPaperStockId(prefs.paperStock) ? prefs.paperStock : DEFAULT_PAPER_STOCK;
+  const chromeHex = resolvePaperChromeHex(stock, polarity);
+
   if (typeof document !== 'undefined') {
     const r = document.documentElement;
-    r.dataset.theme = resolved;
-    r.style.colorScheme = resolved;
-    r.style.backgroundColor = dark ? '#1d1b19' : '#f8f5ef';
+    r.dataset.theme = polarity;
+    r.dataset.paper = stock;
+    r.dataset.readingVoice = prefs.readingVoice;
+    r.dataset.readingScale = prefs.readingScale;
+    r.style.colorScheme = polarity;
+    r.style.backgroundColor = chromeHex;
+    for (const meta of Array.from(document.querySelectorAll('meta[name="theme-color"]'))) {
+      meta.setAttribute('content', chromeHex);
+    }
   }
   if (isNativeMobileRuntime()) {
     void StatusBar.setStyle({
       style: dark ? StatusBarStyle.Dark : StatusBarStyle.Light
     }).catch(() => {});
     void StatusBar.setBackgroundColor({
-      color: dark ? '#1d1b19' : '#f8f5ef'
+      color: chromeHex
     }).catch(() => {});
   }
 }
 
+export function applyMobileTheme(pref: ThemePreference, stock?: PaperStockId): void {
+  applyMobileAppearance({
+    theme: pref,
+    paperStock: stock ?? readStoredPaperStock(),
+    readingVoice: readStoredReadingVoice(),
+    readingScale: readStoredReadingScale()
+  });
+}
+
 export function readStoredTheme(): ThemePreference {
   try {
-    const v = localStorage.getItem(THEME_STORAGE_KEY);
+    const v =
+      localStorage.getItem(THEME_STORAGE_KEY) ??
+      localStorage.getItem(LEGACY_MOBILE_THEME_KEY);
     if (v === 'light' || v === 'dark' || v === 'system') return v;
   } catch {
     // ignore storage errors
   }
   return 'system';
+}
+
+export function readStoredPaperStock(): PaperStockId {
+  try {
+    const v = localStorage.getItem(PAPER_STOCK_STORAGE_KEY);
+    if (isPaperStockId(v)) return v;
+  } catch {}
+  return DEFAULT_PAPER_STOCK;
+}
+
+export function readStoredReadingVoice(): ReadingVoice {
+  try {
+    const v = localStorage.getItem(READING_VOICE_STORAGE_KEY);
+    if (v === 'sans' || v === 'serif' || v === 'mixed') return v;
+  } catch {}
+  return 'sans';
+}
+
+export function readStoredReadingScale(): ReadingScale {
+  try {
+    const v = localStorage.getItem(READING_SCALE_STORAGE_KEY);
+    if (v === 'compact' || v === 'standard' || v === 'relaxed') return v;
+  } catch {}
+  return 'standard';
+}
+
+export function persistAndApplyMobileAppearance(next: MobileAppearancePrefs): void {
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, next.theme);
+    localStorage.setItem(LEGACY_MOBILE_THEME_KEY, next.theme);
+    localStorage.setItem(PAPER_STOCK_STORAGE_KEY, next.paperStock);
+    localStorage.setItem(READING_VOICE_STORAGE_KEY, next.readingVoice);
+    localStorage.setItem(READING_SCALE_STORAGE_KEY, next.readingScale);
+  } catch {}
+  applyMobileAppearance(next);
 }
 
 export function readFileAsBase64(file: File): Promise<string> {

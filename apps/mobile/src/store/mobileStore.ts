@@ -1,5 +1,4 @@
 import { create } from 'zustand';
-import { createWelcomeSeed } from '@cure/core';
 import type { SyncOpEnvelope } from '@cure/sync-protocol';
 import { MobileCloudSyncClient } from '../sync/cloudSyncEngine';
 import {
@@ -13,8 +12,9 @@ import { isNativeMobileRuntime, mobileFetch, resolveLanEndpointUrl } from '../ut
 import { bindMobileLifecycleSync } from '../utils/mobileLifecycleSync';
 import { createMobileCardActions } from './mobileCardActions';
 import { createMobileSyncActions } from './mobileSyncActions';
+import { createMobileUiActions } from './mobileUiActions';
 import {
-  THEME_STORAGE_KEY,
+  applyMobileAppearance,
   applyMobileTheme,
   buildVaultRecord,
   enqueueCloudOutboxOps,
@@ -23,6 +23,9 @@ import {
   getOrCreateDeviceId,
   normalizeMobileSource,
   readStoredLanUrl,
+  readStoredPaperStock,
+  readStoredReadingScale,
+  readStoredReadingVoice,
   readStoredTheme,
   readStoredToken,
   type AutoFileBanner,
@@ -56,7 +59,6 @@ export {
 const cloudClient = new MobileCloudSyncClient(getOrCreateDeviceId());
 let eventSource: EventSource | null = null;
 let lanPollTimer: ReturnType<typeof setInterval> | null = null;
-let bannerTimer: ReturnType<typeof setTimeout> | null = null;
 
 let cachedMeta: MobileCachedSyncMeta = {
   yjsByLeaf: {},
@@ -196,6 +198,8 @@ export const useMobileStore = create<MobileState>((set, get) => {
     enqueueLanMutation
   });
 
+  const uiActions = createMobileUiActions({ get, set });
+
   return {
     connectionMode: 'connecting',
     syncStatus: 'idle',
@@ -242,9 +246,12 @@ export const useMobileStore = create<MobileState>((set, get) => {
     focusPlacementId: null,
     banner: null,
     theme: readStoredTheme(),
+    paperStock: readStoredPaperStock(),
+    readingVoice: readStoredReadingVoice(),
+    readingScale: readStoredReadingScale(),
 
     bootstrap: async () => {
-      applyMobileTheme(get().theme);
+      applyMobileAppearance(get());
       bindConnectivityListeners();
 
       const [
@@ -381,25 +388,6 @@ export const useMobileStore = create<MobileState>((set, get) => {
       get().enterDemoMode();
     },
 
-    enterDemoMode: () => {
-      const seed = createWelcomeSeed(Date.now());
-      const deskId = get().activeDeskId ?? seed.desk.id;
-      set({
-        connectionMode: 'demo',
-        desks: [seed.desk],
-        folios: seed.folios,
-        placements: seed.placements,
-        threads: seed.threads,
-        leaves: seed.leaves,
-        sources: [],
-        annotations: [],
-        blobs: [],
-        activeDeskId: deskId,
-        deskTrailIds: [deskId],
-        lastSyncedAt: Date.now()
-      });
-    },
-
     refreshSnapshot: async () => {
       if (get().connectionMode !== 'lan' && !get().token) return;
       try {
@@ -432,81 +420,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
       }
     },
 
-    setActiveDesk: (deskId) =>
-      set({ activeDeskId: deskId, deskTrailIds: [deskId], walletOpen: false, asideDrawerPlacementId: null }),
-    enterSubDesk: (deskId) =>
-      set((s) => {
-        const base = s.deskTrailIds.length > 0 ? s.deskTrailIds : s.activeDeskId ? [s.activeDeskId] : [];
-        const idx = base.indexOf(deskId);
-        const nextTrail = idx >= 0 ? base.slice(0, idx + 1) : [...base, deskId];
-        return { activeDeskId: deskId, deskTrailIds: nextTrail, asideDrawerPlacementId: null };
-      }),
-    navigateBreadcrumbDesk: (deskId) =>
-      set((s) => {
-        const idx = s.deskTrailIds.indexOf(deskId);
-        return {
-          activeDeskId: deskId,
-          deskTrailIds: idx >= 0 ? s.deskTrailIds.slice(0, idx + 1) : [deskId],
-          asideDrawerPlacementId: null
-        };
-      }),
-    setViewDepth: (depth) => set({ viewDepth: depth, asideDrawerPlacementId: null }),
-    setWalletOpen: (open) => set({ walletOpen: open }),
-    setJournalOpen: (open) => set({ journalOpen: open, walletOpen: false }),
-    setSyncSettingsOpen: (open, tab) =>
-      set((s) => ({ syncSettingsOpen: open, ...(tab ? { activeSyncTab: tab } : { activeSyncTab: s.activeSyncTab }) })),
-    setActiveSyncTab: (tab) => set({ activeSyncTab: tab }),
-    setReadingLeafId: (leafId) => set({ readingLeafId: leafId, ...(leafId === null ? { readingSourceTarget: null } : {}) }),
-    openSourceReader: (sourceId, page = null) => set({ readingSourceTarget: { sourceId, page }, readingLeafId: null }),
-    closeDocumentReader: () => set({ readingLeafId: null, readingSourceTarget: null }),
-    setLightboxImage: (img) => set({ lightboxImage: img }),
-    openCapture: (attachToPlacementId = null, initialMarkdown = '') =>
-      set({ captureOpen: true, captureAttachPlacementId: attachToPlacementId, captureInitialMarkdown: initialMarkdown }),
-    closeCapture: () => set({ captureOpen: false, captureAttachPlacementId: null, captureInitialMarkdown: '' }),
-    setEditingLeafId: (leafId) => set({ editingLeafId: leafId }),
-    setHistoryLeafId: (leafId) => set({ historyLeafId: leafId }),
-    setAsideDrawerPlacementId: (placementId) => set({ asideDrawerPlacementId: placementId }),
-    setRefilePlacementId: (placementId) => set({ refilePlacementId: placementId }),
-    setSearchOpen: (open) => set((s) => ({ searchOpen: open, initialSearchTag: open ? s.initialSearchTag : null })),
-    openSearchWithTag: (tag) => set({ searchOpen: true, initialSearchTag: tag }),
-    jumpToPlacement: (placementId) => {
-      const p = get().placements.find((x) => x.id === placementId);
-      set({
-        ...(p ? { activeDeskId: p.deskId } : {}),
-        viewDepth: 'stream',
-        walletOpen: false,
-        searchOpen: false,
-        initialSearchTag: null,
-        focusPlacementId: placementId
-      });
-      setTimeout(() => {
-        if (typeof document !== 'undefined') {
-          document.querySelector(`[data-mobile-placement="${placementId}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }
-      }, 120);
-      setTimeout(() => {
-        if (get().focusPlacementId === placementId) set({ focusPlacementId: null });
-      }, 1800);
-    },
-    clearBanner: () => {
-      if (bannerTimer !== null) clearTimeout(bannerTimer);
-      bannerTimer = null;
-      set({ banner: null });
-    },
-    showBanner: (b) => {
-      if (bannerTimer !== null) clearTimeout(bannerTimer);
-      const id = Date.now();
-      set({ banner: { ...b, id } });
-      bannerTimer = setTimeout(() => {
-        if (get().banner?.id === id) set({ banner: null });
-      }, b.onUndo ? 5600 : 3600);
-    },
-    setTheme: (pref) => {
-      try { localStorage.setItem(THEME_STORAGE_KEY, pref); } catch {}
-      applyMobileTheme(pref);
-      set({ theme: pref });
-    },
-
+    ...uiActions,
     ...syncActions,
     ...cardActions
   };

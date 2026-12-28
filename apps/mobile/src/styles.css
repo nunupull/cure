@@ -39,12 +39,12 @@ body,
   background-image:
     radial-gradient(
       ellipse 90% 45% at 50% 0%,
-      color-mix(in oklch, var(--accent-seal) 3.8%, transparent),
+      color-mix(in oklch, var(--accent-seal) 3.4%, transparent),
       transparent 68%
     ),
     radial-gradient(
       ellipse 80% 60% at 50% 50%,
-      color-mix(in oklch, var(--ink-primary) 1.8%, transparent),
+      color-mix(in oklch, var(--ink-primary) 1.6%, transparent),
       transparent 74%
     );
 }
@@ -58,25 +58,21 @@ body,
     ),
     radial-gradient(
       ellipse 80% 60% at 50% 55%,
-      color-mix(in oklch, var(--accent-seal) 1.6%, transparent),
+      color-mix(in oklch, var(--accent-seal) 1.5%, transparent),
       transparent 74%
     );
 }
 
-/* Tactile paper card with tinted specular rim */
+/* Tactile paper card coupled to Bezold-Brucke stock-aware --shadow-leaf */
 .cure-paper-card {
   background-color: var(--leaf-bg, var(--surface-paper));
-  box-shadow:
-    0 0 0 1px color-mix(in oklch, var(--leaf-border, var(--hairline)) 45%, transparent),
-    inset 0 1px 0 color-mix(in oklch, white 8%, transparent),
-    0 3px 14px oklch(0.06 0.004 72 / 0.16);
+  box-shadow: var(--shadow-leaf);
 }
 
-[data-theme='light'] .cure-paper-card {
+.cure-paper-card[data-tint] {
   box-shadow:
-    0 0 0 1px color-mix(in oklch, var(--leaf-border, var(--hairline-strong)) 52%, transparent),
-    inset 0 1px 0 color-mix(in oklch, white 75%, transparent),
-    0 2px 10px oklch(0.2 0.01 72 / 0.06);
+    0 0 0 1px color-mix(in oklch, var(--leaf-border, var(--hairline)) 52%, transparent),
+    var(--shadow-leaf);
 }
 
 /* 3D physical double-sided card helpers */
@@ -97,19 +93,23 @@ body,
   transform: rotateY(180deg);
 }
 
-/* Editorial mobile prose typography */
+/* Editorial mobile prose typography — scaled by [data-reading-scale] & [data-reading-voice]
+ * Every derived size uses max(12px, ...) floors so nested code/table/quote/aside combinations
+ * NEVER fall below 12px.
+ */
 .cure-mobile-prose {
   font-family: var(--font-reading);
-  font-size: 15.5px;
+  font-size: calc(var(--type-card, 14px) + 1px);
   line-height: 1.72;
-  color: color-mix(in oklch, var(--ink-primary) 94%, var(--ink-secondary));
+  color: color-mix(in oklch, var(--ink-primary) 95%, var(--ink-secondary));
   word-break: break-word;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  line-break: strict;
 }
 
 .cure-mobile-prose--aside {
-  font-size: 14px;
-  line-height: 1.65;
+  font-size: max(13px, var(--type-aside, 13px));
+  line-height: var(--leading-aside, 1.62);
   color: var(--ink-secondary);
 }
 
@@ -123,23 +123,37 @@ body,
 
 .cure-mobile-prose h1,
 .cure-mobile-prose h2 {
-  font-size: 1.15em;
+  font-family: var(--font-heading, var(--font-reading));
+  font-optical-sizing: auto;
+  font-size: 1.16em;
   font-weight: 650;
-  line-height: 1.34;
-  letter-spacing: -0.018em;
+  line-height: 1.36;
+  letter-spacing: 0;
+  text-wrap: balance;
   color: var(--ink-primary);
   margin: 0 0 0.45em;
 }
 
 .cure-mobile-prose h3 {
-  font-size: 1.03em;
+  font-family: var(--font-heading, var(--font-reading));
+  font-optical-sizing: auto;
+  font-size: 1.05em;
   font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0;
+  text-wrap: balance;
   color: var(--ink-primary);
   margin: 0.7em 0 0.3em;
 }
 
+:lang(en) .cure-mobile-prose h1,
+:lang(en) .cure-mobile-prose h2 {
+  letter-spacing: -0.015em;
+}
+
 .cure-mobile-prose p {
-  margin: 0.44em 0;
+  margin: 0.46em 0;
+  text-wrap: pretty;
 }
 
 .cure-mobile-prose strong {
@@ -149,8 +163,8 @@ body,
 
 .cure-mobile-prose ul,
 .cure-mobile-prose ol {
-  padding-left: 1.25em;
-  margin: 0.4em 0;
+  padding-left: 1.3em;
+  margin: 0.45em 0;
 }
 
 .cure-mobile-prose ul {
@@ -162,48 +176,70 @@ body,
 }
 
 .cure-mobile-prose li {
-  margin: 0.25em 0;
+  margin: 6px 0;
+  line-height: 1.7;
+  text-wrap: pretty;
 }
 
 .cure-mobile-prose li::marker {
   color: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
 }
 
 .cure-mobile-prose blockquote {
-  margin: 0.55em 0;
-  padding: 0.42em 0.8em;
+  margin: 0.6em 0;
+  padding: 0.45em 0.82em;
   border-left: 2.5px solid var(--accent-seal);
   border-radius: 0 8px 8px 0;
   background-color: color-mix(in oklch, var(--accent-seal) 7%, transparent);
   color: var(--ink-secondary);
-  font-size: 0.94em;
+  font-size: var(--type-quote, max(12px, 0.94em));
+  text-wrap: pretty;
 }
 
-.cure-mobile-prose code {
+.cure-mobile-prose code,
+.cure-mobile-prose kbd {
   font-family: var(--font-mono);
-  font-size: 0.82em;
-  padding: 0.1em 0.38em;
+  font-size: var(--type-code, max(12px, 0.875em));
+  line-height: 1;
+  margin: 0 2.5px;
+  padding: 2px 6px;
   border-radius: 5px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
   background-color: color-mix(in oklch, var(--ink-primary) 7%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--ink-primary) 10%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--ink-primary) 11%, transparent);
   color: var(--ink-primary);
 }
 
 .cure-mobile-prose pre {
   font-family: var(--font-mono);
-  font-size: 0.82em;
-  line-height: 1.55;
-  padding: 0.75em 0.9em;
-  border-radius: 10px;
+  font-size: var(--type-pre, max(12px, 0.86em));
+  line-height: 1.58;
+  padding: 10px 12px;
+  border-radius: 8px;
   background-color: var(--surface-sunken);
   overflow-x: auto;
   box-shadow: inset 0 0 0 1px var(--hairline);
 }
 
 .cure-mobile-prose pre code {
+  font-size: max(12px, 1em);
+  line-height: 1.58;
+  margin: 0;
+  padding: 0;
   background: transparent;
   box-shadow: none;
-  padding: 0;
+}
+
+/* Compound nested floor guard: code inside aside / table / blockquote / callout is ALWAYS >= 12px */
+.cure-mobile-prose--aside code,
+.cure-mobile-prose--aside kbd,
+.cure-mobile-prose--aside pre,
+.cure-mobile-prose table code,
+.cure-mobile-prose blockquote code,
+.cure-mobile-prose .cure-callout code {
+  font-size: max(12px, 0.88em);
 }
 
 .cure-mobile-prose .cure-wikilink {
@@ -211,7 +247,7 @@ body,
   color: var(--accent-indigo);
   background-color: var(--accent-indigo-soft);
   border-radius: 4px;
-  padding: 0.05em 0.3em;
+  padding: 1px 5px;
   text-decoration: underline;
   text-decoration-color: color-mix(in oklch, var(--accent-indigo) 40%, transparent);
   text-underline-offset: 2px;
@@ -221,20 +257,21 @@ body,
 .cure-mobile-prose .cure-citation-chip {
   display: inline-block;
   font-family: var(--font-ui);
-  font-size: max(12px, 0.88em);
+  font-size: var(--type-chip, max(12px, 0.88em));
+  font-variant-numeric: tabular-nums;
   font-weight: 500;
   line-height: 1.35;
   color: var(--accent-indigo);
   background-color: var(--accent-indigo-soft);
   border-radius: 999px;
   padding: 1px 8px;
-  margin: 0 1px;
+  margin: 0 1.5px;
   cursor: pointer;
 }
 
 .cure-mobile-prose img {
   max-width: 100%;
-  border-radius: 10px;
+  border-radius: 8px;
   margin: 0.5em 0;
 }
 
@@ -245,14 +282,14 @@ body,
   padding: 0.04em 0.24em;
 }
 
-/* Editorial GFM tables, KaTeX math & GitHub-style callouts */
+/* Editorial GFM tables, KaTeX math & GitHub-style callouts (concentric 8px inner radius) */
 .cure-mobile-prose table {
   display: block;
   width: 100%;
   overflow-x: auto;
   border-collapse: collapse;
   margin: 0.65em 0;
-  font-size: 13.5px;
+  font-size: var(--type-table, max(12px, 0.92em));
   font-variant-numeric: tabular-nums;
 }
 
@@ -262,6 +299,7 @@ body,
   padding: 7px 10px;
   text-align: left;
   vertical-align: top;
+  font-variant-numeric: tabular-nums;
 }
 
 .cure-mobile-prose th {
@@ -272,7 +310,7 @@ body,
 
 .cure-mobile-prose .cure-math-block {
   margin: 0.6em 0;
-  padding: 0.45em 0.6em;
+  padding: 8px 10px;
   overflow-x: auto;
   border-radius: 8px;
   background-color: var(--surface-sunken);
@@ -285,18 +323,19 @@ body,
 
 .cure-mobile-prose .cure-callout {
   margin: 0.6em 0;
-  padding: 0.55em 0.85em;
+  padding: 9px 12px;
   border-left: 3px solid var(--accent-indigo);
-  border-radius: 0 10px 10px 0;
+  border-radius: 0 8px 8px 0;
   background-color: var(--accent-indigo-soft);
   color: var(--ink-primary);
-  font-size: 14px;
+  font-size: max(13.5px, 0.94em);
 }
 
 .cure-mobile-prose .cure-callout-title {
   font-size: 12.5px;
   font-weight: 700;
   margin-bottom: 0.2em;
+  text-wrap: balance;
   color: var(--accent-indigo);
 }
 
@@ -349,7 +388,7 @@ body,
   display: flex;
   align-items: flex-start;
   gap: 0.58em;
-  margin: 0.34em 0;
+  margin: 6px 0;
 }
 
 .cure-mobile-prose li[data-type='taskItem'] > label {
@@ -364,9 +403,9 @@ body,
 .cure-mobile-prose input[type='checkbox'][data-task-index] {
   appearance: none;
   -webkit-appearance: none;
-  width: 18px;
-  height: 18px;
-  border-radius: 6px;
+  width: 17px;
+  height: 17px;
+  border-radius: 5px;
   border: 1.5px solid var(--hairline-strong);
   background-color: var(--surface-paper);
   cursor: pointer;
@@ -422,6 +461,13 @@ body,
 
 .cure-safe-bottom {
   padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Spatial coordinate dot-grid surface matching Archetype 05 */
+.cure-spatial-dot-grid {
+  background-color: var(--surface-canvas);
+  background-image: radial-gradient(var(--grid-dot) 1.15px, transparent 1.15px);
+  background-size: 18px 18px;
 }
 
 /* Hide scrollbars cleanly on mobile feed */

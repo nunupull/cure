@@ -170,7 +170,7 @@ export function App() {
           <span className="truncate text-[15px] font-semibold tracking-tight text-ink">
             {activeDesk?.title || 'Cure'}
           </span>
-          <ChevronDown size={14} className="shrink-0 text-ink-muted" />
+          <ChevronDown size={14} strokeWidth={1.65} className="shrink-0 text-ink-muted" />
           {showSyncDot && (
             <span
               title={
@@ -182,16 +182,18 @@ export function App() {
                       ? '附件待校验'
                       : '实时已同步'
               }
-              className="h-1.5 w-1.5 shrink-0 rounded-full"
-              style={{
-                backgroundColor:
-                  connectionMode === 'offline' ||
-                  pendingOutboxCount > 0 ||
-                  syncStatus === 'warning' ||
-                  syncStatus === 'error'
-                    ? 'var(--sem-warning)'
-                    : 'var(--sem-success)'
-              }}
+              className="ui-telemetry-dot shrink-0"
+              style={
+                {
+                  '--ui-dot-color':
+                    connectionMode === 'offline' ||
+                    pendingOutboxCount > 0 ||
+                    syncStatus === 'warning' ||
+                    syncStatus === 'error'
+                      ? 'var(--sem-warning)'
+                      : 'var(--sem-success)'
+                } as React.CSSProperties
+              }
             />
           )}
         </button>
@@ -206,7 +208,7 @@ export function App() {
             }}
             className="flex h-10 w-10 items-center justify-center rounded-full text-ink-secondary active:bg-sunken"
           >
-            <CalendarDays size={17} strokeWidth={1.75} />
+            <CalendarDays size={17} strokeWidth={1.65} />
           </button>
           <button
             type="button"
@@ -214,7 +216,7 @@ export function App() {
             onClick={() => setSearchOpen(true)}
             className="flex h-10 w-10 items-center justify-center rounded-full text-ink-secondary active:bg-sunken"
           >
-            <Search size={17} strokeWidth={1.75} />
+            <Search size={17} strokeWidth={1.65} />
           </button>
 
           {isTabletSplit ? (
@@ -234,7 +236,7 @@ export function App() {
                 color: tabletSplitEnabled ? 'var(--accent-seal)' : 'var(--ink-secondary)'
               }}
             >
-              <Columns2 size={15} />
+              <Columns2 size={15} strokeWidth={1.65} />
               <span>{tabletSplitEnabled ? '双栏' : '单栏'}</span>
             </button>
           ) : null}
@@ -254,7 +256,11 @@ export function App() {
                 color: viewDepth === 'spatial' ? 'var(--accent-seal)' : 'var(--ink-secondary)'
               }}
             >
-              {viewDepth === 'stream' ? <Layers size={15} /> : <Maximize2 size={14.5} />}
+              {viewDepth === 'stream' ? (
+                <Layers size={15} strokeWidth={1.65} />
+              ) : (
+                <Maximize2 size={14.5} strokeWidth={1.65} />
+              )}
               <span>{viewDepth === 'stream' ? '全景' : '推近'}</span>
             </button>
           )}
@@ -417,7 +423,7 @@ export function App() {
           boxShadow: '0 8px 24px color-mix(in oklch, var(--accent-seal) 42%, rgba(0,0,0,0.45))'
         }}
       >
-        <Plus size={24} strokeWidth={2.2} />
+        <Plus size={24} strokeWidth={1.85} />
       </motion.button>
 
       <MobileLazyOverlays
