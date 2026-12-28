@@ -1,28 +1,22 @@
 /**
- * Client-side manuscript metrics, transclusion/citation compilation & multi-format export bridge.
- * Expands `![[卡片#小节]]` transclusions, compiles `[@citekey]` bibliographies (`GB/T 7714` & `APA 7`),
- * delegates to native `desktopApi.exportManuscript` when applicable, and provides a full offline
- * fallback producing OOXML `<w:tbl>` `.docx`, print-ready `.html`, `.zip` media bundles, and `.md`.
+ * Client-side manuscript metrics, transclusion/citation compilation, BibTeX `.bib` serializer &
+ * multi-format export bridge (`.pdf`, `.docx`, `.html`, `.zip`, `.md`, `.bib`).
  */
-
 import { zipSync, type Zippable } from 'fflate';
 import {
-  compileManuscriptCitations, countMixedText, expandMarkdownTransclusions,
-  parseLeafAssetData, sanitizeFilename, shiftMarkdownHeadings,
-  type Annotation, type CitationStyle, type CompiledBibliographyEntry,
-  type CompiledManuscriptCitations, type Leaf, type ManuscriptProjection, type Source
+  buildSourceBibliographyIndex, compileManuscriptCitations, countMixedText, expandMarkdownTransclusions,
+  parseLeafAssetData, sanitizeFilename, shiftMarkdownHeadings, type Annotation, type CitationStyle,
+  type CompiledBibliographyEntry, type CompiledManuscriptCitations, type Leaf, type ManuscriptProjection, type Source
 } from '@cure/core';
 import { marked } from 'marked';
 import { desktopApi, isElectronEnv } from '../../store/api';
 import { useVaultStore } from '../../store/vaultStore';
 import { base64ToUint8 } from '../../store/ydocHub';
 import {
-  buildClientDocxBytes, escHtml, parseBlobIdFromUrl,
-  type ClientBlobMedia, type PreparedClientChapter
+  buildClientDocxBytes, escHtml, parseBlobIdFromUrl, type ClientBlobMedia, type PreparedClientChapter
 } from './manuscriptClientDocx';
 
-export type ManuscriptExportFormat = 'docx' | 'html' | 'zip' | 'md';
-
+export type ManuscriptExportFormat = 'pdf' | 'docx' | 'html' | 'zip' | 'md' | 'bib';
 export interface ManuscriptLiveMetrics {
   cjkChars: number; latinWords: number; nonSpaceChars: number;
   sectionCount: number; asideCount: number; estimatedMinutes: number;
@@ -30,6 +24,39 @@ export interface ManuscriptLiveMetrics {
 
 const CJK_CHARS_PER_MINUTE = 380, LATIN_WORDS_PER_MINUTE = 220, MAX_CLIENT_INLINE_BYTES = 8 * 1024 * 1024;
 const MD_IMG_RE = /!\[([^\]]*)\]\((<[^>\n]+>|[^)\s]+)(\s+"[^"]*")?\)/g;
+const BIBTEX_TYPES: Readonly<Record<string, string>> = {
+  article: 'article', inproceedings: 'inproceedings', book: 'book',
+  thesis: 'phdthesis', report: 'techreport', webpage: 'online', misc: 'misc'
+};
+const escBib = (raw: string): string =>
+  raw.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F{}]/g, '').replace(/\s+/g, ' ').trim();
+
+export function serializeBibTeX(
+  sources: Iterable<Source>,
+  opts?: { onlyCitekeys?: Iterable<string> | null; onlySourceIds?: Iterable<string> | null }
+): string {
+  const index = buildSourceBibliographyIndex(sources);
+  const keySet = opts?.onlyCitekeys ? new Set([...opts.onlyCitekeys].map((k) => k.toLowerCase())) : null;
+  const idSet = opts?.onlySourceIds ? new Set([...opts.onlySourceIds]) : null;
+  const entries: string[] = [];
+  for (const { source, meta } of index.values()) {
+    if ((keySet || idSet) && !((keySet && keySet.has(meta.citekey.toLowerCase())) || (idSet && idSet.has(source.id)))) continue;
+    const bt = BIBTEX_TYPES[meta.bibType] ?? 'misc';
+    const authors = meta.authors.length > 0
+      ? meta.authors.map((a) => (a.given ? `${a.family}, ${a.given}` : a.family)).join(' and ')
+      : meta.authorText;
+    const fields: Array<[string, string]> = [
+      ['title', meta.title], ['author', authors], ['year', meta.year],
+      [bt === 'inproceedings' ? 'booktitle' : 'journal', meta.containerTitle],
+      [bt === 'phdthesis' ? 'school' : bt === 'techreport' ? 'institution' : 'publisher', meta.publisher],
+      ['volume', meta.volume], ['number', meta.issue], ['pages', meta.pages],
+      ['doi', meta.doi], ['url', meta.url], ['abstract', meta.abstract]
+    ];
+    const body = fields.filter(([, v]) => escBib(v).length > 0).map(([k, v]) => `  ${k} = {${escBib(v)}}`).join(',\n');
+    entries.push(`@${bt}{${meta.citekey},\n${body}\n}`);
+  }
+  return entries.length > 0 ? `${entries.join('\n\n')}\n` : '';
+}
 
 export function computeManuscriptMetrics(projection: ManuscriptProjection, titleDraft: string): ManuscriptLiveMetrics {
   const titleCounts = countMixedText(titleDraft);
@@ -37,13 +64,11 @@ export function computeManuscriptMetrics(projection: ManuscriptProjection, title
   let latinWords = projection.totalLatinWords + titleCounts.latinWords;
   let nonSpaceChars = titleDraft.replace(/\s+/g, '').length;
   let asideCount = 0;
-
   for (const item of projection.flatBody) {
     nonSpaceChars += item.leaf.plainText.replace(/\s+/g, '').length;
     if (item.placement.bridgeNote.trim()) {
       const bc = countMixedText(item.placement.bridgeNote);
-      cjkChars += bc.cjk;
-      latinWords += bc.latinWords;
+      cjkChars += bc.cjk; latinWords += bc.latinWords;
       nonSpaceChars += item.placement.bridgeNote.replace(/\s+/g, '').length;
     }
     asideCount += item.asides.length;
@@ -66,10 +91,8 @@ function cardMarkdownWithAsset(leaf: { title: string; kind: string; contentMd: s
 }
 
 export function compileLiveManuscriptBibliography(
-  projection: ManuscriptProjection,
-  leaves: ReadonlyMap<string, Leaf>,
-  sources: ReadonlyMap<string, Source>,
-  style: CitationStyle
+  projection: ManuscriptProjection, leaves: ReadonlyMap<string, Leaf>,
+  sources: ReadonlyMap<string, Source>, style: CitationStyle
 ): CompiledManuscriptCitations {
   const chunks: string[] = [];
   for (const item of projection.flatBody) {
@@ -85,8 +108,7 @@ export function compileLiveManuscriptBibliography(
 
 function formatLeafCitation(
   leaf: { sourceId: string | null; sourcePage: number | null; sourceAnnotationId: string | null },
-  sources: ReadonlyMap<string, Source>,
-  annotations: ReadonlyMap<string, Annotation>
+  sources: ReadonlyMap<string, Source>, annotations: ReadonlyMap<string, Annotation>
 ): string | null {
   if (!leaf.sourceId) return null;
   const src = sources.get(leaf.sourceId);
@@ -111,32 +133,34 @@ function detectClientImage(bytes: Uint8Array, fallbackMime?: string): { ext: Cli
 }
 
 function prepareClientManuscript(params: {
-  projection: ManuscriptProjection;
-  leaves: ReadonlyMap<string, Leaf>;
-  sources: ReadonlyMap<string, Source>;
-  annotations: ReadonlyMap<string, Annotation>;
-  citationStyle: CitationStyle;
-}): { chapters: PreparedClientChapter[]; bibliography: CompiledBibliographyEntry[]; hasCrossDeskTransclusion: boolean } {
-  const deskLeafIds = new Set<string>();
+  projection: ManuscriptProjection; leaves: ReadonlyMap<string, Leaf>;
+  sources: ReadonlyMap<string, Source>; annotations: ReadonlyMap<string, Annotation>; citationStyle: CitationStyle;
+}): {
+  chapters: PreparedClientChapter[]; bibliography: CompiledBibliographyEntry[];
+  citedSourceIds: Set<string>; hasCrossDeskTransclusion: boolean;
+} {
+  const deskLeafIds = new Set<string>(), citedSourceIds = new Set<string>();
   for (const bi of params.projection.flatBody) {
     deskLeafIds.add(bi.leaf.id);
-    for (const a of bi.asides) deskLeafIds.add(a.leaf.id);
+    if (bi.leaf.sourceId) citedSourceIds.add(bi.leaf.sourceId);
+    for (const a of bi.asides) {
+      deskLeafIds.add(a.leaf.id);
+      if (a.leaf.sourceId) citedSourceIds.add(a.leaf.sourceId);
+    }
   }
-  for (const a of params.projection.unanchoredAsides) deskLeafIds.add(a.leaf.id);
-  const deskOnlyLeaves = new Map(
-    [...deskLeafIds].flatMap((id) => {
-      const l = params.leaves.get(id);
-      return l ? [[id, l] as const] : [];
-    })
-  );
+  for (const a of params.projection.unanchoredAsides) {
+    deskLeafIds.add(a.leaf.id);
+    if (a.leaf.sourceId) citedSourceIds.add(a.leaf.sourceId);
+  }
+  const deskOnlyLeaves = new Map([...deskLeafIds].flatMap((id) => {
+    const l = params.leaves.get(id);
+    return l ? [[id, l] as const] : [];
+  }));
   let hasCrossDeskTransclusion = false;
   const expand = (raw: string, leafId: string): string => {
     if (!raw.includes('![[')) return raw;
     const expanded = expandMarkdownTransclusions(raw, params.leaves, { maxDepth: 3, currentLeafId: leafId });
-    if (
-      !hasCrossDeskTransclusion &&
-      expandMarkdownTransclusions(raw, deskOnlyLeaves, { maxDepth: 3, currentLeafId: leafId }) !== expanded
-    ) {
+    if (!hasCrossDeskTransclusion && expandMarkdownTransclusions(raw, deskOnlyLeaves, { maxDepth: 3, currentLeafId: leafId }) !== expanded) {
       hasCrossDeskTransclusion = true;
     }
     return expanded;
@@ -153,31 +177,24 @@ function prepareClientManuscript(params: {
         mdChunks.push(aMd);
         return { label: a.relationLabel || '旁注', contentMd: aMd, citation: formatLeafCitation(a.leaf, params.sources, params.annotations) };
       });
-      return {
-        bridgeNote: it.placement.bridgeNote.trim(),
-        contentMd: shifted,
-        citation: formatLeafCitation(it.leaf, params.sources, params.annotations),
-        asides
-      };
+      return { bridgeNote: it.placement.bridgeNote.trim(), contentMd: shifted, citation: formatLeafCitation(it.leaf, params.sources, params.annotations), asides };
     });
     return { title: chap.title.trim(), depth: shiftBase, cards };
   });
 
   const compiled = compileManuscriptCitations(mdChunks, params.sources.values(), params.citationStyle);
+  for (const e of compiled.entries) if (e.sourceId) citedSourceIds.add(e.sourceId);
   if (compiled.entries.length > 0) {
-    for (const ch of chapters) {
-      for (const c of ch.cards) {
-        c.contentMd = compiled.transformMarkdown(c.contentMd);
-        c.asides = c.asides.map((a) => ({ ...a, contentMd: compiled.transformMarkdown(a.contentMd) }));
-      }
+    for (const ch of chapters) for (const c of ch.cards) {
+      c.contentMd = compiled.transformMarkdown(c.contentMd);
+      c.asides = c.asides.map((a) => ({ ...a, contentMd: compiled.transformMarkdown(a.contentMd) }));
     }
   }
-  return { chapters, bibliography: compiled.entries, hasCrossDeskTransclusion };
+  return { chapters, bibliography: compiled.entries, citedSourceIds, hasCrossDeskTransclusion };
 }
 
 async function preloadReferencedImages(
-  chapters: readonly PreparedClientChapter[],
-  projection: ManuscriptProjection
+  chapters: readonly PreparedClientChapter[], projection: ManuscriptProjection
 ): Promise<Map<string, ClientBlobMedia>> {
   const wanted = new Map<string, { filename?: string; mime?: string }>();
   for (const bi of projection.flatBody) {
@@ -192,19 +209,13 @@ async function preloadReferencedImages(
       if (id && !wanted.has(id)) wanted.set(id, { filename: m[1]?.trim() || undefined });
     }
   };
-  for (const ch of chapters) {
-    for (const c of ch.cards) {
-      collect(c.contentMd);
-      for (const a of c.asides) collect(a.contentMd);
-    }
-  }
+  for (const ch of chapters) for (const c of ch.cards) { collect(c.contentMd); for (const a of c.asides) collect(a.contentMd); }
   const resolved = new Map<string, ClientBlobMedia>();
   for (const [blobId, meta] of wanted.entries()) {
     try {
       const b64 = await desktopApi.readBlobBase64(blobId);
       if (!b64) continue;
-      const bytes = base64ToUint8(b64);
-      const info = detectClientImage(bytes, meta.mime);
+      const bytes = base64ToUint8(b64), info = detectClientImage(bytes, meta.mime);
       if (!info) continue;
       const stem = (meta.filename || 'image').replace(/\.[A-Za-z0-9]{1,6}$/, '').trim() || 'image';
       const assetName = `${blobId.slice(0, 12)}-${sanitizeFilename(stem, info.ext, 72).replace(/\s+/g, '-')}`;
@@ -218,17 +229,27 @@ function triggerBrowserDownload(bytes: Uint8Array | string, mime: string, filena
   const part: BlobPart = typeof bytes === 'string' ? bytes : (bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
   const url = URL.createObjectURL(new Blob([part], { type: mime }));
   const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
+  a.href = url; a.download = filename; a.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1200);
 }
 
+function triggerPrintPreviewFallback(html: string): boolean {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return false;
+  const iframe = document.createElement('iframe');
+  iframe.setAttribute('aria-hidden', 'true');
+  iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
+  iframe.srcdoc = html;
+  iframe.onload = () => {
+    try { iframe.contentWindow?.focus(); iframe.contentWindow?.print(); }
+    finally { window.setTimeout(() => iframe.remove(), 1200); }
+  };
+  document.body.appendChild(iframe);
+  return true;
+}
+
 function assemblePreparedMarkdown(
-  title: string,
-  chapters: readonly PreparedClientChapter[],
-  bibliography: readonly CompiledBibliographyEntry[],
-  rewriteImg: (md: string) => string = (m) => m
+  title: string, chapters: readonly PreparedClientChapter[],
+  bibliography: readonly CompiledBibliographyEntry[], rewriteImg: (md: string) => string = (m) => m
 ): string {
   const parts: string[] = [`# ${title}\n`], footnotes: string[] = [];
   for (const ch of chapters) {
@@ -252,10 +273,8 @@ function assemblePreparedMarkdown(
 }
 
 function renderPreparedHtml(
-  title: string,
-  chapters: readonly PreparedClientChapter[],
-  bibliography: readonly CompiledBibliographyEntry[],
-  mediaMap: ReadonlyMap<string, ClientBlobMedia>
+  title: string, chapters: readonly PreparedClientChapter[],
+  bibliography: readonly CompiledBibliographyEntry[], mediaMap: ReadonlyMap<string, ClientBlobMedia>
 ): string {
   const renderBlockHtml = (md: string): string => {
     const raw = marked.parse(md, { async: false, gfm: true, breaks: true }) as string;
@@ -267,7 +286,7 @@ function renderPreparedHtml(
         const m = mediaMap.get(bid);
         return m && m.bytes.byteLength <= MAX_CLIENT_INLINE_BYTES
           ? full.replace(src, `data:${m.mime};base64,${m.base64}`)
-          : `<span class="cure-missing-img">[图片未内联]</span>`;
+          : '<span class="cure-missing-img">[图片未内联]</span>';
       });
   };
   const hasAsides = chapters.some((ch) => ch.cards.some((c) => c.asides.length > 0));
@@ -307,50 +326,63 @@ function renderPreparedHtml(
 
 type DesktopExportBridge = {
   exportManuscript?: (params: {
-    deskId: string; format: ManuscriptExportFormat; suggestedName: string; citationStyle?: CitationStyle;
+    deskId: string; format: Exclude<ManuscriptExportFormat, 'pdf'>;
+    suggestedName: string; citationStyle?: CitationStyle;
+  }) => Promise<{ saved: boolean; filePath?: string }>;
+  exportManuscriptPdf?: (params: {
+    deskId?: string | null; suggestedName: string; citationStyle?: CitationStyle; html?: string;
   }) => Promise<{ saved: boolean; filePath?: string }>;
 };
 
 export async function runManuscriptExport(params: {
-  format: ManuscriptExportFormat;
-  projection: ManuscriptProjection;
-  title: string;
-  sources: ReadonlyMap<string, Source>;
-  annotations: ReadonlyMap<string, Annotation>;
-  leaves?: ReadonlyMap<string, Leaf>;
-  citationStyle?: CitationStyle;
+  format: ManuscriptExportFormat; projection: ManuscriptProjection; title: string;
+  sources: ReadonlyMap<string, Source>; annotations: ReadonlyMap<string, Annotation>;
+  leaves?: ReadonlyMap<string, Leaf>; citationStyle?: CitationStyle;
 }): Promise<{ saved: boolean; filename: string }> {
   const cleanTitle = params.title.trim() || params.projection.desk.title.trim() || '未命名笔记';
   const citationStyle: CitationStyle = params.citationStyle ?? 'gbt7714';
-  if (!params.leaves && !useVaultStore.getState().allLeavesLoaded) {
-    await useVaultStore.getState().ensureAllLeavesLoaded();
-  }
+  if (!params.leaves && !useVaultStore.getState().allLeavesLoaded) await useVaultStore.getState().ensureAllLeavesLoaded();
   const leaves = params.leaves ?? useVaultStore.getState().leaves;
   const prepared = prepareClientManuscript({
-    projection: params.projection, leaves, sources: params.sources,
-    annotations: params.annotations, citationStyle
+    projection: params.projection, leaves, sources: params.sources, annotations: params.annotations, citationStyle
   });
-
   const bridge = desktopApi as unknown as DesktopExportBridge;
-  if (
-    typeof bridge.exportManuscript === 'function' &&
-    params.format !== 'md' &&
-    citationStyle === 'gbt7714' &&
-    !prepared.hasCrossDeskTransclusion
-  ) {
-    const res = await bridge.exportManuscript({
-      deskId: params.projection.desk.id, format: params.format, suggestedName: cleanTitle, citationStyle
-    });
+
+  if (params.format === 'pdf') {
+    const filename = sanitizeFilename(cleanTitle, 'pdf');
+    if (typeof bridge.exportManuscriptPdf === 'function') {
+      const res = await bridge.exportManuscriptPdf({ deskId: params.projection.desk.id, suggestedName: cleanTitle, citationStyle });
+      return { saved: res.saved, filename };
+    }
+    const mediaMap = await preloadReferencedImages(prepared.chapters, params.projection);
+    const html = renderPreparedHtml(cleanTitle, prepared.chapters, prepared.bibliography, mediaMap);
+    if (!triggerPrintPreviewFallback(html)) triggerBrowserDownload(html, 'text/html;charset=utf-8', sanitizeFilename(cleanTitle, 'html'));
+    return { saved: true, filename };
+  }
+
+  if (typeof bridge.exportManuscript === 'function') {
+    const res = await bridge.exportManuscript({ deskId: params.projection.desk.id, format: params.format, suggestedName: cleanTitle, citationStyle });
     return { saved: res.saved, filename: sanitizeFilename(cleanTitle, params.format) };
+  }
+
+  if (params.format === 'bib') {
+    const citedKeys = prepared.bibliography.map((e) => e.citekey);
+    const hasRefs = citedKeys.length > 0 || prepared.citedSourceIds.size > 0;
+    const bib = hasRefs
+      ? serializeBibTeX(params.sources.values(), { onlyCitekeys: citedKeys, onlySourceIds: prepared.citedSourceIds })
+      : '% 当前文稿暂无引用文献题录\n';
+    const filename = sanitizeFilename(cleanTitle, 'bib');
+    const res = await desktopApi.exportFile({
+      suggestedName: cleanTitle, filters: [{ name: 'BibTeX 题录 (.bib)', extensions: ['bib'] }], content: bib || '% 当前文稿暂无引用文献题录\n'
+    });
+    return { saved: res.saved, filename };
   }
 
   if (params.format === 'md') {
     const md = assemblePreparedMarkdown(cleanTitle, prepared.chapters, prepared.bibliography);
     const filename = sanitizeFilename(cleanTitle, 'md');
     const res = await desktopApi.exportFile({
-      suggestedName: cleanTitle,
-      filters: [{ name: 'Markdown 文稿', extensions: ['md'] }],
-      content: md
+      suggestedName: cleanTitle, filters: [{ name: 'Markdown 文稿', extensions: ['md'] }], content: md
     });
     return { saved: res.saved, filename };
   }
@@ -362,9 +394,7 @@ export async function runManuscriptExport(params: {
     const filename = sanitizeFilename(cleanTitle, 'html');
     if (isElectronEnv) {
       const res = await desktopApi.exportFile({
-        suggestedName: cleanTitle,
-        filters: [{ name: 'HTML 单文件网页', extensions: ['html'] }],
-        content: html
+        suggestedName: cleanTitle, filters: [{ name: 'HTML 单文件网页', extensions: ['html'] }], content: html
       });
       return { saved: res.saved, filename };
     }
@@ -389,14 +419,8 @@ export async function runManuscriptExport(params: {
     return { saved: true, filename };
   }
 
-  const docxBytes = buildClientDocxBytes({
-    title: cleanTitle, chapters: prepared.chapters, bibliography: prepared.bibliography, mediaMap
-  });
+  const docxBytes = buildClientDocxBytes({ title: cleanTitle, chapters: prepared.chapters, bibliography: prepared.bibliography, mediaMap });
   const filename = sanitizeFilename(cleanTitle, 'docx');
-  triggerBrowserDownload(
-    docxBytes,
-    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    filename
-  );
+  triggerBrowserDownload(docxBytes, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', filename);
   return { saved: true, filename };
 }

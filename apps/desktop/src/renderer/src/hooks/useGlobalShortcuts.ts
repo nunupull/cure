@@ -1,15 +1,15 @@
 /**
- * IME-safe, input-safe global & canvas keyboard shortcuts for Cure Desktop.
- * Extracted from `App.tsx` and upgraded with `v0.4.0` spatial clipboard gestures:
- * - `Ctrl/Cmd+C`: Copy selected whiteboard cards
- * - `Ctrl/Cmd+D`: Offset-duplicate selected whiteboard cards (or open Daybook when no card is selected)
- * - `Ctrl/Cmd+Shift+V`: Paste synced multi-placement reference cards (`1 Leaf -> N Placements`)
- *   (Standard `Ctrl/Cmd+V` is handled synchronously by the DOM `paste` listener in `useDeskMediaDrop.ts`
- *   so OS screenshots, files, URLs, plain text, and copied Cure cards share one zero-conflict pipeline.)
+ * IME-safe, input-safe global & canvas keyboard shortcuts for Cure Desktop (`v0.6.0`):
+ * - `Ctrl/Cmd+1..5`: Whiteboard / Split / Manuscript / Mindmap / Knowledge Graph
+ * - `Ctrl/Cmd+A`: Select all visible cards & folios on active whiteboard
+ * - `Arrow` / `Shift+Arrow`: `1px` / `20px` undoable card & folio precision nudge
+ * - `Alt+Arrow`: Directional spatial neighbor focus + smooth camera pan
+ * - `Enter`: Enter prose editing on selected card or open Sub-Board Portal
+ * - `Ctrl/Cmd+C`, `Ctrl/Cmd+D`, `Ctrl/Cmd+Shift+V`: Spatial card copy, duplicate & synced reference paste
  */
 
 import { useEffect } from 'react';
-import { formatDaybookDate } from '@cure/core';
+import { CURE_CONSTANTS, formatDaybookDate } from '@cure/core';
 import {
   copySelectedPlacementsToClipboard,
   duplicateSelectedPlacementsOffset,
@@ -17,6 +17,14 @@ import {
   hasInternalCopiedCards,
   pasteInternalCardsIfMatching
 } from '../components/desk/deskClipboard';
+import {
+  buildKeyboardNudgeMoves,
+  findDirectionalSpatialNeighbor,
+  keyToArrowDirection,
+  listVisibleDeskPlacements,
+  resolveEnterActionForPlacement
+} from '../components/desk/spatialKeyboardNav';
+import { openSubDeskFromPortal } from '../components/desk/subDeskActions';
 import { useUiStore } from '../store/uiStore';
 import { undoStack, useVaultStore } from '../store/vaultStore';
 
@@ -37,6 +45,7 @@ export function useGlobalShortcuts(): void {
   const removeFolios = useVaultStore((s) => s.removeFolios);
   const removeThread = useVaultStore((s) => s.removeThread);
   const wrapPlacementsInFolio = useVaultStore((s) => s.wrapPlacementsInFolio);
+  const batchMoveObjects = useVaultStore((s) => s.batchMoveObjects);
 
   const setPage = useUiStore((s) => s.setPage);
   const closeTab = useUiStore((s) => s.closeTab);
@@ -63,22 +72,10 @@ export function useGlobalShortcuts(): void {
         !ui.commandPaletteOpen;
 
       if (e.key === 'Escape') {
-        if (ui.commandPaletteOpen) {
-          closeCommandPalette();
-          return;
-        }
-        if (ui.settingsOpen) {
-          setSettingsOpen(false);
-          return;
-        }
-        if (ui.focusingPlacementId) {
-          ui.setFocusingPlacement(null);
-          return;
-        }
-        if (ui.tool !== 'select') {
-          ui.setTool('select');
-          return;
-        }
+        if (ui.commandPaletteOpen) { closeCommandPalette(); return; }
+        if (ui.settingsOpen) { setSettingsOpen(false); return; }
+        if (ui.focusingPlacementId) { ui.setFocusingPlacement(null); return; }
+        if (ui.tool !== 'select') { ui.setTool('select'); return; }
         ui.clearSelection();
         return;
       }
@@ -98,28 +95,12 @@ export function useGlobalShortcuts(): void {
         toggleSidebar();
         return;
       }
-      if (mod && e.key === '1') {
-        e.preventDefault();
-        setViewMode('desk');
-        return;
-      }
-      if (mod && e.key === '2') {
-        e.preventDefault();
-        setViewMode('split');
-        return;
-      }
-      if (mod && e.key === '3') {
-        e.preventDefault();
-        setViewMode('manuscript');
-        return;
-      }
-      if (mod && e.key === '4') {
-        e.preventDefault();
-        setViewMode('mindmap');
-        return;
-      }
+      if (mod && e.key === '1') { e.preventDefault(); setPage('desk'); setViewMode('desk'); return; }
+      if (mod && e.key === '2') { e.preventDefault(); setPage('desk'); setViewMode('split'); return; }
+      if (mod && e.key === '3') { e.preventDefault(); setPage('desk'); setViewMode('manuscript'); return; }
+      if (mod && e.key === '4') { e.preventDefault(); setPage('desk'); setViewMode('mindmap'); return; }
+      if (mod && e.key === '5') { e.preventDefault(); setPage('desk'); setViewMode('graph'); return; }
 
-      // On Whiteboard with cards selected, Ctrl/Cmd+D duplicates selected cards; otherwise opens Daybook
       if (mod && !e.shiftKey && e.key.toLowerCase() === 'd') {
         e.preventDefault();
         if (!editable && onCanvasView && ui.activeDeskId && ui.selectedPlacementIds.size > 0) {
@@ -152,12 +133,29 @@ export function useGlobalShortcuts(): void {
 
       if (editable || !onCanvasView) return;
 
-      // Spatial Card Copy (`Ctrl/Cmd+C`) when no text selection is active
+      // Select all visible cards & folios on active whiteboard (`Ctrl/Cmd+A`)
+      if (mod && !e.shiftKey && e.key.toLowerCase() === 'a' && ui.activeDeskId) {
+        const domSel = window.getSelection();
+        if (domSel && !domSel.isCollapsed && domSel.toString().trim().length > 0) return;
+        e.preventDefault();
+        const vs = useVaultStore.getState();
+        const visibleP = listVisibleDeskPlacements({
+          deskId: ui.activeDeskId,
+          placementIdsByDesk: vs.placementIdsByDesk,
+          folioIdsByDesk: vs.folioIdsByDesk,
+          placements: vs.placements,
+          folios: vs.folios
+        });
+        const folioIds = [...(vs.folioIdsByDesk.get(ui.activeDeskId) ?? [])].filter((fid) =>
+          vs.folios.has(fid)
+        );
+        ui.setSelection(visibleP.map((p) => p.id), folioIds);
+        return;
+      }
+
       if (mod && !e.shiftKey && e.key.toLowerCase() === 'c' && ui.activeDeskId) {
         const domSel = window.getSelection();
-        if (domSel && !domSel.isCollapsed && domSel.toString().trim().length > 0) {
-          return;
-        }
+        if (domSel && !domSel.isCollapsed && domSel.toString().trim().length > 0) return;
         if (ui.selectedPlacementIds.size > 0) {
           e.preventDefault();
           copySelectedPlacementsToClipboard(ui.activeDeskId, [...ui.selectedPlacementIds]);
@@ -165,7 +163,6 @@ export function useGlobalShortcuts(): void {
         return;
       }
 
-      // Synced Multi-Placement Reference Paste (`Ctrl/Cmd+Shift+V`)
       if (mod && e.shiftKey && e.key.toLowerCase() === 'v' && ui.activeDeskId) {
         if (hasInternalCopiedCards()) {
           e.preventDefault();
@@ -193,15 +190,82 @@ export function useGlobalShortcuts(): void {
         ui.requestFitView();
         return;
       }
+
+      // `Enter` on single selected card -> focus prose editor or enter Sub-Board Portal
+      if (
+        e.key === 'Enter' &&
+        !mod &&
+        !e.altKey &&
+        ui.activeDeskId &&
+        !ui.focusingPlacementId &&
+        ui.selectedPlacementIds.size === 1
+      ) {
+        const onlyId = [...ui.selectedPlacementIds][0]!;
+        const vs = useVaultStore.getState();
+        const placement = vs.placements.get(onlyId);
+        if (placement) {
+          const action = resolveEnterActionForPlacement(placement, vs.leaves);
+          if (action) {
+            e.preventDefault();
+            if (action.kind === 'portal') {
+              openSubDeskFromPortal(placement.deskId, action.targetDeskId);
+            } else {
+              if (placement.isFolded) vs.updatePlacement(placement.id, { isFolded: false });
+              ui.setFocusingPlacement(action.placementId);
+            }
+            return;
+          }
+        }
+      }
+
+      // `Alt+Arrow` spatial neighbor navigation & `Arrow`/`Shift+Arrow` precision card/folio nudge
+      const arrowDir = keyToArrowDirection(e.key);
+      if (arrowDir && !mod && ui.activeDeskId && !ui.focusingPlacementId) {
+        const vs = useVaultStore.getState();
+        if (e.altKey) {
+          const visible = listVisibleDeskPlacements({
+            deskId: ui.activeDeskId,
+            placementIdsByDesk: vs.placementIdsByDesk,
+            folioIdsByDesk: vs.folioIdsByDesk,
+            placements: vs.placements,
+            folios: vs.folios
+          });
+          const curId = ui.selectedPlacementIds.size > 0 ? [...ui.selectedPlacementIds][0]! : null;
+          const neighbor = findDirectionalSpatialNeighbor(visible, curId, arrowDir);
+          if (neighbor) {
+            e.preventDefault();
+            ui.selectSinglePlacement(neighbor.id);
+            ui.requestScrollToPlacement(neighbor.id);
+          }
+          return;
+        }
+        if (ui.selectedPlacementIds.size > 0 || ui.selectedFolioIds.size > 0) {
+          const stepPx = e.shiftKey ? CURE_CONSTANTS.GRID_STEP : 1;
+          const moves = buildKeyboardNudgeMoves({
+            deskId: ui.activeDeskId,
+            selectedPlacementIds: ui.selectedPlacementIds,
+            selectedFolioIds: ui.selectedFolioIds,
+            direction: arrowDir,
+            stepPx,
+            placementIdsByDesk: vs.placementIdsByDesk,
+            placements: vs.placements,
+            folios: vs.folios
+          });
+          if (moves.placements.length > 0 || moves.folios.length > 0) {
+            e.preventDefault();
+            batchMoveObjects({
+              placements: moves.placements,
+              folios: moves.folios,
+              label: '键盘微调位置'
+            });
+          }
+          return;
+        }
+      }
+
       if (e.key === ' ' && !e.repeat) {
         const tgt = e.target as HTMLElement | null;
-        if (
-          tgt &&
-          (tgt.tagName === 'BUTTON' ||
-            tgt.tagName === 'SELECT' ||
-            tgt.tagName === 'A' ||
-            tgt.closest('button, a, select, [role="button"]'))
-        ) {
+        if (tgt && (tgt.tagName === 'BUTTON' || tgt.tagName === 'SELECT' || tgt.tagName === 'A' || tgt.closest('button, a, select, [role="button"]'))) {
           return;
         }
         e.preventDefault();
@@ -245,6 +309,7 @@ export function useGlobalShortcuts(): void {
       window.removeEventListener('keyup', onKeyUp);
     };
   }, [
+    batchMoveObjects,
     closeCommandPalette,
     closeTab,
     discardEphemeralDesk,

@@ -85,15 +85,7 @@ export function LeafInspectorDrawer() {
   const leaf = leafId ? leaves.get(leafId) : undefined;
 
   const appearances = useMemo(
-    () =>
-      leafId
-        ? getLeafDeskAppearances({
-            leafId,
-            placements: placements.values(),
-            desksById: desks,
-            foliosById: folios
-          })
-        : [],
+    () => (leafId ? getLeafDeskAppearances({ leafId, placements: placements.values(), desksById: desks, foliosById: folios }) : []),
     [leafId, placements, desks, folios]
   );
 
@@ -105,6 +97,7 @@ export function LeafInspectorDrawer() {
   if (!leafId || !leaf) return null;
 
   const incoming = graph.incoming.get(leaf.id) ?? [];
+  const incomingTransclusions = graph.incomingTransclusions.get(leaf.id) ?? [];
   const outgoing = graph.outgoing.get(leaf.id) ?? [];
   const mergedTags = getMergedLeafTags(leaf);
   const source = leaf.sourceId ? sources.get(leaf.sourceId) : undefined;
@@ -352,6 +345,35 @@ export function LeafInspectorDrawer() {
             </div>
           )}
         </section>
+
+        {incomingTransclusions.length > 0 && (
+          <section className="mt-4 border-t border-[var(--hairline)] pt-3.5">
+            <h3 className="cure-tabular mb-1.5 flex items-center gap-1 text-[12px] font-semibold tracking-wider text-ink-muted uppercase">
+              <Link2 size={11} />
+              嵌入引用（{incomingTransclusions.length}）
+            </h3>
+            <div className="flex flex-col gap-1.5">
+              {incomingTransclusions.map((tr, idx) => (
+                <button
+                  key={`tr-${tr.sourceLeafId}-${idx}`}
+                  type="button"
+                  onClick={() => jumpToLeaf(tr.sourceLeafId)}
+                  className="cure-wash rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper/75 px-2.5 py-2 text-left"
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="truncate font-medium text-ink">{tr.sourceTitle}</span>
+                    {tr.section && (
+                      <span className="shrink-0 rounded bg-[var(--accent-seal-soft)] px-1.5 py-0.2 text-[12px] text-[var(--accent-seal)]">
+                        #{tr.section}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 line-clamp-2 text-[12px] text-ink-muted">{tr.snippet}</p>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
 
         <section className="mt-4 border-t border-[var(--hairline)] pt-3.5">
           <h3 className="mb-1.5 flex items-center gap-1 cure-tabular text-[12px] font-semibold tracking-wider text-ink-muted uppercase">

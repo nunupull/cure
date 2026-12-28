@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import {
-  BookOpen, FileSpreadsheet, FileText, FileUp, Globe, Loader2,
+  BookOpen, Download, FileSpreadsheet, FileText, FileUp, Globe, Loader2,
   PanelLeftClose, PanelLeftOpen, PanelRightOpen, Presentation, Trash2, Upload
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -8,14 +8,11 @@ import { getSourceKindBadge, type Annotation, type Leaf } from '@cure/core';
 import { desktopApi } from '../../store/api';
 import { useVaultStore } from '../../store/vaultStore';
 import { useUiStore } from '../../store/uiStore';
+import { serializeBibTeX } from '../manuscript/manuscriptClientExport';
 import { ReadingAnnotationRail } from './ReadingAnnotationRail';
 import { ReadingWebClipModal } from './ReadingWebClipModal';
 import { WebArticleReader } from './WebArticleReader';
-import {
-  commitImportedDocumentToStore,
-  importBibliographyFileToStore,
-  importDroppedFilesToReadingHub
-} from './readingImportHelpers';
+import { commitImportedDocumentToStore, importBibliographyFileToStore, importDroppedFilesToReadingHub } from './readingImportHelpers';
 
 const PdfReader = lazy(() => import('./PdfReader'));
 
@@ -60,23 +57,19 @@ export function ReadingHub() {
 
   useEffect(() => { void useVaultStore.getState().ensureAllLeavesLoaded(); }, [activeSourceId]);
 
-  const sourceList = useMemo(() => {
-    return [...sources.values()]
-      .filter((s) => {
-        if (kindFilter === 'all') return true;
-        if (kindFilter === 'pdf') return s.kind === 'pdf';
-        if (kindFilter === 'web') return s.kind === 'web';
-        return s.kind !== 'pdf' && s.kind !== 'web';
-      })
-      .sort((a, b) => b.updatedAt - a.updatedAt);
-  }, [sources, kindFilter]);
+  const sourceList = useMemo(
+    () =>
+      [...sources.values()]
+        .filter((s) => kindFilter === 'all' || (kindFilter === 'pdf' ? s.kind === 'pdf' : kindFilter === 'web' ? s.kind === 'web' : s.kind !== 'pdf' && s.kind !== 'web'))
+        .sort((a, b) => b.updatedAt - a.updatedAt),
+    [sources, kindFilter]
+  );
 
   const activeSource = (activeSourceId ? sources.get(activeSourceId) : undefined) ?? sourceList[0] ?? null;
 
   const activeAnnotations = useMemo<Annotation[]>(() => {
     if (!activeSource) return [];
-    const ids = [...(annotationIdsBySource.get(activeSource.id) ?? [])];
-    return ids
+    return [...(annotationIdsBySource.get(activeSource.id) ?? [])]
       .map((id) => annotations.get(id))
       .filter((a): a is Annotation => Boolean(a))
       .sort((a, b) => a.sortKey.localeCompare(b.sortKey));
@@ -124,11 +117,19 @@ export function ReadingHub() {
   };
 
   const handleImportBibliography = async (): Promise<void> => {
-    try {
-      await importBibliographyFileToStore({ openSource });
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : '导入文献题录失败');
-    }
+    try { await importBibliographyFileToStore({ openSource }); }
+    catch (err) { toast.error(err instanceof Error ? err.message : '导入文献题录失败'); }
+  };
+
+  const handleExportBibliography = async (): Promise<void> => {
+    const content = serializeBibTeX(sources.values());
+    if (!content.trim()) { toast.info('当前书摘库暂无可导出的文献'); return; }
+    const res = await desktopApi.exportFile({
+      suggestedName: 'cure-references.bib',
+      filters: [{ name: 'BibTeX 题录 (.bib)', extensions: ['bib'] }],
+      content
+    });
+    if (res.saved) toast.success('已导出 BibTeX (.bib) 题录库');
   };
 
   const handleDropDocuments = async (e: React.DragEvent<HTMLDivElement>): Promise<void> => {
@@ -204,6 +205,13 @@ export function ReadingHub() {
               <h1 className="truncate text-[14px] font-semibold text-ink">书摘</h1>
               <div className="flex shrink-0 items-center gap-1">
                 <span className="cure-tabular text-[12px] text-ink-secondary">{sources.size} 份</span>
+                <button
+                  type="button" disabled={sources.size === 0} onClick={() => void handleExportBibliography()}
+                  aria-label="导出 .bib 题录库" title="导出 .bib 题录库"
+                  className="cure-wash inline-flex items-center gap-0.5 rounded-[var(--radius-xs)] px-1.5 py-0.5 text-[12px] text-ink-secondary hover:text-ink disabled:opacity-40"
+                >
+                  <Download size={12} /><span>导出 .bib</span>
+                </button>
                 <button
                   type="button"
                   aria-label="收起资料列表"

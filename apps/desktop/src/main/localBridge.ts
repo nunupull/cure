@@ -1,10 +1,9 @@
 /**
- * Local loopback HTTP bridge for CLI & MCP clients (RFC-001 §4.4):
- * - Binds strictly to 127.0.0.1 on an ephemeral port
- * - Writes `0o600` token file BEFORE calling `listen()`
- * - Authenticates every request via `Authorization: Bearer <token>` with `crypto.timingSafeEqual`
+ * Local loopback HTTP bridge for CLI, MCP & built-in AI assistant (RFC-001 §4.4):
+ * - Binds strictly to 127.0.0.1 on an ephemeral port with `0o600` token + `timingSafeEqual`
  * - Rejects requests containing an `Origin` header to block browser CSRF / DNS rebinding
- * - Shares the exact `CURE_OPERATIONS` registry and exposes live window PNG screenshot capture
+ * - Appends causal `yjs_updates` + `sync_outbox` `yjs_update` ops on `createLeaf` / `updateLeaf`
+ * - Extends `@cure/core` operations with `search_sources` (`source_fts` + `@citekey`) & `get_source_annotations`
  */
 
 import crypto from 'node:crypto';
@@ -12,28 +11,39 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import type { BrowserWindow } from 'electron';
+import * as Y from 'yjs';
 import {
+  AgentBudget,
+  CURE_OPERATIONS_MAP,
   HlcClock,
   assembleManuscriptMarkdown,
   buildBacklinksIndex,
   buildFtsMatchQuery,
+  createAcademicYjsCodec,
+  extractSourceBibMeta,
   extractTitleFromMarkdown,
   generateKeyBetween,
   invokeOperation,
   markdownToPlainText,
   normalizeTag,
   operationsToMcpTools,
+  operationsToOpenAiTools,
   projectDeskToManuscript,
   restoreFtsText,
   tokenizeForFts,
   type Desk,
   type Folio,
   type Leaf,
+  type LeafActor,
   type OperationAdapter,
   type Placement,
+  type Source,
   type Thread
 } from '@cure/core';
 import type { SqlitePool } from './db/pool';
+import { normalizeSourceKind } from './vaultRepository';
+
+const academicYjsCodec = createAcademicYjsCodec(Y);
 
 export interface LocalBridgeHandle {
   port: number;
@@ -41,11 +51,139 @@ export interface LocalBridgeHandle {
   close: () => Promise<void>;
 }
 
+export interface GroundedSourceSearchItem {
+  sourceId: string;
+  title: string;
+  kind: string;
+  citekey: string;
+  author: string;
+  year: string;
+  page: number;
+  snippet: string;
+}
+
+export interface ExtendedMainOperationAdapter extends OperationAdapter {
+  searchSources?: (query: string, limit?: number) => Promise<GroundedSourceSearchItem[]>;
+  getSourceAnnotations?: (
+    sourceId: string,
+    page?: number
+  ) => Promise<{
+    source: {
+      id: string;
+      title: string;
+      kind: string;
+      citekey: string;
+      author: string;
+      year: string;
+      pageCount: number;
+    } | null;
+    annotations: Array<{
+      id: string;
+      kind: string;
+      page: number;
+      quote: string;
+      note: string;
+      color: string;
+      leafId: string | null;
+    }>;
+  }>;
+}
+
+const EXTRA_SOURCE_TOOLS_SPEC = [
+  {
+    name: 'search_sources',
+    description:
+      '在书摘库（PDF 全文页、Word/EPUB/PPT/Excel/网页剪藏正文、批注摘录及 @citekey 学术题录）中检索匹配的文献页码、引用键（citekey）与摘录片段，用于撰写带 [@citekey, p. 页码] 的准确学术引用。',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '检索关键词、作者、标题或 @citekey' },
+        limit: { type: 'number', default: 12, description: '返回条数上限（1–30）' }
+      },
+      required: ['query'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'get_source_annotations',
+    description:
+      '按 sourceId 获取指定文献的题录元数据（含 @citekey、作者、年份）及全部（或指定页码）高亮与批注摘录。',
+    parameters: {
+      type: 'object',
+      properties: {
+        sourceId: { type: 'string', description: '文献资料 ID（sourceId）' },
+        page: { type: 'number', description: '可选：仅过滤指定 PDF 页码的批注' }
+      },
+      required: ['sourceId'],
+      additionalProperties: false
+    }
+  }
+] as const;
+
+export function getExtendedOpenAiTools() {
+  return [
+    ...operationsToOpenAiTools(),
+    ...EXTRA_SOURCE_TOOLS_SPEC.map((t) => ({
+      type: 'function' as const,
+      function: { name: t.name, description: t.description, parameters: t.parameters }
+    }))
+  ];
+}
+
+export function getExtendedMcpTools() {
+  return [
+    ...operationsToMcpTools(),
+    ...EXTRA_SOURCE_TOOLS_SPEC.map((t) => ({
+      name: t.name,
+      description: t.description,
+      inputSchema: t.parameters
+    }))
+  ];
+}
+
+export function getExtendedOperationKind(name: string): 'read' | 'write' {
+  return CURE_OPERATIONS_MAP.get(name)?.kind ?? 'read';
+}
+
+export async function invokeExtendedOperation(
+  name: string,
+  rawArgs: unknown,
+  ctx: { actor: LeafActor; adapter: ExtendedMainOperationAdapter },
+  budget?: AgentBudget
+): Promise<unknown> {
+  const args = (rawArgs && typeof rawArgs === 'object' ? rawArgs : {}) as Record<string, unknown>;
+  if (name === 'search_sources' && ctx.adapter.searchSources) {
+    const query = String(args.query ?? '').trim();
+    if (!query) throw new Error('search_sources 缺少 query 参数');
+    const limit = Math.max(1, Math.min(30, Math.floor(Number(args.limit) || 12)));
+    return ctx.adapter.searchSources(query, limit);
+  }
+  if (name === 'get_source_annotations' && ctx.adapter.getSourceAnnotations) {
+    const sourceId = String(args.sourceId ?? '').trim();
+    if (!sourceId) throw new Error('get_source_annotations 缺少 sourceId 参数');
+    const page =
+      args.page !== undefined && args.page !== null ? Math.max(0, Math.floor(Number(args.page) || 0)) : undefined;
+    return ctx.adapter.getSourceAnnotations(sourceId, page);
+  }
+  return invokeOperation(name, rawArgs, ctx, budget);
+}
+
+export function resolveLocalCliMcpEntryPath(baseDir = __dirname): string {
+  const candidates = [
+    path.resolve(baseDir, '../../../packages/cli/dist/index.mjs'),
+    path.resolve(baseDir, '../../../../packages/cli/dist/index.mjs'),
+    path.resolve(process.cwd(), 'packages/cli/dist/index.mjs')
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return candidates[0]!;
+}
+
 export function safeTokenEqual(expected: string, actual: string): boolean {
   const a = Buffer.from(expected, 'utf8');
   const b = Buffer.from(actual, 'utf8');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 function readJsonBody(req: http.IncomingMessage, maxBytes = 2 * 1024 * 1024): Promise<Record<string, unknown>> {
@@ -54,23 +192,13 @@ function readJsonBody(req: http.IncomingMessage, maxBytes = 2 * 1024 * 1024): Pr
     let total = 0;
     req.on('data', (chunk: Buffer) => {
       total += chunk.length;
-      if (total > maxBytes) {
-        req.destroy();
-        reject(new Error('Request body too large'));
-        return;
-      }
+      if (total > maxBytes) { req.destroy(); reject(new Error('Request body too large')); return; }
       chunks.push(chunk);
     });
     req.on('end', () => {
-      if (chunks.length === 0) {
-        resolve({});
-        return;
-      }
-      try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>);
-      } catch {
-        reject(new Error('Invalid JSON body'));
-      }
+      if (chunks.length === 0) { resolve({}); return; }
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>); }
+      catch { reject(new Error('Invalid JSON body')); }
     });
     req.on('error', reject);
   });
@@ -78,11 +206,26 @@ function readJsonBody(req: http.IncomingMessage, maxBytes = 2 * 1024 * 1024): Pr
 
 function safeJson<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== 'string' || !raw) return fallback;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
+  try { return JSON.parse(raw) as T; } catch { return fallback; }
+}
+
+function mapSourceRow(r: Record<string, unknown>): Source {
+  return {
+    id: String(r.id),
+    kind: normalizeSourceKind(r.kind),
+    title: String(r.title ?? ''),
+    url: r.url ? String(r.url) : null,
+    blobId: r.blob_id ? String(r.blob_id) : null,
+    contentMd: String(r.content_md ?? ''),
+    contentHtml: String(r.content_html ?? ''),
+    excerpt: String(r.excerpt ?? ''),
+    pageCount: Number(r.page_count ?? 0),
+    author: String(r.author ?? ''),
+    siteName: String(r.site_name ?? ''),
+    createdAt: Number(r.created_at ?? 0),
+    updatedAt: Number(r.updated_at ?? 0),
+    deletedAtHlc: r.deleted_at_hlc ? String(r.deleted_at_hlc) : null
+  };
 }
 
 export function createMainOperationAdapter(deps: {
@@ -90,20 +233,16 @@ export function createMainOperationAdapter(deps: {
   getMainWindow: () => BrowserWindow | null;
   notifyExternalChange: () => void;
   tickHlc?: () => Promise<string>;
-}): OperationAdapter {
+}): ExtendedMainOperationAdapter {
   let fallbackClock: HlcClock | null = null;
   const nextHlc = async (): Promise<string> => {
     if (deps.tickHlc) return deps.tickHlc();
     const db = deps.getPool();
     if (!fallbackClock) {
-      const meta = await db.queryOnWriter<{ value: string }>(
-        "SELECT value FROM vault_meta WHERE key = 'device_id'"
-      );
+      const meta = await db.queryOnWriter<{ value: string }>("SELECT value FROM vault_meta WHERE key = 'device_id'");
       fallbackClock = new HlcClock(meta[0]?.value || 'main-bridge');
     }
-    const maxRows = await db.queryOnWriter<{ max_hlc: string | null }>(
-      'SELECT MAX(hlc) AS max_hlc FROM field_clocks'
-    );
+    const maxRows = await db.queryOnWriter<{ max_hlc: string | null }>('SELECT MAX(hlc) AS max_hlc FROM field_clocks');
     if (maxRows[0]?.max_hlc) fallbackClock.receive(maxRows[0].max_hlc);
     return fallbackClock.tick();
   };
@@ -126,6 +265,40 @@ export function createMainOperationAdapter(deps: {
       });
     }
     return stmts;
+  };
+
+  const buildCausalYjsStmts = async (
+    db: SqlitePool,
+    leafId: string,
+    nextMarkdown: string,
+    now: number
+  ): Promise<Array<{ sql: string; params: unknown[] }>> => {
+    const [snaps, updates] = await Promise.all([
+      db.queryOnWriter<{ snapshot_blob: Uint8Array }>(
+        'SELECT snapshot_blob FROM yjs_snapshots WHERE leaf_id = ?',
+        [leafId]
+      ),
+      db.queryOnWriter<{ update_blob: Uint8Array }>(
+        'SELECT update_blob FROM yjs_updates WHERE leaf_id = ? ORDER BY id ASC',
+        [leafId]
+      )
+    ]);
+    const snapshot = snaps[0]?.snapshot_blob ? new Uint8Array(snaps[0].snapshot_blob) : null;
+    const existing = updates.filter((r) => Boolean(r.update_blob)).map((r) => new Uint8Array(r.update_blob));
+    const delta = academicYjsCodec.buildMarkdownYjsUpdate(existing, nextMarkdown, { snapshot });
+    const clientOpId = crypto.randomUUID();
+    const hlc = await nextHlc();
+    return [
+      {
+        sql: 'INSERT INTO yjs_updates(leaf_id, update_blob, client_op_id, created_at) VALUES (?, ?, ?, ?)',
+        params: [leafId, delta, clientOpId, now]
+      },
+      {
+        sql: `INSERT OR IGNORE INTO sync_outbox(client_op_id, hlc, entity_type, entity_id, kind, encryption_mode, payload, created_at)
+              VALUES (?, ?, 'leaf', ?, 'yjs_update', 'none', ?, ?)`,
+        params: [clientOpId, hlc, leafId, delta, now]
+      }
+    ];
   };
 
   const mapLeaf = (r: Record<string, unknown>): Leaf => ({
@@ -160,14 +333,10 @@ export function createMainOperationAdapter(deps: {
     const dr = dRows[0];
     if (!dr) throw new Error(`未找到白板：${deskId}`);
     const desk: Desk = {
-      id: String(dr.id),
-      title: String(dr.title),
-      flowMode: dr.flow_mode === 'curated' ? 'curated' : 'spatial',
+      id: String(dr.id), title: String(dr.title), flowMode: dr.flow_mode === 'curated' ? 'curated' : 'spatial',
       parentDeskId: dr.parent_desk_id ? String(dr.parent_desk_id) : null,
       viewport: safeJson(dr.viewport_json, { x: 40, y: 20, zoom: 0.9 }),
-      createdAt: Number(dr.created_at),
-      updatedAt: Number(dr.updated_at),
-      deletedAtHlc: null
+      createdAt: Number(dr.created_at), updatedAt: Number(dr.updated_at), deletedAtHlc: null
     };
     const folios: Folio[] = fRows.map((r) => ({
       id: String(r.id), deskId: String(r.desk_id), parentFolioId: r.parent_folio_id ? String(r.parent_folio_id) : null,
@@ -196,8 +365,7 @@ export function createMainOperationAdapter(deps: {
 
   return {
     listDesks: async () => {
-      const db = deps.getPool();
-      const rows = await db.query<{ id: string; title: string; flow_mode: string; cnt: number }>(
+      const rows = await deps.getPool().query<{ id: string; title: string; flow_mode: string; cnt: number }>(
         `SELECT d.id, d.title, d.flow_mode,
                 (SELECT COUNT(*) FROM placements p WHERE p.desk_id = d.id AND p.deleted_at_hlc IS NULL) AS cnt
            FROM desks d WHERE d.deleted_at_hlc IS NULL ORDER BY d.created_at ASC`
@@ -213,17 +381,9 @@ export function createMainOperationAdapter(deps: {
         placements: b.placements.map((p) => {
           const l = b.leavesById.get(p.leafId);
           return {
-            placementId: p.id,
-            leafId: p.leafId,
-            folioId: p.folioId,
-            flowRole: p.flowRole,
-            tint: p.tint,
-            x: p.x,
-            y: p.y,
-            title: l?.title ?? '',
-            kind: l?.kind ?? 'note',
-            createdBy: l?.createdBy ?? 'user',
-            excerpt: (l?.plainText ?? '').slice(0, 140)
+            placementId: p.id, leafId: p.leafId, folioId: p.folioId, flowRole: p.flowRole, tint: p.tint,
+            x: p.x, y: p.y, title: l?.title ?? '', kind: l?.kind ?? 'note',
+            createdBy: l?.createdBy ?? 'user', excerpt: (l?.plainText ?? '').slice(0, 140)
           };
         }),
         threads: b.threads.map((t) => ({ id: t.id, kind: t.kind, fromId: t.fromId, toId: t.toId, label: t.label }))
@@ -250,8 +410,7 @@ export function createMainOperationAdapter(deps: {
     },
 
     getLeaf: async (leafId) => {
-      const db = deps.getPool();
-      const rows = await db.queryOnWriter<Record<string, unknown>>('SELECT * FROM leaves WHERE deleted_at_hlc IS NULL');
+      const rows = await deps.getPool().queryOnWriter<Record<string, unknown>>('SELECT * FROM leaves WHERE deleted_at_hlc IS NULL');
       const all = rows.map(mapLeaf);
       const target = all.find((l) => l.id === leafId);
       if (!target) return null;
@@ -281,6 +440,7 @@ export function createMainOperationAdapter(deps: {
           params: [leafId, title, plainText, input.contentMd, JSON.stringify(tags), status, input.createdBy, kind, widgetCode, JSON.stringify(widgetData), now, now]
         },
         { sql: 'INSERT INTO search_fts(leaf_id, title, body) VALUES (?, ?, ?)', params: [leafId, tokenizeForFts(title), tokenizeForFts(plainText)] },
+        ...(await buildCausalYjsStmts(db, leafId, input.contentMd, now)),
         ...(await emitFieldOps('leaf', leafId, { title, plainText, contentMd: input.contentMd, tags, status, createdBy: input.createdBy, kind, widgetCode, widgetData, createdAt: now, updatedAt: now }))
       ];
 
@@ -319,23 +479,25 @@ export function createMainOperationAdapter(deps: {
 
     updateLeaf: async (input) => {
       const db = deps.getPool();
-      const rows = await db.queryOnWriter<Record<string, unknown>>('SELECT * FROM leaves WHERE id = ? AND deleted_at_hlc IS NULL', [input.leafId]);
+      const rows = await db.queryOnWriter<Record<string, unknown>>(
+        'SELECT * FROM leaves WHERE id = ? AND deleted_at_hlc IS NULL',
+        [input.leafId]
+      );
       if (!rows[0]) return { ok: false, leafId: input.leafId };
       const cur = mapLeaf(rows[0]);
       const contentMd = input.contentMd ?? cur.contentMd;
       const plainText = input.contentMd !== undefined ? markdownToPlainText(contentMd) : cur.plainText;
-      const title = input.title?.trim() || (input.contentMd !== undefined ? extractTitleFromMarkdown(contentMd, cur.title) : cur.title);
+      const title =
+        input.title?.trim() || (input.contentMd !== undefined ? extractTitleFromMarkdown(contentMd, cur.title) : cur.title);
       const tags = input.tags !== undefined ? [...new Set(input.tags.map(normalizeTag).filter(Boolean))] : cur.tags;
       const status = input.status ?? cur.status;
       const updatedAt = Date.now();
       const stmts: Array<{ sql: string; params: unknown[] }> = [
         {
-          sql: `UPDATE leaves SET title = ?, plain_text = ?, content_md = ?, tags_json = ?, status = ?, updated_at = ? WHERE id = ?`,
+          sql: 'UPDATE leaves SET title = ?, plain_text = ?, content_md = ?, tags_json = ?, status = ?, updated_at = ? WHERE id = ?',
           params: [title, plainText, contentMd, JSON.stringify(tags), status, updatedAt, input.leafId]
         },
-        ...(input.contentMd !== undefined
-          ? [{ sql: 'DELETE FROM yjs_updates WHERE leaf_id = ?', params: [input.leafId] }]
-          : []),
+        ...(input.contentMd !== undefined ? await buildCausalYjsStmts(db, input.leafId, contentMd, updatedAt) : []),
         { sql: 'DELETE FROM search_fts WHERE leaf_id = ?', params: [input.leafId] },
         { sql: 'INSERT INTO search_fts(leaf_id, title, body) VALUES (?, ?, ?)', params: [input.leafId, tokenizeForFts(title), tokenizeForFts(plainText)] },
         ...(await emitFieldOps('leaf', input.leafId, { title, plainText, contentMd, tags, status, updatedAt }))
@@ -385,19 +547,136 @@ export function createMainOperationAdapter(deps: {
     },
 
     listSources: async () => {
-      const rows = await deps.getPool().query<{ id: string; kind: string; title: string; page_count: number; cnt: number }>(
-        `SELECT s.id, s.kind, s.title, s.page_count,
+      const rows = await deps.getPool().query<Record<string, unknown>>(
+        `SELECT s.*,
                 (SELECT COUNT(*) FROM annotations a WHERE a.source_id = s.id AND a.deleted_at_hlc IS NULL) AS cnt
            FROM sources s WHERE s.deleted_at_hlc IS NULL ORDER BY s.updated_at DESC`
       );
-      return rows.map((r) => ({ id: r.id, kind: r.kind, title: r.title, pageCount: Number(r.page_count), annotationCount: Number(r.cnt) }));
+      return rows.map((r) => {
+        const bib = extractSourceBibMeta(mapSourceRow(r));
+        return {
+          id: String(r.id),
+          kind: String(r.kind),
+          title: String(r.title),
+          citekey: bib.citekey,
+          author: bib.authorText,
+          year: bib.year,
+          pageCount: Number(r.page_count),
+          annotationCount: Number(r.cnt)
+        };
+      });
+    },
+
+    searchSources: async (query, limit = 12) => {
+      const db = deps.getPool();
+      const safeLimit = Math.max(1, Math.min(30, Math.floor(limit)));
+      const raw = String(query ?? '').trim();
+      if (!raw) return [];
+      const cleanKey = raw.replace(/^[@[]+/, '').replace(/\].*$/, '').trim().toLowerCase();
+
+      const allSrcRows = await db.query<Record<string, unknown>>(
+        'SELECT * FROM sources WHERE deleted_at_hlc IS NULL ORDER BY updated_at DESC'
+      );
+      const srcById = new Map<string, { src: Source; bib: ReturnType<typeof extractSourceBibMeta> }>();
+      for (const r of allSrcRows) {
+        const src = mapSourceRow(r);
+        srcById.set(src.id, { src, bib: extractSourceBibMeta(src) });
+      }
+
+      const seen = new Set<string>();
+      const out: GroundedSourceSearchItem[] = [];
+      const pushHit = (sid: string, page: number, snippet: string): void => {
+        const entry = srcById.get(sid);
+        if (!entry) return;
+        const key = `${sid}:${page}`;
+        if (seen.has(key) || out.length >= safeLimit) return;
+        seen.add(key);
+        out.push({
+          sourceId: sid,
+          title: entry.src.title,
+          kind: entry.src.kind,
+          citekey: entry.bib.citekey,
+          author: entry.bib.authorText,
+          year: entry.bib.year,
+          page,
+          snippet
+        });
+      };
+
+      const match = buildFtsMatchQuery(raw.replace(/^@/, ''));
+      if (match) {
+        const ftsRows = await db.query<{ source_id: string; page: string | number; snip: string }>(
+          `SELECT s.id AS source_id, CAST(source_fts.page AS INTEGER) AS page,
+                  replace(snippet(source_fts, 3, '[[', ']]', '…', 24), 'ㅤ', '') AS snip
+             FROM source_fts JOIN sources s ON s.id = source_fts.source_id
+            WHERE source_fts MATCH ? AND s.deleted_at_hlc IS NULL
+            ORDER BY bm25(source_fts, 0.0, 0.0, 4.0, 1.0) ASC LIMIT ?`,
+          [match, safeLimit * 2]
+        );
+        for (const r of ftsRows) {
+          pushHit(
+            String(r.source_id),
+            Math.max(0, Number.parseInt(String(r.page), 10) || 0),
+            restoreFtsText(r.snip ?? '')
+          );
+        }
+      }
+
+      if (cleanKey && out.length < safeLimit) {
+        for (const [sid, { src, bib }] of srcById) {
+          const hay = `${bib.citekey} ${bib.title} ${bib.authorText} ${bib.year} ${bib.doi}`.toLowerCase();
+          if (hay.includes(cleanKey)) {
+            pushHit(sid, 0, src.excerpt || `${bib.authorText} (${bib.year}) ${bib.containerTitle}`.trim());
+          }
+        }
+      }
+      return out;
+    },
+
+    getSourceAnnotations: async (sourceId, page) => {
+      const db = deps.getPool();
+      const sRows = await db.query<Record<string, unknown>>(
+        'SELECT * FROM sources WHERE id = ? AND deleted_at_hlc IS NULL LIMIT 1',
+        [sourceId]
+      );
+      if (!sRows[0]) return { source: null, annotations: [] };
+      const src = mapSourceRow(sRows[0]);
+      const bib = extractSourceBibMeta(src);
+      const aRows =
+        page !== undefined
+          ? await db.query<Record<string, unknown>>(
+              'SELECT * FROM annotations WHERE source_id = ? AND page = ? AND deleted_at_hlc IS NULL ORDER BY sort_key ASC',
+              [sourceId, page]
+            )
+          : await db.query<Record<string, unknown>>(
+              'SELECT * FROM annotations WHERE source_id = ? AND deleted_at_hlc IS NULL ORDER BY sort_key ASC',
+              [sourceId]
+            );
+      return {
+        source: {
+          id: src.id,
+          title: src.title,
+          kind: src.kind,
+          citekey: bib.citekey,
+          author: bib.authorText,
+          year: bib.year,
+          pageCount: src.pageCount
+        },
+        annotations: aRows.map((a) => ({
+          id: String(a.id),
+          kind: String(a.kind),
+          page: Number(a.page ?? 0),
+          quote: String(a.quote ?? ''),
+          note: String(a.note ?? ''),
+          color: String(a.color ?? 'amber'),
+          leafId: a.leaf_id ? String(a.leaf_id) : null
+        }))
+      };
     },
 
     captureScreenshot: async () => {
       const win = deps.getMainWindow();
-      if (!win || win.isDestroyed()) {
-        return { available: false, note: '桌面窗口未打开' };
-      }
+      if (!win || win.isDestroyed()) return { available: false, note: '桌面窗口未打开' };
       const img = await win.webContents.capturePage();
       return { available: true, mime: 'image/png', base64: img.toPNG().toString('base64') };
     }
@@ -406,12 +685,11 @@ export function createMainOperationAdapter(deps: {
 
 export async function startLocalBridge(
   userDataPath: string,
-  adapter: OperationAdapter
+  adapter: ExtendedMainOperationAdapter
 ): Promise<LocalBridgeHandle> {
   const token = crypto.randomBytes(32).toString('hex');
   const tokenFile = path.join(userDataPath, 'cure-bridge.json');
   fs.mkdirSync(userDataPath, { recursive: true });
-  // Write 0o600 token file BEFORE calling listen() per RFC-001 §4.4
   fs.writeFileSync(
     tokenFile,
     JSON.stringify({ port: 0, token, pid: process.pid, updatedAt: Date.now() }, null, 2),
@@ -424,12 +702,10 @@ export async function startLocalBridge(
       res.end(JSON.stringify(body));
     };
 
-    // Block cross-origin browser requests / DNS rebinding attempts
     if (req.headers.origin) {
       send(403, { error: 'origin_not_allowed' });
       return;
     }
-
     const auth = req.headers.authorization ?? '';
     const presented = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
     if (!presented || !safeTokenEqual(token, presented)) {
@@ -444,7 +720,7 @@ export async function startLocalBridge(
         return;
       }
       if (req.method === 'GET' && url.pathname === '/v1/operations') {
-        send(200, { operations: operationsToMcpTools() });
+        send(200, { operations: getExtendedMcpTools() });
         return;
       }
       if (req.method === 'POST' && url.pathname === '/v1/screenshot') {
@@ -456,7 +732,7 @@ export async function startLocalBridge(
         const body = await readJsonBody(req);
         const actor = body.actor === 'ai' ? 'ai' : 'user';
         const args = (body.args && typeof body.args === 'object' ? body.args : body) as Record<string, unknown>;
-        const result = await invokeOperation(opMatch[1]!, args, { actor, adapter });
+        const result = await invokeExtendedOperation(opMatch[1]!, args, { actor, adapter });
         send(200, { ok: true, result });
         return;
       }
@@ -470,10 +746,7 @@ export async function startLocalBridge(
     server.once('error', reject);
     server.listen(0, '127.0.0.1', () => {
       const addr = server.address();
-      if (!addr || typeof addr === 'string') {
-        reject(new Error('Failed to bind local bridge port'));
-        return;
-      }
+      if (!addr || typeof addr === 'string') { reject(new Error('Failed to bind local bridge port')); return; }
       resolve(addr.port);
     });
   });

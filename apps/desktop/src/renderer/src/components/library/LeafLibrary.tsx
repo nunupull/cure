@@ -40,6 +40,7 @@ export function LeafLibrary() {
   const [mode, setMode] = useState<LibraryFilterMode>('all');
   const [query, setQuery] = useState('');
   const [desksHydrated, setDesksHydrated] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   useEffect(() => {
     if (filterIntent) {
@@ -283,17 +284,48 @@ export function LeafLibrary() {
                         >
                           <Link2 size={13} />
                         </button>
-                        <button
-                          type="button"
-                          title="彻底删除卡片"
-                          className="cure-wash rounded-[var(--radius-xs)] p-1 text-ink-muted hover:text-[var(--sem-danger)]"
-                          onClick={() => {
-                            deleteLeafCompletely(leaf.id);
-                            toast('已彻底删除卡片');
-                          }}
-                        >
-                          <Trash2 size={13} />
-                        </button>
+                        {confirmDeleteId === leaf.id ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDeleteId(null);
+                                const restore = deleteLeafCompletely(leaf.id);
+                                toast(`已彻底删除「${leaf.title || '未命名卡片'}」`, {
+                                  action: restore
+                                    ? {
+                                        label: '撤销',
+                                        onClick: () => {
+                                          restore();
+                                          toast.success('已恢复卡片及其白板位置');
+                                        }
+                                      }
+                                    : undefined
+                                });
+                              }}
+                              className="rounded-[var(--radius-xs)] bg-[var(--sem-danger)] px-2 py-0.5 text-[12px] font-medium text-white"
+                            >
+                              确认删除
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="cure-wash rounded-[var(--radius-xs)] px-1.5 py-0.5 text-[12px] text-ink-muted"
+                            >
+                              取消
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            title="彻底删除卡片"
+                            aria-label="彻底删除卡片"
+                            className="cure-wash rounded-[var(--radius-xs)] p-1 text-ink-muted hover:text-[var(--sem-danger)]"
+                            onClick={() => setConfirmDeleteId(leaf.id)}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>

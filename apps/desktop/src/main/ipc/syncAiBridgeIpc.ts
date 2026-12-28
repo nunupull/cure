@@ -1,11 +1,16 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { IpcMain, IpcMainInvokeEvent, SafeStorage } from 'electron';
 import type { HlcClock } from '@cure/core';
-import { loadAiConfigFile, runAiAgent, saveAiConfigFile } from '../aiRunner';
+import { loadAiConfigFile, runAiAgent, saveAiConfigFile, testAiConnection } from '../aiRunner';
 import type { SqlitePool } from '../db/pool';
 import type { LocalEmbeddingIndexer } from '../embeddings';
-import type { createMainOperationAdapter, LocalBridgeHandle } from '../localBridge';
+import {
+  resolveLocalCliMcpEntryPath,
+  type createMainOperationAdapter,
+  type LocalBridgeHandle
+} from '../localBridge';
 import { applyRemoteWithHistoryGuard } from '../manuscriptHistoryIpc';
 import type { MobileBridgeHandle } from '../mobileBridge';
 import {
@@ -23,6 +28,7 @@ import {
 import { executeNodeWebDavRequest } from '../webdavProxy';
 import type {
   AiConfigPayload,
+  AiConnectionTestResult,
   S3IpcRequest,
   S3IpcResponse,
   WebDavIpcRequest,
@@ -92,6 +98,7 @@ export function registerSyncAiBridgeIpc(deps: RegisterSyncAiBridgeIpcDeps): void
     userDataPath, vaultDir, embeddingIndexer, mainOperationAdapter,
     getLocalBridge, getMobileBridge, getBlockedLoopbackPorts, onRemoteApplied
   } = deps;
+  const activeAiRuns = new Map<string, AbortController>();
 
   ipcMain.handle('cure:sync:outbox-count', async (event) => {
     if (!isTrustedSender(event)) throw new Error('Untrusted sender');
@@ -168,9 +175,7 @@ export function registerSyncAiBridgeIpc(deps: RegisterSyncAiBridgeIpcDeps): void
       return { status: res.status, headers: res.headers, body: res.body, bodyBase64: '' };
     }
     return {
-      status: res.status,
-      headers: res.headers,
-      body: res.body,
+      status: res.status, headers: res.headers, body: res.body,
       bodyBase64: Buffer.from(res.body).toString('base64')
     };
   });
@@ -200,13 +205,7 @@ export function registerSyncAiBridgeIpc(deps: RegisterSyncAiBridgeIpcDeps): void
       deps.executeS3Request ??
       ((s3Req, opts) =>
         executeNodeWebDavRequest(
-          {
-            method: s3Req.method,
-            url: s3Req.url,
-            headers: s3Req.headers,
-            body: s3Req.body,
-            timeoutMs: s3Req.timeoutMs
-          },
+          { method: s3Req.method, url: s3Req.url, headers: s3Req.headers, body: s3Req.body, timeoutMs: s3Req.timeoutMs },
           opts
         ));
     const res = await executor(
@@ -246,31 +245,63 @@ export function registerSyncAiBridgeIpc(deps: RegisterSyncAiBridgeIpcDeps): void
     return loadAiConfigFile(userDataPath);
   });
 
+  ipcMain.handle('cure:ai:test', async (event, cfg: AiConfigPayload): Promise<AiConnectionTestResult> => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+    return testAiConnection(cfg);
+  });
+
+  ipcMain.handle('cure:ai:cancel', (event, requestId: string): { canceled: boolean } => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+    const ctrl = activeAiRuns.get(String(requestId || ''));
+    if (!ctrl) return { canceled: false };
+    ctrl.abort();
+    activeAiRuns.delete(String(requestId || ''));
+    return { canceled: true };
+  });
+
   ipcMain.handle(
     'cure:ai:run',
     async (
       event,
       params: {
+        requestId?: string;
         prompt: string;
         activeDeskId: string | null;
         history?: Array<{ role: 'user' | 'assistant'; content: string }>;
       }
     ) => {
       if (!isTrustedSender(event)) throw new Error('Untrusted sender');
-      return runAiAgent({
-        config: loadAiConfigFile(userDataPath),
-        adapter: mainOperationAdapter,
-        prompt: params.prompt,
-        activeDeskId: params.activeDeskId,
-        history: params.history
-      });
+      const reqId = String(params.requestId || '').trim() || `ai-${crypto.randomUUID()}`;
+      const ctrl = new AbortController();
+      activeAiRuns.set(reqId, ctrl);
+      try {
+        return await runAiAgent({
+          config: loadAiConfigFile(userDataPath),
+          adapter: mainOperationAdapter,
+          prompt: params.prompt,
+          activeDeskId: params.activeDeskId,
+          history: params.history,
+          requestId: reqId,
+          signal: ctrl.signal,
+          onStreamEvent: (streamEv) => {
+            try {
+              if (!event.sender.isDestroyed()) event.sender.send('cure:ai:stream', streamEv);
+            } catch {}
+          }
+        });
+      } finally {
+        activeAiRuns.delete(reqId);
+      }
     }
   );
 
   ipcMain.handle('cure:bridge:info', (event) => {
     if (!isTrustedSender(event)) throw new Error('Untrusted sender');
     const lb = getLocalBridge();
-    return lb ? { running: true, port: lb.port, tokenFile: lb.tokenFile } : { running: false };
+    const cliMcpPath = resolveLocalCliMcpEntryPath();
+    return lb
+      ? { running: true, port: lb.port, tokenFile: lb.tokenFile, cliMcpPath }
+      : { running: false, cliMcpPath };
   });
 
   ipcMain.handle('cure:mobile-bridge:info', async (event) => {

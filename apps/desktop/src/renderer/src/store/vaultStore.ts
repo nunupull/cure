@@ -196,7 +196,7 @@ export interface VaultState {
     title: string,
     yjsUpdateBase64?: string
   ) => void;
-  deleteLeafCompletely: (leafId: string) => void;
+  deleteLeafCompletely: (leafId: string) => (() => void) | null;
 
   // Folio, Thread, Mindmap & Ink actions
   createFolio: (deskId: string, rect: Rect, title?: string, tint?: LeafTint) => Folio;
@@ -213,7 +213,11 @@ export interface VaultState {
     toId: string;
     label?: string;
   }) => Thread | null;
-  updateThread: (id: string, patch: Partial<Thread>) => void;
+  updateThread: (
+    id: string,
+    patch: Partial<Thread>,
+    opts?: { recordUndo?: boolean; label?: string }
+  ) => void;
   removeThread: (id: string) => void;
   applyMindmapReparent: (
     deskId: string,

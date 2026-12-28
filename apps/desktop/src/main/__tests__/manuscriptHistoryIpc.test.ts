@@ -324,4 +324,89 @@ describe('manuscriptHistoryIpc (Phase 2A native export + non-destructive leaf hi
     const outboxCnt = await pool.queryOnWriter<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM sync_outbox');
     expect(outboxCnt[0]?.cnt).toBeGreaterThanOrEqual(5);
   });
+
+  it('expands cross-desk & unplaced transclusions, compiles citationStyle on .md/.html/.docx, and exports cited-only .bib', async () => {
+    const { embedBibMetaInHtml, parseBibTeX } = await import('@cure/core');
+    const now = Date.now();
+    const parsedBib = parseBibTeX(`
+      @inproceedings{vaswani2017attention,
+        title = {Attention Is All You Need},
+        author = {Vaswani, Ashish and Shazeer, Noam},
+        booktitle = {Advances in Neural Information Processing Systems},
+        year = {2017}
+      }
+      @book{uncited2020book,
+        title = {Uncited Handbook},
+        author = {Doe, Jane},
+        publisher = {Academic Press},
+        year = {2020}
+      }
+    `);
+
+    await pool.execute([
+      {
+        sql: 'INSERT INTO desks(id, title, flow_mode, parent_desk_id, viewport_json, created_at, updated_at, deleted_at_hlc) VALUES (?, ?, ?, NULL, ?, ?, ?, NULL)',
+        params: ['desk-main', '跨白板引用论文', 'spatial', '{"x":0,"y":0,"zoom":1}', now, now]
+      },
+      {
+        sql: 'INSERT INTO desks(id, title, flow_mode, parent_desk_id, viewport_json, created_at, updated_at, deleted_at_hlc) VALUES (?, ?, ?, NULL, ?, ?, ?, NULL)',
+        params: ['desk-other', '实验副白板', 'spatial', '{"x":0,"y":0,"zoom":1}', now, now]
+      },
+      {
+        sql: `INSERT INTO sources(id, kind, title, url, blob_id, content_md, content_html, excerpt, page_count, author, site_name, created_at, updated_at, deleted_at_hlc)
+              VALUES ('src-vaswani', 'pdf', ?, NULL, NULL, '', ?, '', 15, 'Vaswani, Ashish', 'NeurIPS', ?, ?, NULL)`,
+        params: [parsedBib[0]!.title, embedBibMetaInHtml('', parsedBib[0]!), now, now]
+      },
+      {
+        sql: `INSERT INTO sources(id, kind, title, url, blob_id, content_md, content_html, excerpt, page_count, author, site_name, created_at, updated_at, deleted_at_hlc)
+              VALUES ('src-uncited', 'pdf', ?, NULL, NULL, '', ?, '', 200, 'Doe, Jane', 'Academic Press', ?, ?, NULL)`,
+        params: [parsedBib[1]!.title, embedBibMetaInHtml('', parsedBib[1]!), now, now]
+      },
+      // Off-desk unplaced card containing a section + inline [@citekey]
+      {
+        sql: `INSERT INTO leaves(id, title, plain_text, content_md, tags_json, status, kind, widget_code, widget_data_json, created_at, updated_at, deleted_at_hlc)
+              VALUES ('leaf-unplaced', '跨白板定理卡', '跨白板定理正文', ?, '[]', 'note', 'note', '', '{}', ?, ?, NULL)`,
+        params: [
+          '## 核心引理\n\n注意力权重归一化满足概率单纯形约束 [@vaswani2017attention, p. 5]。\n\n## 无关附录\n\n不应被切片包含。',
+          now,
+          now
+        ]
+      },
+      // Main-desk body card transcluding `![[跨白板定理卡#核心引理]]`
+      {
+        sql: `INSERT INTO leaves(id, title, plain_text, content_md, tags_json, status, kind, widget_code, widget_data_json, created_at, updated_at, deleted_at_hlc)
+              VALUES ('leaf-desk-main', '第一章导论', '导论', ?, '[]', 'note', 'note', '', '{}', ?, ?, NULL)`,
+        params: ['主白板导论如下：\n\n![[跨白板定理卡#核心引理]]', now, now]
+      },
+      {
+        sql: `INSERT INTO placements(id, desk_id, leaf_id, folio_id, x, y, width, height, is_auto_height, is_folded, tint, flow_role, order_key, bridge_note, heading_shift, z_index, deleted_at_hlc)
+              VALUES ('place-main', 'desk-main', 'leaf-desk-main', NULL, 80, 80, 320, 200, 1, 0, 'paper', 'body', 'a0', '', 0, 1, NULL)`
+      }
+    ]);
+
+    // 1) `.md` export expands off-desk `![[跨白板定理卡#核心引理]]` AND compiles APA 7 citations
+    const mdApa = await buildManuscriptExportBytes({
+      db: pool,
+      blobsDir,
+      deskId: 'desk-main',
+      format: 'md',
+      citationStyle: 'apa7'
+    });
+    const mdText = mdApa.bytes.toString('utf8');
+    expect(mdText).toContain('注意力权重归一化满足概率单纯形约束');
+    expect(mdText).not.toContain('不应被切片包含');
+    expect(mdText).toContain('(Vaswani & Shazeer, 2017, p. 5)');
+    expect(mdText).toContain('## 参考文献');
+    expect(mdText).toContain('Vaswani, A., Shazeer, N. (2017). Attention Is All You Need.');
+
+    // 2) `.bib` export includes ONLY `vaswani2017attention` (discovered via transcluded card!) and excludes `uncited2020book`
+    const bibOut = await buildManuscriptExportBytes({
+      db: pool,
+      blobsDir,
+      deskId: 'desk-main',
+      format: 'bib'
+    });
+    const bibEntries = parseBibTeX(bibOut.bytes.toString('utf8'));
+    expect(bibEntries.map((e) => e.citekey)).toEqual(['vaswani2017attention']);
+  });
 });

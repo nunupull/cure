@@ -44,6 +44,20 @@ export interface AiConfigPayload {
   maxSteps: number;
   maxTotalTokens: number;
   maxWriteOps: number;
+  disableThinking?: boolean;
+}
+
+export interface AiConnectionTestResult {
+  ok: boolean;
+  latencyMs: number;
+  message: string;
+}
+
+export interface AiStreamEventPayload {
+  requestId: string;
+  type: 'delta' | 'step';
+  delta?: string;
+  step?: AiToolStepLog;
 }
 
 export interface OcrWordBoxPayload {
@@ -158,6 +172,7 @@ export interface AiRunResult {
   ok: boolean;
   reply: string;
   error?: string;
+  aborted?: boolean;
   steps: AiToolStepLog[];
   budget: import('@cure/core').BudgetSnapshot;
 }
@@ -166,6 +181,28 @@ export interface LocalBridgeInfo {
   running: boolean;
   port?: number;
   tokenFile?: string;
+  cliMcpPath?: string;
+}
+
+export interface OrphanBlobGcEntryPayload {
+  blobId: string;
+  filename: string;
+  mime: string;
+  bytes: number;
+  inBlobsTable: boolean;
+  onDisk: boolean;
+}
+
+export interface OrphanBlobGcResultPayload {
+  dryRun: boolean;
+  pendingOutboxCount: number;
+  scannedBlobFiles: number;
+  referencedBlobCount: number;
+  orphanCount: number;
+  reclaimableBytes: number;
+  deletedCount: number;
+  reclaimedBytes: number;
+  orphans: OrphanBlobGcEntryPayload[];
 }
 
 export interface MobileBridgeInfo {
@@ -210,7 +247,7 @@ export interface S3IpcResponse {
   body: Uint8Array;
 }
 
-export type ManuscriptExportFormat = 'docx' | 'html' | 'zip' | 'md';
+export type ManuscriptExportFormat = 'docx' | 'html' | 'zip' | 'md' | 'bib';
 export type LeafRevisionSource = 'edit' | 'sync-conflict' | 'restore-backup';
 
 export interface LeafRevisionPayload {
@@ -351,6 +388,13 @@ export interface CureDesktopApi {
     filters: Array<{ name: string; extensions: string[] }>;
   }) => Promise<{ filename: string; content: string } | null>;
   exportPdf: (suggestedName: string) => Promise<{ saved: boolean; filePath?: string }>;
+  exportManuscriptPdf: (params: {
+    deskId?: string | null;
+    suggestedName: string;
+    citationStyle?: 'gbt7714' | 'apa7';
+    html?: string;
+  }) => Promise<{ saved: boolean; filePath?: string }>;
+  gcOrphanBlobs: (params?: { dryRun?: boolean }) => Promise<OrphanBlobGcResultPayload>;
   pickAndImportPdf: () => Promise<BlobMeta | null>;
   pickAndImportDocument: () => Promise<ImportedDocumentPayload | null>;
   parseDocumentBlob: (params: {
@@ -404,6 +448,7 @@ export interface CureDesktopApi {
     deskId: string;
     format: ManuscriptExportFormat;
     suggestedName: string;
+    citationStyle?: 'gbt7714' | 'apa7';
   }) => Promise<{ saved: boolean; filePath?: string }>;
   listLeafHistory: (leafId: string) => Promise<LeafRevisionPayload[]>;
   recordLeafHistory: (params: {
@@ -419,11 +464,15 @@ export interface CureDesktopApi {
   }) => Promise<RestoreLeafRevisionResult>;
   saveAiConfig: (cfg: AiConfigPayload) => Promise<void>;
   loadAiConfig: () => Promise<AiConfigPayload>;
+  testAiConnection: (cfg: AiConfigPayload) => Promise<AiConnectionTestResult>;
   runAiPrompt: (params: {
+    requestId?: string;
     prompt: string;
     activeDeskId: string | null;
     history?: Array<{ role: 'user' | 'assistant'; content: string }>;
   }) => Promise<AiRunResult>;
+  cancelAiPrompt: (requestId: string) => Promise<{ canceled: boolean }>;
+  onAiStream: (cb: (ev: AiStreamEventPayload) => void) => () => void;
   getLocalBridgeInfo: () => Promise<LocalBridgeInfo>;
   getMobileBridgeInfo: () => Promise<MobileBridgeInfo>;
   rotateMobileBridgeToken: () => Promise<MobileBridgeInfo>;

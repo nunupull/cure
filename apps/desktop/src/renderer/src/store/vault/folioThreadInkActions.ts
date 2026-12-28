@@ -191,31 +191,75 @@ export function createFolioThreadInkActions(
       const removed = ids.map((id) => s.folios.get(id)).filter((x): x is Folio => Boolean(x));
       if (removed.length === 0) return;
       const idSet = new Set(removed.map((f) => f.id));
-      const hlc = vaultRuntime.clock.tick();
-      const entities: UpsertEntityPayload[] = [];
-      const ops: FieldMutation[] = [];
-      set((cur) => {
-        const folios = new Map(cur.folios);
-        const folioIdsByDesk = new Map(cur.folioIdsByDesk);
-        const placements = new Map(cur.placements);
-        for (const f of removed) {
-          folios.delete(f.id);
-          removeFromIndexSet(folioIdsByDesk, f.deskId, f.id);
-          getDeskSpatialIndex(f.deskId).remove('folio', f.id);
-          entities.push({ folio: { ...f, deletedAtHlc: hlc } });
-          ops.push(...makeFieldOps('folio', f.id, { deletedAtHlc: hlc }));
-        }
-        for (const p of placements.values()) {
-          if (p.folioId && idSet.has(p.folioId)) {
-            const np = { ...p, folioId: null };
-            placements.set(p.id, np);
-            entities.push({ placement: np });
-            ops.push(...makeFieldOps('placement', p.id, { folioId: null }));
+      const detachedPlacements = [...s.placements.values()].filter(
+        (p) => p.folioId !== null && idSet.has(p.folioId)
+      );
+
+      const doRemove = (): void => {
+        const hlc = vaultRuntime.clock.tick();
+        const entities: UpsertEntityPayload[] = [];
+        const ops: FieldMutation[] = [];
+        set((cur) => {
+          const folios = new Map(cur.folios);
+          const folioIdsByDesk = new Map(cur.folioIdsByDesk);
+          const placements = new Map(cur.placements);
+          for (const f of removed) {
+            folios.delete(f.id);
+            removeFromIndexSet(folioIdsByDesk, f.deskId, f.id);
+            getDeskSpatialIndex(f.deskId).remove('folio', f.id);
+            entities.push({ folio: { ...f, deletedAtHlc: hlc } });
+            ops.push(...makeFieldOps('folio', f.id, { deletedAtHlc: hlc }));
           }
-        }
-        return { folios, folioIdsByDesk, placements };
-      });
-      persist(entities, ops);
+          for (const dp of detachedPlacements) {
+            const p = placements.get(dp.id);
+            if (p && p.folioId && idSet.has(p.folioId)) {
+              const np = { ...p, folioId: null };
+              placements.set(p.id, np);
+              entities.push({ placement: np });
+              ops.push(...makeFieldOps('placement', p.id, { folioId: null }));
+            }
+          }
+          return { folios, folioIdsByDesk, placements };
+        });
+        persist(entities, ops);
+      };
+
+      const doRestore = (): void => {
+        const entities: UpsertEntityPayload[] = [];
+        const ops: FieldMutation[] = [];
+        set((cur) => {
+          const folios = new Map(cur.folios);
+          const folioIdsByDesk = new Map(cur.folioIdsByDesk);
+          const placements = new Map(cur.placements);
+          for (const f of removed) {
+            const restored = { ...f, deletedAtHlc: null };
+            folios.set(f.id, restored);
+            addToIndexSet(folioIdsByDesk, f.deskId, f.id);
+            getDeskSpatialIndex(f.deskId).upsert('folio', f.id, {
+              x: f.x,
+              y: f.y,
+              width: f.width,
+              height: effectiveFolioHeight(f)
+            });
+            entities.push({ folio: restored });
+            ops.push(...makeFieldOps('folio', f.id, { deletedAtHlc: null }));
+          }
+          for (const dp of detachedPlacements) {
+            const curP = placements.get(dp.id);
+            if (curP) {
+              const np = { ...curP, folioId: dp.folioId };
+              placements.set(dp.id, np);
+              entities.push({ placement: np });
+              ops.push(...makeFieldOps('placement', dp.id, { folioId: dp.folioId }));
+            }
+          }
+          return { folios, folioIdsByDesk, placements };
+        });
+        persist(entities, ops);
+      };
+
+      doRemove();
+      undoStack.push({ undo: doRestore, redo: doRemove }, '移除分组');
     },
 
     createThread: (params) => {
@@ -265,30 +309,65 @@ export function createFolioThreadInkActions(
       return thread;
     },
 
-    updateThread: (id, patch) => {
+    updateThread: (id, patch, opts) => {
       const prev = get().threads.get(id);
       if (!prev) return;
       const next: Thread = { ...prev, ...patch };
-      set((cur) => {
-        const threads = new Map(cur.threads);
-        threads.set(id, next);
-        return { threads };
-      });
-      persist([{ thread: next }], makeFieldOps('thread', id, patch as Record<string, unknown>));
+      const apply = (val: Thread, fields: Record<string, unknown>): void => {
+        set((cur) => {
+          const threads = new Map(cur.threads);
+          threads.set(id, val);
+          return { threads };
+        });
+        persist([{ thread: val }], makeFieldOps('thread', id, fields));
+      };
+      apply(next, patch as Record<string, unknown>);
+      const shouldRecordUndo =
+        opts?.recordUndo ??
+        (patch.kind !== undefined || patch.routeStyle !== undefined || patch.label !== undefined);
+      if (shouldRecordUndo) {
+        const revert: Record<string, unknown> = {};
+        for (const k of Object.keys(patch) as Array<keyof Thread>) revert[k] = prev[k];
+        undoStack.push(
+          {
+            undo: () => apply(prev, revert),
+            redo: () => apply(next, patch as Record<string, unknown>)
+          },
+          opts?.label ?? '修改连线'
+        );
+      }
     },
 
     removeThread: (id) => {
       const prev = get().threads.get(id);
       if (!prev) return;
-      const hlc = vaultRuntime.clock.tick();
-      set((cur) => {
-        const threads = new Map(cur.threads);
-        const threadIdsByDesk = new Map(cur.threadIdsByDesk);
-        threads.delete(id);
-        removeFromIndexSet(threadIdsByDesk, prev.deskId, id);
-        return { threads, threadIdsByDesk };
-      });
-      persist([{ thread: { ...prev, deletedAtHlc: hlc } }], makeFieldOps('thread', id, { deletedAtHlc: hlc }));
+      const doRemove = (): void => {
+        const hlc = vaultRuntime.clock.tick();
+        set((cur) => {
+          const threads = new Map(cur.threads);
+          const threadIdsByDesk = new Map(cur.threadIdsByDesk);
+          threads.delete(id);
+          removeFromIndexSet(threadIdsByDesk, prev.deskId, id);
+          return { threads, threadIdsByDesk };
+        });
+        persist(
+          [{ thread: { ...prev, deletedAtHlc: hlc } }],
+          makeFieldOps('thread', id, { deletedAtHlc: hlc })
+        );
+      };
+      const doRestore = (): void => {
+        const restored: Thread = { ...prev, deletedAtHlc: null };
+        set((cur) => {
+          const threads = new Map(cur.threads);
+          const threadIdsByDesk = new Map(cur.threadIdsByDesk);
+          threads.set(id, restored);
+          addToIndexSet(threadIdsByDesk, prev.deskId, id);
+          return { threads, threadIdsByDesk };
+        });
+        persist([{ thread: restored }], makeFieldOps('thread', id, { deletedAtHlc: null }));
+      };
+      doRemove();
+      undoStack.push({ undo: doRestore, redo: doRemove }, '删除连线');
     },
 
     applyMindmapReparent: (deskId, dragNodeId, targetNodeId) => {

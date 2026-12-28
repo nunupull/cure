@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { App, BrowserWindow, Dialog, IpcMain, IpcMainInvokeEvent } from 'electron';
 import {
-  assembleManuscriptMarkdown, extractTitleFromMarkdown, markdownToPlainText,
-  projectDeskToManuscript, sanitizeFilename, tokenizeForFts
+  extractTitleFromMarkdown, markdownToPlainText, projectDeskToManuscript,
+  sanitizeFilename, tokenizeForFts, type CitationStyle, type Leaf
 } from '@cure/core';
 import type { SqlitePool } from './db/pool';
 import {
@@ -13,14 +13,17 @@ import {
   type LeafRevisionRecord, type LeafRevisionSource
 } from './leafHistory';
 import {
-  exportManuscriptDocx, exportManuscriptHtml, exportManuscriptMarkdownBundle
+  exportManuscriptBibTeX, exportManuscriptDocx, exportManuscriptHtml,
+  exportManuscriptMarkdownBundle, exportManuscriptPlainMarkdown
 } from './manuscriptExport';
 import type { IncomingRemoteOp } from './syncRepository';
-import { loadDeskSlice, loadVaultCore } from './vaultRepository';
+import { loadDeskSlice, loadVaultCore, mapLeafRow } from './vaultRepository';
 import { buildMarkdownYjsUpdate } from './yjsReconcile';
 import type {
   FieldMutation, ManuscriptExportFormat, RestoreLeafRevisionResult, UpsertEntityPayload
 } from '../shared/ipc';
+
+export type MainManuscriptExportFormat = ManuscriptExportFormat | 'bib';
 
 async function resolveDeviceId(db: SqlitePool): Promise<string> {
   const rows = await db.query<{ value: string }>("SELECT value FROM vault_meta WHERE key = 'device_id'");
@@ -29,7 +32,7 @@ async function resolveDeviceId(db: SqlitePool): Promise<string> {
 
 export async function buildManuscriptExportBytes(params: {
   db: SqlitePool; blobsDir: string; deskId: string;
-  format: ManuscriptExportFormat; suggestedName?: string;
+  format: MainManuscriptExportFormat; suggestedName?: string; citationStyle?: CitationStyle;
 }): Promise<{
   cleanTitle: string; defaultFilename: string;
   filters: Array<{ name: string; extensions: string[] }>; bytes: Buffer;
@@ -37,17 +40,29 @@ export async function buildManuscriptExportBytes(params: {
   const core = await loadVaultCore(params.db, params.deskId);
   const desk = core.desks.find((d) => d.id === params.deskId && d.deletedAtHlc === null);
   if (!desk) throw new Error('未找到要导出的白板文稿');
-  const slice =
-    core.initialDesk?.deskId === params.deskId ? core.initialDesk : await loadDeskSlice(params.db, params.deskId);
-  const leavesById = new Map(slice.leaves.map((l) => [l.id, l]));
+
+  const [slice, allLeafRows] = await Promise.all([
+    core.initialDesk?.deskId === params.deskId
+      ? Promise.resolve(core.initialDesk)
+      : loadDeskSlice(params.db, params.deskId),
+    params.db.queryOnWriter<Record<string, unknown>>('SELECT * FROM leaves WHERE deleted_at_hlc IS NULL')
+  ]);
+  const allLeavesById = new Map<string, Leaf>();
+  for (const row of allLeafRows) {
+    const leaf = mapLeafRow(row);
+    allLeavesById.set(leaf.id, leaf);
+  }
+  for (const leaf of slice.leaves) if (!allLeavesById.has(leaf.id)) allLeavesById.set(leaf.id, leaf);
+
   const projection = projectDeskToManuscript({
-    desk, placements: slice.placements, folios: slice.folios, threads: slice.threads, leavesById
+    desk, placements: slice.placements, folios: slice.folios, threads: slice.threads, leavesById: allLeavesById
   });
   const cleanTitle = (params.suggestedName ?? '').trim() || desk.title.trim() || '未命名笔记';
   const input = {
-    title: cleanTitle, projection, sources: core.sources,
-    annotations: core.annotations, blobs: core.blobs, blobsDir: params.blobsDir
+    title: cleanTitle, projection, leaves: allLeavesById, citationStyle: params.citationStyle ?? 'gbt7714',
+    sources: core.sources, annotations: core.annotations, blobs: core.blobs, blobsDir: params.blobsDir
   };
+
   if (params.format === 'docx') {
     return {
       cleanTitle, defaultFilename: sanitizeFilename(cleanTitle, 'docx'),
@@ -69,10 +84,17 @@ export async function buildManuscriptExportBytes(params: {
       bytes: Buffer.from(exportManuscriptMarkdownBundle(input))
     };
   }
+  if (params.format === 'bib') {
+    return {
+      cleanTitle, defaultFilename: sanitizeFilename(cleanTitle, 'bib'),
+      filters: [{ name: 'BibTeX 题录 (.bib)', extensions: ['bib'] }],
+      bytes: Buffer.from(exportManuscriptBibTeX(input) || '% 当前文稿暂无引用文献题录\n', 'utf8')
+    };
+  }
   return {
     cleanTitle, defaultFilename: sanitizeFilename(cleanTitle, 'md'),
     filters: [{ name: 'Markdown 文稿 (.md)', extensions: ['md'] }],
-    bytes: Buffer.from(assembleManuscriptMarkdown(projection, { asideStyle: 'footnotes' }), 'utf8')
+    bytes: Buffer.from(exportManuscriptPlainMarkdown(input), 'utf8')
   };
 }
 
@@ -106,9 +128,7 @@ export async function captureCommitLeafHistory(
   phase: 'before' | 'after'
 ): Promise<void> {
   const ids = new Set<string>();
-  for (const ent of params.entities ?? []) {
-    if (ent.leaf && ent.leaf.deletedAtHlc === null) ids.add(ent.leaf.id);
-  }
+  for (const ent of params.entities ?? []) if (ent.leaf && ent.leaf.deletedAtHlc === null) ids.add(ent.leaf.id);
   for (const op of params.fieldOps ?? []) {
     if (op.entityType === 'leaf' && (op.field === 'title' || op.field === 'contentMd')) ids.add(op.entityId);
   }
@@ -172,16 +192,17 @@ export async function restoreLeafRevisionInDb(params: {
   const prep = await prepareLeafRevisionRestore({
     vaultDir, leafId, targetRevId, currentTitle: cur.title, currentContentMd: cur.content_md, deviceId
   });
-  const nextContentMd = prep.target.contentMd;
-  const nextPlainText = markdownToPlainText(nextContentMd);
+  const nextContentMd = prep.target.contentMd, nextPlainText = markdownToPlainText(nextContentMd);
   const nextTitle = prep.target.title.trim() || extractTitleFromMarkdown(nextContentMd) || '未命名卡片';
   const updatedAt = Date.now();
-  const yjsRows = await db.queryOnWriter<{ update_blob: Uint8Array }>(
-    'SELECT update_blob FROM yjs_updates WHERE leaf_id = ? ORDER BY id ASC', [leafId]
+  const [snapRows, yjsRows] = await Promise.all([
+    db.queryOnWriter<{ snapshot_blob: Uint8Array }>('SELECT snapshot_blob FROM yjs_snapshots WHERE leaf_id = ? LIMIT 1', [leafId]),
+    db.queryOnWriter<{ update_blob: Uint8Array }>('SELECT update_blob FROM yjs_updates WHERE leaf_id = ? ORDER BY id ASC', [leafId])
+  ]);
+  const yjsDelta = Buffer.from(
+    buildMarkdownYjsUpdate(yjsRows.map((r) => r.update_blob), nextContentMd, { snapshot: snapRows[0]?.snapshot_blob ?? null })
   );
-  const yjsDelta = Buffer.from(buildMarkdownYjsUpdate(yjsRows.map((r) => r.update_blob), nextContentMd));
-  const baseOpId = crypto.randomUUID();
-  const yjsHlc = await params.tickHlc();
+  const baseOpId = crypto.randomUUID(), yjsHlc = await params.tickHlc();
 
   const syncedFields: ReadonlyArray<[string, unknown]> = [
     ['title', nextTitle], ['plainText', nextPlainText], ['contentMd', nextContentMd], ['updatedAt', updatedAt]
@@ -226,21 +247,24 @@ export function registerManuscriptHistoryIpc(deps: {
   getMainWindow: () => BrowserWindow | null; getPool: () => SqlitePool;
   vaultDir: string; blobsDir: string; tickHlc: () => Promise<string>; onVaultMutated: () => void;
 }): void {
-  deps.ipcMain.handle('cure:manuscript:export', async (event, params: { deskId: string; format: ManuscriptExportFormat; suggestedName: string }) => {
-    const win = deps.getMainWindow();
-    if (!deps.isTrustedSender(event) || !win || win.isDestroyed()) throw new Error('Untrusted sender');
-    const built = await buildManuscriptExportBytes({
-      db: deps.getPool(), blobsDir: deps.blobsDir, deskId: String(params.deskId || ''),
-      format: params.format, suggestedName: params.suggestedName
-    });
-    const res = await deps.dialog.showSaveDialog(win, {
-      defaultPath: path.join(deps.app.getPath('documents'), built.defaultFilename),
-      filters: built.filters
-    });
-    if (res.canceled || !res.filePath) return { saved: false };
-    fs.writeFileSync(res.filePath, built.bytes);
-    return { saved: true, filePath: res.filePath };
-  });
+  deps.ipcMain.handle(
+    'cure:manuscript:export',
+    async (event, params: { deskId: string; format: MainManuscriptExportFormat; suggestedName: string; citationStyle?: CitationStyle }) => {
+      const win = deps.getMainWindow();
+      if (!deps.isTrustedSender(event) || !win || win.isDestroyed()) throw new Error('Untrusted sender');
+      const built = await buildManuscriptExportBytes({
+        db: deps.getPool(), blobsDir: deps.blobsDir, deskId: String(params.deskId || ''),
+        format: params.format, suggestedName: params.suggestedName, citationStyle: params.citationStyle
+      });
+      const res = await deps.dialog.showSaveDialog(win, {
+        defaultPath: path.join(deps.app.getPath('documents'), built.defaultFilename),
+        filters: built.filters
+      });
+      if (res.canceled || !res.filePath) return { saved: false };
+      fs.writeFileSync(res.filePath, built.bytes);
+      return { saved: true, filePath: res.filePath };
+    }
+  );
   deps.ipcMain.handle('cure:history:list', (event, leafId: string) => {
     if (!deps.isTrustedSender(event)) throw new Error('Untrusted sender');
     return listLeafRevisions(deps.vaultDir, String(leafId || ''), { order: 'desc' });

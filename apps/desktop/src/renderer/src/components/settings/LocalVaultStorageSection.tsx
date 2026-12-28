@@ -1,13 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
-  ArchiveRestore,
-  Database,
-  Download,
-  FolderOpen,
-  HardDrive,
-  RefreshCw,
-  ShieldCheck,
-  Upload
+  ArchiveRestore, Database, Download, FolderOpen,
+  HardDrive, RefreshCw, ShieldCheck, Trash2, Upload
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -21,7 +15,7 @@ import {
   type Placement,
   type Thread
 } from '@cure/core';
-import type { VaultMirrorStatusPayload } from '../../../../shared/ipc';
+import type { OrphanBlobGcResultPayload, VaultMirrorStatusPayload } from '../../../../shared/ipc';
 import { desktopApi, isElectronEnv } from '../../store/api';
 import { syncController } from '../../store/syncClient';
 import { useUiStore } from '../../store/uiStore';
@@ -43,11 +37,14 @@ export function LocalVaultStorageSection({
   const [mirrorStatus, setMirrorStatus] = useState<VaultMirrorStatusPayload | null>(null);
   const [mirrorBusy, setMirrorBusy] = useState(false);
   const [backupBusy, setBackupBusy] = useState(false);
+  const [gcBusy, setGcBusy] = useState(false);
+  const [gcPreview, setGcPreview] = useState<OrphanBlobGcResultPayload | null>(null);
   const [attSummary, setAttSummary] = useState({ totalRequired: 0, missingLocal: 0, pendingUpload: 0 });
   const outboxCount = useVaultStore((s) => s.outboxCount);
 
   useEffect(() => {
     if (!open) return;
+    setGcPreview(null);
     void desktopApi.getMirrorStatus().then(setMirrorStatus).catch(() => {});
     void syncController.getAttachmentSummary().then(setAttSummary).catch(() => {});
   }, [open]);
@@ -191,14 +188,38 @@ export function LocalVaultStorageSection({
     }
   };
 
-  const handleExportPdf = (): void => {
+  const handleExportPdf = async (): Promise<void> => {
     const b = getActiveBundle();
     if (!b) return;
-    onCloseModal();
-    setTimeout(async () => {
-      const res = await desktopApi.exportPdf(b.desk.title);
-      if (res.saved) toast.success('已导出 PDF');
-    }, 120);
+    try {
+      const res = await desktopApi.exportManuscriptPdf({ deskId: b.desk.id, suggestedName: b.desk.title });
+      if (res.saved) toast.success('已导出排版 PDF 文稿');
+    } catch (err) {
+      toast.error(`导出 PDF 失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleScanOrphanBlobs = async (): Promise<void> => {
+    setGcBusy(true);
+    try {
+      const res = await desktopApi.gcOrphanBlobs({ dryRun: true });
+      setGcPreview(res);
+      if (res.orphanCount === 0) toast.success('扫描完成：当前没有无引用的冗余附件');
+    } catch (err) {
+      toast.error(`扫描附件空间失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally { setGcBusy(false); }
+  };
+
+  const handleCleanOrphanBlobs = async (): Promise<void> => {
+    setGcBusy(true);
+    try {
+      const res = await desktopApi.gcOrphanBlobs({ dryRun: false });
+      setGcPreview(null);
+      void syncController.getAttachmentSummary().then(setAttSummary).catch(() => {});
+      toast.success(`已清理 ${res.deletedCount} 份无引用附件，释放 ${formatFileSize(res.reclaimedBytes)}`);
+    } catch (err) {
+      toast.error(`清理无引用附件失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally { setGcBusy(false); }
   };
 
   const handlePickMirror = async (): Promise<void> => {
@@ -336,13 +357,44 @@ export function LocalVaultStorageSection({
         </button>
         <button
           type="button"
-          onClick={handleExportPdf}
+          onClick={() => void handleExportPdf()}
           className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-3 py-1.5 text-[12.5px] text-ink"
         >
           <Download size={13.5} />
           打印 / 导出 PDF
         </button>
       </div>
+
+      {isElectronEnv && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] bg-sunken/70 px-3 py-2.5 text-[12px]">
+          <div className="min-w-0 flex-1">
+            <div className="font-medium text-ink">清理无引用附件（先预览可释放空间）</div>
+            {gcPreview && (
+              <div className="cure-tabular mt-0.5 text-ink-secondary">
+                {gcPreview.orphanCount > 0
+                  ? `已扫描 ${gcPreview.scannedBlobFiles} 份附件：可释放 ${gcPreview.orphanCount} 份（${formatFileSize(gcPreview.reclaimableBytes)}），历史与待同步引用已保护`
+                  : `已扫描 ${gcPreview.scannedBlobFiles} 份附件：全部处于在用或历史保护状态`}
+              </div>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button" disabled={gcBusy} onClick={() => void handleScanOrphanBlobs()}
+              className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1 text-[12px] text-ink disabled:opacity-50"
+            >
+              <RefreshCw size={12} className={gcBusy ? 'animate-spin' : ''} />预览可释放空间
+            </button>
+            {gcPreview && gcPreview.orphanCount > 0 && (
+              <button
+                type="button" disabled={gcBusy} onClick={() => void handleCleanOrphanBlobs()}
+                className="inline-flex items-center gap-1 rounded-[var(--radius-xs)] bg-[var(--accent-seal)] px-2.5 py-1 text-[12px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)] disabled:opacity-50"
+              >
+                <Trash2 size={12} />清理 {gcPreview.orphanCount} 份
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="mt-3 rounded-[var(--radius-md)] bg-sunken/70 p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">

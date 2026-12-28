@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
+  KeyRound,
   Laptop,
   Lock,
   LogOut,
@@ -56,6 +57,11 @@ export function CureServerSyncPanel({
   const [devicesLoading, setDevicesLoading] = useState(false);
   const [devices, setDevices] = useState<SyncDeviceInfo[]>([]);
   const [pairingOpen, setPairingOpen] = useState(false);
+  const [pwOpen, setPwOpen] = useState(false);
+  const [currentPw, setCurrentPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [confirmPw, setConfirmPw] = useState('');
+  const [pwBusy, setPwBusy] = useState(false);
 
   useEffect(() => {
     if (session?.serverUrl) setServerUrl(session.serverUrl);
@@ -187,6 +193,64 @@ export function CureServerSyncPanel({
           {pairingOpen && <SyncPairingQrBox profile={pairingProfile} canIncludeSecrets={true} />}
 
           <ConnectedE2eeAccordion activeE2ee={session.e2ee} />
+
+          <div className="rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper/80">
+            <button
+              type="button"
+              onClick={() => setPwOpen((v) => !v)}
+              className="flex w-full items-center justify-between px-3 py-1.5 text-[12px] text-ink-secondary hover:text-ink"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <KeyRound size={12} />
+                修改密码
+              </span>
+              {pwOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            </button>
+            {pwOpen && (
+              <form
+                className="flex flex-col gap-2 border-t border-[var(--hairline)] px-3 py-2.5 text-[12px]"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (newPw.length < 8) { toast.error('新登录密码至少需要 8 位'); return; }
+                  if (newPw !== confirmPw) { toast.error('两次输入的新密码不一致'); return; }
+                  setPwBusy(true);
+                  try {
+                    await syncController.changeServerPassword({ currentPassword: currentPw, newPassword: newPw });
+                    setCurrentPw(''); setNewPw(''); setConfirmPw(''); setPwOpen(false);
+                    toast.success('已更新登录密码，其他设备的旧令牌已自动注销');
+                  } catch (err) {
+                    toast.error(err instanceof Error ? err.message : '修改密码失败');
+                  } finally { setPwBusy(false); }
+                }}
+              >
+                <input
+                  required type="password" value={currentPw} onChange={(e) => setCurrentPw(e.target.value)}
+                  placeholder="当前登录密码"
+                  className="rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper px-2.5 py-1.5 text-[12px] text-ink"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    required type="password" minLength={8} value={newPw} onChange={(e) => setNewPw(e.target.value)}
+                    placeholder="新登录密码（至少 8 位）"
+                    className="rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper px-2.5 py-1.5 text-[12px] text-ink"
+                  />
+                  <input
+                    required type="password" minLength={8} value={confirmPw} onChange={(e) => setConfirmPw(e.target.value)}
+                    placeholder="确认新登录密码"
+                    className="rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper px-2.5 py-1.5 text-[12px] text-ink"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="submit" disabled={pwBusy}
+                    className="rounded-[var(--radius-xs)] bg-[var(--accent-seal)] px-3 py-1 text-[12px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)] disabled:opacity-50"
+                  >
+                    {pwBusy ? '提交中…' : '确认修改密码'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
 
           <div className="rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper/80">
             <button

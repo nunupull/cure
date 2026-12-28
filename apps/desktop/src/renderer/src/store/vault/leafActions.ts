@@ -17,6 +17,7 @@ import {
   type Placement,
   type Rect
 } from '@cure/core';
+import type { FieldMutation, UpsertEntityPayload } from '../../../../shared/ipc';
 import { desktopApi } from '../api';
 import { cameraStore } from '../dragStore';
 import { useUiStore } from '../uiStore';
@@ -372,18 +373,83 @@ export function createLeafActions(
     deleteLeafCompletely: (leafId) => {
       const s = get();
       const leaf = s.leaves.get(leafId);
-      if (!leaf) return;
-      const hlc = vaultRuntime.clock.tick();
+      if (!leaf) return null;
       const placeIds = [...(s.placementIdsByLeaf.get(leafId) ?? [])];
-      if (placeIds.length > 0) get().removePlacements(placeIds, { recordUndo: false });
-      const deleted: Leaf = { ...leaf, deletedAtHlc: hlc };
-      set((cur) => {
-        const leaves = new Map(cur.leaves);
-        leaves.delete(leafId);
-        return { leaves };
-      });
-      ydocHub.destroyLeaf(leafId);
-      persist([{ leaf: deleted }], makeFieldOps('leaf', leafId, { deletedAtHlc: hlc }));
+      const savedPlacements = placeIds
+        .map((pid) => s.placements.get(pid))
+        .filter((p): p is Placement => Boolean(p));
+      const pSet = new Set(savedPlacements.map((p) => p.id));
+      const savedThreads = [...s.threads.values()].filter(
+        (t) =>
+          (t.fromType === 'placement' && pSet.has(t.fromId)) ||
+          (t.toType === 'placement' && pSet.has(t.toId))
+      );
+
+      const doDelete = (): void => {
+        const hlc = vaultRuntime.clock.tick();
+        if (placeIds.length > 0) get().removePlacements(placeIds, { recordUndo: false });
+        const deleted: Leaf = { ...leaf, deletedAtHlc: hlc };
+        set((cur) => {
+          const leaves = new Map(cur.leaves);
+          leaves.delete(leafId);
+          return { leaves };
+        });
+        ydocHub.destroyLeaf(leafId);
+        persist([{ leaf: deleted }], makeFieldOps('leaf', leafId, { deletedAtHlc: hlc }));
+      };
+
+      const doRestore = (): void => {
+        const restoredLeaf: Leaf = { ...leaf, deletedAtHlc: null, updatedAt: Date.now() };
+        const entities: UpsertEntityPayload[] = [{ leaf: restoredLeaf }];
+        const ops: FieldMutation[] = makeFieldOps('leaf', leafId, {
+          deletedAtHlc: null,
+          updatedAt: restoredLeaf.updatedAt
+        });
+        set((cur) => {
+          const leaves = new Map(cur.leaves);
+          const placements = new Map(cur.placements);
+          const placementIdsByDesk = new Map(cur.placementIdsByDesk);
+          const placementIdsByLeaf = new Map(cur.placementIdsByLeaf);
+          const threads = new Map(cur.threads);
+          const threadIdsByDesk = new Map(cur.threadIdsByDesk);
+
+          leaves.set(leafId, restoredLeaf);
+          for (const p of savedPlacements) {
+            const rp = { ...p, deletedAtHlc: null };
+            placements.set(p.id, rp);
+            addToIndexSet(placementIdsByDesk, p.deskId, p.id);
+            addToIndexSet(placementIdsByLeaf, leafId, p.id);
+            getDeskSpatialIndex(p.deskId).upsert('placement', p.id, {
+              x: p.x,
+              y: p.y,
+              width: p.width,
+              height: effectivePlacementHeight(p)
+            });
+            entities.push({ placement: rp });
+            ops.push(...makeFieldOps('placement', p.id, { deletedAtHlc: null }));
+          }
+          for (const t of savedThreads) {
+            const rt = { ...t, deletedAtHlc: null };
+            threads.set(t.id, rt);
+            addToIndexSet(threadIdsByDesk, t.deskId, t.id);
+            entities.push({ thread: rt });
+            ops.push(...makeFieldOps('thread', t.id, { deletedAtHlc: null }));
+          }
+          return {
+            leaves,
+            placements,
+            placementIdsByDesk,
+            placementIdsByLeaf,
+            threads,
+            threadIdsByDesk
+          };
+        });
+        persist(entities, ops);
+      };
+
+      doDelete();
+      undoStack.push({ undo: doRestore, redo: doDelete }, `彻底删除卡片「${leaf.title || '未命名卡片'}」`);
+      return doRestore;
     },
 
     createInteractiveLeaf: (deskId, opts = {}) => {

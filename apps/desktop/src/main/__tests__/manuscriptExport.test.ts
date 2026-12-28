@@ -863,5 +863,54 @@ describe('manuscriptExport engine', () => {
     expect(clientXml).toContain('<w:jc w:val="right"/>');
     expect(clientXml).toContain('99.4%');
     expect(clientXml).toContain('参考文献');
+
+    // 4) v0.6.0 BibTeX `.bib` export (`serializeBibTeX` full-library vs `exportManuscriptBibTeX` cited-only) + MathML HTML
+    const { exportManuscriptBibTeX, serializeBibTeX } = await import('../manuscriptExport');
+    const uncitedWebSource: Source = {
+      id: 'src-uncited-web',
+      kind: 'web',
+      title: 'Uncited Archival Field Note',
+      url: 'https://example.org/field-note',
+      blobId: null,
+      contentMd: '',
+      contentHtml: '',
+      excerpt: 'Field observation summary',
+      pageCount: 0,
+      author: 'Lin, Mei',
+      siteName: 'Research Archive',
+      createdAt: 1_700_000_000_999,
+      updatedAt: 1_700_000_000_999,
+      deletedAtHlc: null
+    };
+    const allThreeSources = [...sources, uncitedWebSource];
+
+    // Full-library `.bib` export round-trips all 3 sources back through `parseBibTeX`
+    const fullBib = serializeBibTeX(allThreeSources);
+    const reparsedFull = parseBibTeX(fullBib);
+    expect(reparsedFull).toHaveLength(3);
+    expect(reparsedFull.map((e) => e.citekey)).toContain('vaswani2017attention');
+    expect(reparsedFull.map((e) => e.citekey)).toContain('kleppmann2017ddia');
+    expect(reparsedFull.find((e) => e.citekey === 'vaswani2017attention')?.doi).toBe(
+      '10.48550/arXiv.1706.03762'
+    );
+
+    // Manuscript `.bib` export is strictly `cited-only` (excludes `uncitedWebSource`, returns '' when uncited)
+    const citedOnlyBib = exportManuscriptBibTeX({ ...baseInput, sources: allThreeSources });
+    const reparsedCited = parseBibTeX(citedOnlyBib);
+    expect(reparsedCited.map((e) => e.citekey)).toEqual([
+      'vaswani2017attention',
+      'kleppmann2017ddia'
+    ]);
+    expect(
+      exportManuscriptBibTeX({
+        title: '无引用文稿',
+        sources: allThreeSources,
+        cards: [{ id: 'c-plain', contentMd: '无任何引用键的正文。' }]
+      })
+    ).toBe('');
+
+    // HTML export emits native W3C MathML (`<math ...>`) safe for `javascript: false` offscreen `printToPDF`
+    expect(apaHtml).toContain('<math');
+    expect(apaHtml).toContain('O(n^2)');
   });
 });

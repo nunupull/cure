@@ -1,6 +1,29 @@
 # CHANGELOG.md
 
-本项目遵循语义化版本规范：向后兼容的缺陷修复递增修订号（如 `0.1.1`），向后兼容的体验或能力增强递增次版本号（如 `0.5.0`），涉及不兼容存储协议变更时递增主版本号（如 `1.0.0`）。
+本项目遵循语义化版本规范：向后兼容的缺陷修复递增修订号（如 `0.1.1`），向后兼容的体验或能力增强递增次版本号（如 `0.6.0`），涉及不兼容存储协议变更时递增主版本号（如 `1.0.0`）。
+
+## [0.6.0] - 2026-12-28
+
+### 跨端统一无损学术 Yjs 编解码、同步服务端安全加固与大文库增量加速
+- **五端统一无损学术 Yjs 编解码引擎（`@cure/core/yjsAcademicCodec.ts`、`apps/desktop`、`apps/mobile`、`packages/cli`）**：将经过双向验证的 ProseMirror `XmlFragment('content')` 编解码器上提至 `@cure/core`（依赖注入 `Y` 实例以保持桌面首屏零额外同步脚本），统一接管桌面主进程 `yjsReconcile.ts`、Android 端 `mobileYjsCodec.ts`、局域网扫码桥接 `mobileBridgeStore.ts`、本地 AI 桥接 `localBridge.ts` 以及无头命令行 `@cure/cli`。彻底消除后台拉取远端 `yjs_update`、局域网编辑或命令行改写时将独立图片、行内/块级数学公式、表格、提示块与 `![[卡片#小节]]` 嵌入块压平或静默清空的隐患。
+- **自托管同步服务端日志脱敏、防爆破限流与在线改密（`apps/sync-server`）**：新增 Pino 请求日志脱敏器（将 `/v1/ws?token=...` 与附件查询参数自动替换为 `token=[REDACTED]`，防止访问令牌写入容器标准输出日志）；新增 `CURE_TRUST_PROXY` 反向代理配置与鉴权接口（`/v1/auth/login`、`/v1/auth/register`、`/v1/auth/password`）路由级每分钟 8 次防暴力破解限流，自动清理过期或已吊销超过 24 小时的 `refresh_tokens`；新增 `POST /v1/auth/password` 在线修改密码接口（核验原密码后更新 `scrypt` 哈希、吊销全部旧刷新令牌族并以 `4001` 断开其他已登录设备实时连接，同时在桌面同步设置提供「修改密码」表单）；进程收到 `SIGINT` / `SIGTERM` 时自动执行 `PRAGMA wal_checkpoint(TRUNCATE)` 落盘并安全关闭 SQLite，`Dockerfile` 运行阶段统一改为基于锁文件的 `npm ci --omit=dev` 确定性安装。
+- **`field_clocks` 按主键分批精准检索、`yjs_snapshots` 自动压缩、多代际密钥环与 1-GET 检查点快进**：将桌面端 `applyRemoteOpsInDb` 中原本每次拉取全表扫描 `field_clocks` 的逻辑收敛为按 `(entity_type, entity_id)` 复合主键前缀分批 B-Tree 检索（万卡规模下单条实时唤醒仅扫描约 10 行而非数十万行）；启用 Schema v5 `yjs_snapshots` 自动合并机制，单卡增量更新超过 64 条时自动经 `Y.mergeUpdates` 压实为快照并清理旧增量；`e2ee.ts` 与 WebDAV / S3 客户端新增多代际密钥环（`VaultKeyring`）支持，轮换端到端加密口令后仍可无缝解密历史批次与历史 HMAC 附件；新增非破坏性远端检查点汇总（`cure-vault-v1/checkpoints/latest.json`），新设备接入长周期大文库时可通过 1 次 `GET` 快进历史批次。
+- **安全无引用附件垃圾回收（`orphanBlobGc.ts`、`cure gc`）与局域网桥接对齐**：新增默认只读预览（`dryRun: true`）的本地 CAS 孤立附件清理器，交叉扫描活跃文献、卡片、批注、待发队列 `sync_outbox`、`staged_remote_fields` 及流式分块扫描 `<vaultDir>/history/*.jsonl` 全部 50 版本历史后再识别可释放附件（桌面「设置 -> 本地文库与数据存储」与命令行 `cure gc [--apply]` 同步提供）；局域网扫码桥接 `/api/mobile/snapshot` 补齐 `annotations` 与 `sources.{contentMd, contentHtml}`（完整透传 `.bib` 题录元数据与剪藏正文），并在局域网改卡时同步记录桌面 50 版本卡片历史与读取 `yjs_snapshots`。
+
+### 全局知识图谱（`Ctrl+5`）、白板重命名/删除与撤销保护、矢量 `.svg`/`.png` 与离屏原生 `.pdf`/`.bib` 导出
+- **交互式全局与两跳局部知识图谱（`packages/core/knowledge-graph.ts`、`components/graph/GraphView.tsx`）**：新增第五种核心工作区视图「图谱」（快捷键 `Ctrl/Cmd + 5`），基于 60fps Canvas2D 确定性布局实时绘制跨白板知识网络，完整融合 `[[双链]]`、`![[实时嵌入]]`、子白板嵌套、`[@citekey]` 文献溯源与 `#父标签/子标签` 五类关系边；支持切换「全库图谱」与当前焦点「两跳邻域图谱」，提供「卡片 / 文献 / 标签 / 孤立卡」过滤芯片、悬停邻域聚光灯、单击直跳以及在分屏模式下直接将图谱节点拖入白板落笺。
+- **白板重命名/删除闭环、全操作撤销保护与键盘空间导航**：顶栏白板标签与侧栏白板列表新增双击原位重命名及右键菜单删除（含子白板引用提醒与 `undoStack` 一键撤销）；为删除分组（`removeFolios`）、删除与编辑连线（`removeThread` / `updateThread`）补齐完整撤销栈事务，为卡片库彻底删除卡片（`deleteLeafCompletely`）新增二次确认与可撤销恢复提示，并在卡片详情抽屉新增「嵌入引用」（`incomingTransclusions`）反链列表；白板画布补齐 `Ctrl/Cmd + A` 全选、方向键 / `Shift + 方向键`（`1px` / `20px`）精准微调、`Alt + 方向键` 空间近邻焦点跳转与 `Enter` 直接进入正文编辑或下钻子白板。
+- **纯矢量白板 `.svg` / `2x .png` 海报导出、BibTeX `.bib` 题录导出与离屏原生 `.pdf` 打印修复**：白板工具栏新增一键导出当前画布为纯矢量 `.svg`、`2x` 高清 `.png` 或 `.canvas`（完整保留分组框、卡片排版、带弯折控制点与语义关系标签的曲线箭头及手写墨迹）；书摘库与连续笔记导出菜单新增导出全库或当前文稿引用子集的标准 `.bib` 题录文件（与 `parseBibTeX` 1:1 往返兼容）；修复原「打印 / 导出 PDF」直接截取主窗口导致误印设置弹窗遮罩的问题——现统一将含原生 W3C `<math>` MathML 矢量公式、页边旁注与汇总参考文献的印刷级 HTML 送入禁用脚本（`javascript: false` + `default-src 'none'` CSP）的隐藏离屏窗口生成原生可检索 `.pdf`。
+
+### 本地 AI 助手流式响应、静态前缀缓存与文献页码溯源
+- **修复 AI / 本地桥接写入分脑并冻结静态系统提示词前缀（`localBridge.ts`、`aiRunner.ts`）**：修复 `localBridge.ts` 新建与更新卡片时清空或遗漏 `yjs_updates` 导致的跨端覆盖回退问题（统一追加因果学术 Yjs 增量并写入 `sync_outbox`）；将 `aiRunner.ts` 的 `system` 提示词冻结为 100% 字节稳定的静态前缀（动态当前白板上下文移至用户消息尾部），充分命中各家模型服务端的 KV Prefix Cache。
+- **文献全文工具调用、SSE 流式输出、实时中断与可点击引文芯片（`AssistantDrawer.tsx`）**：为内置工具集与本地 MCP 桥接新增 `search_sources`（检索 `source_fts` 全文与 `@citekey` 题录）和 `get_source_annotations`（读取文献高亮与页码批注），使 AI 回答可直接引用真实文献页码；前端抽屉升级支持 UTF-8 多分块 SSE 逐字流式渲染、流式途中随时生效的 `AbortController`「停止」按钮、面向低延迟任务的关闭深度思考（`disableThinking`）开关、「测试连接」延迟自检、真实解析的本机 CLI MCP 入口路径，以及将回复中的 `[[卡片#小节]]` 与 `[@citekey, p. N]` 安全渲染为可一键跳转卡片或 PDF 页码的交互芯片。
+
+### Android 端引文无损、短卡翻转与输入法修复、触控语音播放器与安全缓存管理
+- **手机端文献与 `[@citekey]` 完整对齐及离线全文阅读（`apps/mobile`）**：统一移动端 `MobileSource` 与 `@cure/core` `Source` 数据结构（完整保留 `contentHtml` 中的 `.bib` 元数据与 `contentMd` 剪藏/文档全文），在移动端 `DocumentReaderSheet` 支持无网直接阅读完整剪藏与题录摘要；修复移动端编辑器保存含下划线或页码的 `[@citekey, p. N]` 时被转义为 `\[...\]` 的问题，补齐软键盘上方 `@` / `[@` / 多篇合引补全芯片、正文引用点击跳页以及「导出长文」自动编译 `GB/T 7714` / `APA 7` `参考文献`。
+- **短卡背面翻转自适应、按会话历史检查点与中文拼音输入法防抖**：修复单行短卡片翻转至背面时高度被锁定在约 `64px` 导致操作控件被裁切的问题（翻转后自适应展开至完整操作高度）；将编辑器 `900ms` 自动落盘与历史版本记录解耦（改为打开基线、每 `60s` 与关闭/退后台时建立版本检查点，不再 1 分钟刷满 30 条历史，并在编辑途中收到远端并发更新时自动留存 `'sync-conflict'` 保护）；在 `RichMobileEditor` 与行内补全中增加 `!editor.view.composing` 拼音组合态守卫，消除中文输入法选词过程中的重排卡顿。
+- **自定义触控语音速记播放器、跨模式安全缓存清理、手机子白板管理与全库检索**：为离线语音速记持久化精确录音时长并替换为 `MobileAudioPlayer`（`>= 44px` 触控热区、兼容 WebM 无时长头的拖动进度条与 `1x / 1.5x / 2x` 倍速切换）；在自建同步服、WebDAV 与 S3 面板统一接入「离线附件存储管理」（按类别统计体积并提供安全清理，严格锁定任何尚未完成远端上传的本地附件）；补齐手机端「新建子白板」、「移至其他白板」、白板重命名/删除及底部横幅一键「撤销」，将手机全局检索扩展至卡片、文献与批注三类语料（支持 `<mark>` 高亮与分类筛选），并在空间全景视图补齐连线弯折控制点与语义关系标签渲染（签名 `Cure-Android-0.6.0.apk` 体积 **`4.96 MB`**，首屏入口脚本 `72.49 kB`）。
+- **数据兼容性**：100% 向后兼容本地 SQLite（Schema v5）、既有四套同步通道远端文库（含旧代际 E2EE 密文与无检查点目录）及 `v0.2.1`～`v0.5.0` `.curebak` 备份包，直接覆盖安装即可平滑升级。
 
 ## [0.5.0] - 2026-12-28
 

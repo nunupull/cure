@@ -1,20 +1,26 @@
 /**
  * BYOK / local-model OpenAI-compatible AI runner backed by `@cure/core`'s
- * unified `defineOperation` registry and `AgentBudget` hard circuit breaker.
+ * unified `defineOperation` registry, `localBridge` literature tools,
+ * static Prefix-Cache system prompt, SSE token streaming, and `AgentBudget`.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { safeStorage } from 'electron';
+import { AgentBudget, BudgetExceededError } from '@cure/core';
 import {
-  AgentBudget,
-  BudgetExceededError,
-  CURE_OPERATIONS_MAP,
-  invokeOperation,
-  operationsToOpenAiTools,
-  type OperationAdapter
-} from '@cure/core';
-import type { AiConfigPayload, AiRunResult, AiToolStepLog } from '../shared/ipc';
+  getExtendedOpenAiTools,
+  getExtendedOperationKind,
+  invokeExtendedOperation,
+  type ExtendedMainOperationAdapter
+} from './localBridge';
+import type {
+  AiConfigPayload,
+  AiConnectionTestResult,
+  AiRunResult,
+  AiStreamEventPayload,
+  AiToolStepLog
+} from '../shared/ipc';
 
 export const DEFAULT_AI_CONFIG: AiConfigPayload = {
   baseUrl: 'http://127.0.0.1:11434/v1',
@@ -23,8 +29,20 @@ export const DEFAULT_AI_CONFIG: AiConfigPayload = {
   apiKey: '',
   maxSteps: 8,
   maxTotalTokens: 32_000,
-  maxWriteOps: 12
+  maxWriteOps: 12,
+  disableThinking: false
 };
+
+/**
+ * 100% static, byte-stable system prompt across all desks, turns, and sessions
+ * to maximize server-side KV Prefix Cache hit rates (`ENGINEERING_CONSTITUTION.md` §3.2).
+ */
+export const STATIC_CURE_AI_SYSTEM_PROMPT = [
+  '你是 Cure 知识工作台的内置研究与写作助手。Cure 采用「无限白板（二维卡片）⇄ 笔记（连续文档）⇄ 脑图 ⇄ 书摘文献库」一体化模型。',
+  '请按需调用工具检索和读写白板卡片（search_leaves / get_leaf / read_manuscript / create_leaf / update_leaf）以及书摘文献与批注（list_sources / search_sources / get_source_annotations）。',
+  '引用文库中的既有卡片时请使用 [[卡片标题]] 双链语法；引用书摘中的 PDF 或学术文献时请标注 [@citekey, p. 页码]（若无页码则写 [@citekey]），确保每一处事实均有据可查。',
+  '由你创建的卡片会自动标记为 AI 生成。回答请简洁、准确、使用中文。'
+].join('\n');
 
 export function loadAiConfigFile(userDataPath: string): AiConfigPayload {
   const file = path.join(userDataPath, 'cure-ai-config.bin');
@@ -41,7 +59,8 @@ export function loadAiConfigFile(userDataPath: string): AiConfigPayload {
       apiKey: String(parsed.apiKey ?? ''),
       maxSteps: Math.max(1, Math.min(30, Number(parsed.maxSteps) || 8)),
       maxTotalTokens: Math.max(500, Math.min(500_000, Number(parsed.maxTotalTokens) || 32_000)),
-      maxWriteOps: Math.max(0, Math.min(100, Number.isFinite(rawMaxWriteOps) ? rawMaxWriteOps : 12))
+      maxWriteOps: Math.max(0, Math.min(100, Number.isFinite(rawMaxWriteOps) ? rawMaxWriteOps : 12)),
+      disableThinking: Boolean(parsed.disableThinking)
     };
   } catch {
     return { ...DEFAULT_AI_CONFIG };
@@ -58,20 +77,27 @@ export function saveAiConfigFile(userDataPath: string, cfg: AiConfigPayload): vo
     apiKey: cfg.apiKey ?? '',
     maxSteps: Math.max(1, Math.min(30, Number(cfg.maxSteps) || 8)),
     maxTotalTokens: Math.max(500, Math.min(500_000, Number(cfg.maxTotalTokens) || 32_000)),
-    maxWriteOps: Math.max(0, Math.min(100, Number.isFinite(rawMaxWriteOps) ? rawMaxWriteOps : 12))
+    maxWriteOps: Math.max(0, Math.min(100, Number.isFinite(rawMaxWriteOps) ? rawMaxWriteOps : 12)),
+    disableThinking: Boolean(cfg.disableThinking)
   });
   const payload = safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(raw) : Buffer.from(raw, 'utf8');
   fs.writeFileSync(file, payload, { mode: 0o600 });
+}
+
+interface ToolCallEntry {
+  id: string;
+  type: 'function';
+  function: { name: string; arguments: string };
 }
 
 interface ChatMsg {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string | null;
   tool_call_id?: string;
-  tool_calls?: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>;
+  tool_calls?: ToolCallEntry[];
 }
 
-function isLocalEndpoint(urlStr: string): boolean {
+export function isLocalAiEndpoint(urlStr: string): boolean {
   try {
     const u = new URL(urlStr);
     return u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '::1' || u.hostname === '[::1]';
@@ -80,14 +106,277 @@ function isLocalEndpoint(urlStr: string): boolean {
   }
 }
 
+export function buildThinkingDisableFields(baseUrl: string, model: string): Record<string, unknown> {
+  const lowerUrl = baseUrl.toLowerCase();
+  const lowerModel = model.toLowerCase();
+  if (lowerUrl.includes('openrouter.ai')) {
+    return { reasoning: { effort: 'none', exclude: true } };
+  }
+  if (isLocalAiEndpoint(baseUrl) || /qwen3|qwq|deepseek-r1/i.test(lowerModel)) {
+    return { think: false, chat_template_kwargs: { enable_thinking: false } };
+  }
+  if (/^(?:o[134]|gpt-5)/i.test(lowerModel) || lowerUrl.includes('generativelanguage.googleapis.com')) {
+    return { reasoning_effort: 'low' };
+  }
+  return { enable_thinking: false };
+}
+
+function linkAbortSignals(externalSignal: AbortSignal | undefined, timeoutMs: number): {
+  signal: AbortSignal;
+  cleanup: () => void;
+  wasExternallyAborted: () => boolean;
+} {
+  const ctrl = new AbortController();
+  let externalAborted = Boolean(externalSignal?.aborted);
+  if (externalAborted) ctrl.abort();
+  const onExternalAbort = (): void => {
+    externalAborted = true;
+    ctrl.abort();
+  };
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  return {
+    signal: ctrl.signal,
+    wasExternallyAborted: () => externalAborted || Boolean(externalSignal?.aborted),
+    cleanup: () => {
+      clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+    }
+  };
+}
+
+async function consumeChatCompletionResponse(
+  resp: Response,
+  requestId: string,
+  signal: AbortSignal,
+  onStreamEvent?: (ev: AiStreamEventPayload) => void
+): Promise<{
+  content: string;
+  toolCalls: ToolCallEntry[];
+  promptTokens: number;
+  completionTokens: number;
+}> {
+  if (signal.aborted) {
+    const err = new Error('The operation was aborted');
+    err.name = 'AbortError';
+    throw err;
+  }
+  const ctype = (resp.headers.get('content-type') ?? '').toLowerCase();
+  if (!ctype.includes('text/event-stream') || !resp.body) {
+    const data = (await resp.json()) as {
+      choices?: Array<{ message?: ChatMsg }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
+    };
+    if (signal.aborted) {
+      const err = new Error('The operation was aborted');
+      err.name = 'AbortError';
+      throw err;
+    }
+    const msg = data.choices?.[0]?.message;
+    const text = msg?.content ?? '';
+    if (text && onStreamEvent) onStreamEvent({ requestId, type: 'delta', delta: text });
+    return {
+      content: text,
+      toolCalls: msg?.tool_calls ?? [],
+      promptTokens: data.usage?.prompt_tokens ?? 0,
+      completionTokens: data.usage?.completion_tokens ?? 0
+    };
+  }
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let content = '';
+  let promptTokens = 0;
+  let completionTokens = 0;
+  const toolCallByIndex = new Map<number, ToolCallEntry>();
+
+  let rejectOnAbort: ((reason?: unknown) => void) | null = null;
+  const onAbort = (): void => {
+    void reader.cancel().catch(() => {});
+    const err = new Error('The operation was aborted');
+    err.name = 'AbortError';
+    rejectOnAbort?.(err);
+  };
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    rejectOnAbort = reject;
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  });
+
+  const handleSseLine = (rawLine: string): void => {
+    if (signal.aborted) return;
+    const line = rawLine.trim();
+    if (!line.startsWith('data:')) return;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === '[DONE]') return;
+    let parsed: {
+      choices?: Array<{
+        delta?: {
+          content?: string | null;
+          tool_calls?: Array<{
+            index?: number;
+            id?: string;
+            function?: { name?: string; arguments?: string };
+          }>;
+        };
+      }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
+    };
+    try {
+      parsed = JSON.parse(payload);
+    } catch {
+      return;
+    }
+    if (parsed.usage) {
+      promptTokens = parsed.usage.prompt_tokens ?? promptTokens;
+      completionTokens = parsed.usage.completion_tokens ?? completionTokens;
+    }
+    const delta = parsed.choices?.[0]?.delta;
+    if (!delta) return;
+    if (typeof delta.content === 'string' && delta.content.length > 0) {
+      content += delta.content;
+      onStreamEvent?.({ requestId, type: 'delta', delta: delta.content });
+    }
+    for (const tc of delta.tool_calls ?? []) {
+      const idx = typeof tc.index === 'number' ? tc.index : 0;
+      const cur = toolCallByIndex.get(idx) ?? {
+        id: tc.id || `call_${idx}`,
+        type: 'function' as const,
+        function: { name: '', arguments: '' }
+      };
+      if (tc.id) cur.id = tc.id;
+      if (tc.function?.name) cur.function.name += tc.function.name;
+      if (tc.function?.arguments) cur.function.arguments += tc.function.arguments;
+      toolCallByIndex.set(idx, cur);
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await Promise.race([reader.read(), abortPromise]);
+      if (signal.aborted) {
+        const err = new Error('The operation was aborted');
+        err.name = 'AbortError';
+        throw err;
+      }
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nl = buffer.indexOf('\n');
+      while (nl >= 0) {
+        handleSseLine(buffer.slice(0, nl));
+        buffer = buffer.slice(nl + 1);
+        nl = buffer.indexOf('\n');
+        if (signal.aborted) {
+          const err = new Error('The operation was aborted');
+          err.name = 'AbortError';
+          throw err;
+        }
+      }
+    }
+    if (!signal.aborted) {
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        for (const l of buffer.split('\n')) handleSseLine(l);
+      }
+    }
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+    try { reader.releaseLock(); } catch {}
+  }
+
+  const toolCalls = [...toolCallByIndex.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, v]) => v)
+    .filter((v) => v.function.name.length > 0);
+  return { content, toolCalls, promptTokens, completionTokens };
+}
+
+export async function testAiConnection(
+  config: AiConfigPayload,
+  fetchImpl: typeof fetch = fetch
+): Promise<AiConnectionTestResult> {
+  const started = Date.now();
+  const base = config.baseUrl.trim().replace(/\/+$/, '');
+  if (!base || !/^https?:\/\//i.test(base)) {
+    return { ok: false, latencyMs: 0, message: '请输入以 http:// 或 https:// 开头的模型接口地址' };
+  }
+  if (!config.apiKey.trim() && !isLocalAiEndpoint(base)) {
+    return { ok: false, latencyMs: 0, message: '远端模型服务需要先填写 API Key' };
+  }
+  const headers: Record<string, string> = {
+    ...(config.apiKey.trim() ? { Authorization: `Bearer ${config.apiKey.trim()}` } : {})
+  };
+  const { signal, cleanup } = linkAbortSignals(undefined, 12_000);
+  try {
+    const modelsRes = await fetchImpl(`${base}/models`, { method: 'GET', headers, signal });
+    const latencyMs = Math.max(1, Date.now() - started);
+    if (modelsRes.ok) {
+      const json = (await modelsRes.json().catch(() => ({}))) as { data?: Array<{ id?: string }> };
+      const ids = (json.data ?? []).map((m) => String(m.id ?? '')).filter(Boolean);
+      const wanted = config.model.trim();
+      const hit = !wanted || ids.length === 0 || ids.some((id) => id === wanted || id.includes(wanted));
+      return {
+        ok: true,
+        latencyMs,
+        message: hit
+          ? `连接正常（${latencyMs} ms，模型 ${wanted || '默认'} 就绪）`
+          : `接口连通（${latencyMs} ms），但服务端模型列表中未见「${wanted}」，请核对模型名称`
+      };
+    }
+    if (modelsRes.status === 401 || modelsRes.status === 403) {
+      return { ok: false, latencyMs, message: `鉴权未通过（HTTP ${modelsRes.status}），请检查 API Key` };
+    }
+    const probeRes = await fetchImpl(`${base}/chat/completions`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: config.model.trim() || DEFAULT_AI_CONFIG.model,
+        messages: [{ role: 'user', content: 'ping' }],
+        max_tokens: 1
+      }),
+      signal
+    });
+    const probeLatency = Math.max(1, Date.now() - started);
+    if (probeRes.ok) {
+      return { ok: true, latencyMs: probeLatency, message: `连接正常（${probeLatency} ms，模型响应就绪）` };
+    }
+    const errText = (await probeRes.text().catch(() => '')).slice(0, 140);
+    return { ok: false, latencyMs: probeLatency, message: `模型接口返回 HTTP ${probeRes.status}：${errText}` };
+  } catch (err) {
+    const latencyMs = Math.max(1, Date.now() - started);
+    return {
+      ok: false,
+      latencyMs,
+      message: `无法连接到 ${base}：${err instanceof Error ? err.message : String(err)}`
+    };
+  } finally {
+    cleanup();
+  }
+}
+
 export async function runAiAgent(params: {
   config: AiConfigPayload;
-  adapter: OperationAdapter;
+  adapter: ExtendedMainOperationAdapter;
   prompt: string;
   activeDeskId: string | null;
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+  requestId?: string;
+  signal?: AbortSignal;
+  onStreamEvent?: (ev: AiStreamEventPayload) => void;
+  fetchImpl?: typeof fetch;
 }): Promise<AiRunResult> {
-  const { config, adapter, prompt, activeDeskId, history = [] } = params;
+  const {
+    config,
+    adapter,
+    prompt,
+    activeDeskId,
+    history = [],
+    requestId = 'ai-req',
+    signal: externalSignal,
+    onStreamEvent,
+    fetchImpl = fetch
+  } = params;
   const budget = new AgentBudget({
     maxSteps: config.maxSteps,
     maxTotalTokens: config.maxTotalTokens,
@@ -95,8 +384,9 @@ export async function runAiAgent(params: {
     maxDurationMs: 120_000
   });
   const steps: AiToolStepLog[] = [];
+  let latestPartialReply = '';
 
-  if (!config.apiKey.trim() && !isLocalEndpoint(config.baseUrl)) {
+  if (!config.apiKey.trim() && !isLocalAiEndpoint(config.baseUrl)) {
     return {
       ok: false,
       reply: '',
@@ -107,86 +397,123 @@ export async function runAiAgent(params: {
   }
 
   const endpoint = `${config.baseUrl.replace(/\/+$/, '')}/chat/completions`;
-  const tools = operationsToOpenAiTools();
+  const tools = getExtendedOpenAiTools();
+  const deskContextTail = activeDeskId
+    ? `[当前上下文：活动白板 ID = ${activeDeskId}]`
+    : '[当前上下文：当前未指定活动白板，可先调用 list_desks]';
   const messages: ChatMsg[] = [
-    {
-      role: 'system',
-      content: [
-        '你是 Cure 知识工作台的内置研究与写作助手。Cure 采用「无限白板（二维卡片）⇄ 笔记（连续文档）⇄ 脑图」一体化模型。',
-        activeDeskId ? `当前用户正在查看的白板 ID 为：${activeDeskId}。` : '当前未指定活动白板，可先调用 list_desks。',
-        '请按需调用工具读写卡片、笔记与交互卡片；创建卡片时会自动标记为 AI 生成。回答请简洁、准确、使用中文。'
-      ].join('\n')
-    },
+    { role: 'system', content: STATIC_CURE_AI_SYSTEM_PROMPT },
     ...history.slice(-8).map((m) => ({ role: m.role, content: m.content })),
-    { role: 'user', content: prompt }
+    { role: 'user', content: `${prompt}\n\n${deskContextTail}` }
   ];
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(config.apiKey.trim() ? { Authorization: `Bearer ${config.apiKey.trim()}` } : {})
+  };
+  let allowVendorThinkingFields = Boolean(config.disableThinking);
 
   try {
     while (true) {
+      if (externalSignal?.aborted) {
+        return {
+          ok: false,
+          aborted: true,
+          reply: latestPartialReply,
+          error: '已停止生成',
+          steps,
+          budget: budget.snapshot()
+        };
+      }
       budget.consumeStep();
       const stepNum = budget.snapshot().steps;
 
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 45_000);
-      let resp: Response;
+      const linked = linkAbortSignals(externalSignal, 60_000);
+      let parsedTurn: Awaited<ReturnType<typeof consumeChatCompletionResponse>>;
       try {
-        resp = await fetch(endpoint, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(config.apiKey.trim() ? { Authorization: `Bearer ${config.apiKey.trim()}` } : {})
-          },
-          body: JSON.stringify({
-            model: config.model,
-            messages,
-            tools,
-            tool_choice: 'auto',
-            temperature: 0.3
-          }),
-          signal: controller.signal
-        });
-      } finally {
-        clearTimeout(timer);
-      }
-
-      if (!resp.ok) {
-        const errText = (await resp.text()).slice(0, 400);
-        return {
-          ok: false,
-          reply: '',
-          error: `模型接口返回 HTTP ${resp.status}：${errText}`,
-          steps,
-          budget: budget.snapshot()
+        const sendCompletionRequest = async (includeThinkingFields: boolean): Promise<Response> => {
+          const extra = includeThinkingFields ? buildThinkingDisableFields(config.baseUrl, config.model) : {};
+          return fetchImpl(endpoint, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              model: config.model,
+              messages,
+              tools,
+              tool_choice: 'auto',
+              temperature: 0.3,
+              stream: true,
+              ...extra
+            }),
+            signal: linked.signal
+          });
         };
+
+        let resp = await sendCompletionRequest(allowVendorThinkingFields);
+        if (!resp.ok && resp.status === 400 && allowVendorThinkingFields) {
+          allowVendorThinkingFields = false;
+          resp = await sendCompletionRequest(false);
+        }
+
+        if (!resp.ok) {
+          const errText = (await resp.text()).slice(0, 400);
+          return {
+            ok: false,
+            reply: latestPartialReply,
+            error: `模型接口返回 HTTP ${resp.status}：${errText}`,
+            steps,
+            budget: budget.snapshot()
+          };
+        }
+
+        latestPartialReply = '';
+        parsedTurn = await consumeChatCompletionResponse(resp, requestId, linked.signal, (ev) => {
+          if (ev.type === 'delta' && ev.delta) latestPartialReply += ev.delta;
+          onStreamEvent?.(ev);
+        });
+      } catch (err) {
+        if (linked.wasExternallyAborted()) {
+          const abortErr = new Error('已停止生成');
+          abortErr.name = 'UserAbortError';
+          throw abortErr;
+        }
+        throw err;
+      } finally {
+        linked.cleanup();
       }
 
-      const data = (await resp.json()) as {
-        choices?: Array<{ message?: ChatMsg }>;
-        usage?: { prompt_tokens?: number; completion_tokens?: number };
-      };
-      if (data.usage) {
-        budget.recordTokens(data.usage.prompt_tokens ?? 0, data.usage.completion_tokens ?? 0);
-      }
-      const msg = data.choices?.[0]?.message;
-      if (!msg) {
-        return { ok: false, reply: '', error: '模型返回了空响应', steps, budget: budget.snapshot() };
+      if (parsedTurn.promptTokens > 0 || parsedTurn.completionTokens > 0) {
+        budget.recordTokens(parsedTurn.promptTokens, parsedTurn.completionTokens);
       }
 
-      const calls = msg.tool_calls ?? [];
-      if (calls.length === 0) {
+      if (parsedTurn.toolCalls.length === 0) {
         return {
           ok: true,
-          reply: (msg.content ?? '').trim() || '（模型未返回正文）',
+          reply: parsedTurn.content.trim() || '（模型未返回正文）',
           steps,
           budget: budget.snapshot()
         };
       }
 
-      messages.push({ role: 'assistant', content: msg.content ?? null, tool_calls: calls });
+      messages.push({
+        role: 'assistant',
+        content: parsedTurn.content || null,
+        tool_calls: parsedTurn.toolCalls
+      });
 
-      for (const call of calls) {
+      for (const call of parsedTurn.toolCalls) {
+        if (externalSignal?.aborted) {
+          return {
+            ok: false,
+            aborted: true,
+            reply: latestPartialReply,
+            error: '已停止生成',
+            steps,
+            budget: budget.snapshot()
+          };
+        }
         const name = call.function.name;
-        const op = CURE_OPERATIONS_MAP.get(name);
+        const kind = getExtendedOperationKind(name);
         let args: unknown = {};
         try {
           args = call.function.arguments ? JSON.parse(call.function.arguments) : {};
@@ -194,50 +521,57 @@ export async function runAiAgent(params: {
           args = {};
         }
         try {
-          const result = await invokeOperation(name, args, { actor: 'ai', adapter }, budget);
-          // Avoid dumping multi-megabyte screenshot PNG into text context
+          const result = await invokeExtendedOperation(name, args, { actor: 'ai', adapter }, budget);
           const safeResult =
             name === 'capture_desk_screenshot' && result && typeof result === 'object' && 'base64' in result
               ? { available: true, mime: 'image/png', bytes: String((result as { base64?: string }).base64 ?? '').length }
               : result;
           const serialized = JSON.stringify(safeResult);
-          steps.push({
+          const stepLog: AiToolStepLog = {
             step: stepNum,
             tool: name,
             argsPreview: JSON.stringify(args).slice(0, 120),
             resultPreview: serialized.slice(0, 180),
-            kind: op?.kind ?? 'read',
+            kind,
             ok: true
-          });
+          };
+          steps.push(stepLog);
+          onStreamEvent?.({ requestId, type: 'step', step: stepLog });
           messages.push({ role: 'tool', tool_call_id: call.id, content: serialized.slice(0, 12_000) });
         } catch (err) {
           if (err instanceof BudgetExceededError) throw err;
           const errMsg = err instanceof Error ? err.message : String(err);
-          steps.push({
+          const stepLog: AiToolStepLog = {
             step: stepNum,
             tool: name,
             argsPreview: JSON.stringify(args).slice(0, 120),
             resultPreview: errMsg.slice(0, 180),
-            kind: op?.kind ?? 'read',
+            kind,
             ok: false
-          });
+          };
+          steps.push(stepLog);
+          onStreamEvent?.({ requestId, type: 'step', step: stepLog });
           messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ error: errMsg }) });
         }
       }
     }
   } catch (err) {
-    if (err instanceof BudgetExceededError) {
+    if (err instanceof Error && (err.name === 'UserAbortError' || externalSignal?.aborted)) {
       return {
         ok: false,
-        reply: '',
-        error: err.message,
+        aborted: true,
+        reply: latestPartialReply,
+        error: '已停止生成',
         steps,
-        budget: err.snapshot
+        budget: budget.snapshot()
       };
+    }
+    if (err instanceof BudgetExceededError) {
+      return { ok: false, reply: latestPartialReply, error: err.message, steps, budget: err.snapshot };
     }
     return {
       ok: false,
-      reply: '',
+      reply: latestPartialReply,
       error: err instanceof Error ? err.message : String(err),
       steps,
       budget: budget.snapshot()

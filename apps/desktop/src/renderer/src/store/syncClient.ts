@@ -386,6 +386,26 @@ class SyncController {
     if (useVaultStore.getState().meta?.deviceId === deviceId) await this.signOut();
   }
 
+  async changeServerPassword(params: { currentPassword: string; newPassword: string }): Promise<void> {
+    if (!this.session) throw new Error('未登录同步服务器');
+    if (params.newPassword.length < 8) throw new Error('新登录密码至少需要 8 个字符');
+    const gen = this.sessionGen;
+    const res = await this.authedFetch('/v1/auth/password', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentPassword: params.currentPassword, newPassword: params.newPassword })
+    });
+    const data = (await res.json().catch(() => ({}))) as { accessToken?: string; refreshToken?: string; error?: string };
+    if (!res.ok) {
+      if (data.error === 'invalid_current_password') throw new Error('当前登录密码不正确');
+      if (res.status === 429) throw new Error('尝试次数过多，请稍后再试');
+      throw new Error(data.error ?? `修改密码失败 (${res.status})`);
+    }
+    if (gen === this.sessionGen && this.session && data.accessToken && data.refreshToken) {
+      this.session = { ...this.session, accessToken: data.accessToken, refreshToken: data.refreshToken };
+      await desktopApi.saveSyncSession(JSON.stringify(this.session));
+    }
+  }
+
   private async refreshAccessToken(expectedGen: number): Promise<boolean> {
     if (!this.session || expectedGen !== this.sessionGen) return false;
     if (this.refreshPromise) return this.refreshPromise;

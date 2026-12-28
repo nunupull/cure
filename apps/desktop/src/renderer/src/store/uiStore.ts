@@ -4,7 +4,7 @@ import { desktopApi } from './api';
 
 export type DeskTool = 'select' | 'grab' | 'leaf' | 'widget' | 'folio' | 'thread-ref' | 'thread-spine' | 'ink' | 'eraser';
 export type PrimaryPage = 'desk' | 'daybook' | 'library' | 'ledger' | 'reading';
-export type OptionalModuleId = 'reading' | 'daybook' | 'ledger' | 'mindmap' | 'widget' | 'ink';
+export type OptionalModuleId = 'reading' | 'daybook' | 'ledger' | 'mindmap' | 'graph' | 'widget' | 'ink';
 export type OptionalModules = Record<OptionalModuleId, boolean>;
 
 export interface OpenTab {
@@ -127,6 +127,7 @@ const DEFAULT_MODULES: OptionalModules = {
   daybook: false,
   ledger: false,
   mindmap: false,
+  graph: true,
   widget: false,
   ink: false
 };
@@ -141,6 +142,7 @@ function readInitialModules(): OptionalModules {
       daybook: parsed.daybook === true,
       ledger: parsed.ledger === true,
       mindmap: parsed.mindmap === true,
+      graph: typeof parsed.graph === 'boolean' ? parsed.graph : DEFAULT_MODULES.graph,
       widget: parsed.widget === true,
       ink: parsed.ink === true
     };

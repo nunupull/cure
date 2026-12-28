@@ -449,38 +449,26 @@ function createWebFallbackApi(): CureDesktopApi {
       URL.revokeObjectURL(url);
       return { saved: true, filePath: suggestedName };
     },
-    pickAndImportTextFile: async ({ filters }) => {
-      return new Promise<{ filename: string; content: string } | null>((resolve, reject) => {
+    pickAndImportTextFile: async ({ filters }) =>
+      new Promise<{ filename: string; content: string } | null>((resolve, reject) => {
         const input = document.createElement('input');
         input.type = 'file';
-        input.accept = filters
-          .flatMap((f) => f.extensions)
-          .map((ext) => `.${ext.replace(/^\.+/, '')}`)
-          .join(',');
+        input.accept = filters.flatMap((f) => f.extensions).map((ext) => `.${ext.replace(/^\.+/, '')}`).join(',');
         input.onchange = async () => {
           const file = input.files?.[0];
-          if (!file) {
-            resolve(null);
-            return;
-          }
-          if (file.size > 5 * 1024 * 1024) {
-            reject(new Error('导入文件体积超过 5 MiB 上限'));
-            return;
-          }
-          try {
-            resolve({ filename: file.name, content: await file.text() });
-          } catch (err) {
-            reject(err);
-          }
+          if (!file) { resolve(null); return; }
+          if (file.size > 5 * 1024 * 1024) { reject(new Error('导入文件体积超过 5 MiB 上限')); return; }
+          try { resolve({ filename: file.name, content: await file.text() }); } catch (err) { reject(err); }
         };
         input.oncancel = () => resolve(null);
         input.click();
-      });
-    },
-    exportPdf: async () => {
-      window.print();
-      return { saved: true };
-    },
+      }),
+    exportPdf: async () => { window.print(); return { saved: true }; },
+    exportManuscriptPdf: undefined as unknown as CureDesktopApi['exportManuscriptPdf'],
+    gcOrphanBlobs: async (params) => ({
+      dryRun: params?.dryRun !== false, pendingOutboxCount: 0, scannedBlobFiles: 0,
+      referencedBlobCount: 0, orphanCount: 0, reclaimableBytes: 0, deletedCount: 0, reclaimedBytes: 0, orphans: []
+    }),
     pickAndImportPdf: async () => {
       return new Promise<BlobMeta | null>((resolve) => {
         const input = document.createElement('input');
@@ -746,9 +734,12 @@ function createWebFallbackApi(): CureDesktopApi {
       } catch {}
       return {
         baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b', embeddingModel: '', apiKey: '',
-        maxSteps: 8, maxTotalTokens: 32000, maxWriteOps: 12
+        maxSteps: 8, maxTotalTokens: 32000, maxWriteOps: 12, disableThinking: false
       };
     },
+    testAiConnection: async () => ({
+      ok: false, latencyMs: 0, message: '浏览器预览模式暂不支持直接测试模型连接，请在 Cure 桌面端使用。'
+    }),
     runAiPrompt: async () => ({
       ok: false, reply: '', error: '浏览器预览模式暂不支持直接调用 AI 接口，请在 Cure 桌面端使用 AI 助手。', steps: [],
       budget: {
@@ -756,6 +747,8 @@ function createWebFallbackApi(): CureDesktopApi {
         limits: { maxSteps: 8, maxTotalTokens: 32000, maxWriteOps: 12, maxDurationMs: 90000 }
       }
     }),
+    cancelAiPrompt: async () => ({ canceled: false }),
+    onAiStream: () => () => {},
     getLocalBridgeInfo: async () => ({ running: false }),
     getMobileBridgeInfo: async () => ({ running: false, connectedClients: 0, mobileDistReady: false }),
     rotateMobileBridgeToken: async () => ({ running: false, connectedClients: 0, mobileDistReady: false }),

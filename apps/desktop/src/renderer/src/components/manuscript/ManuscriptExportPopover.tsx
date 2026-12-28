@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, Download, FileText, Globe, Loader2 } from 'lucide-react';
+import { BookOpen, ChevronDown, Download, FileText, Globe, Loader2, Printer } from 'lucide-react';
 import { toast } from 'sonner';
 import type { Annotation, CitationStyle, Leaf, ManuscriptProjection, Source } from '@cure/core';
 import { runManuscriptExport, type ManuscriptExportFormat } from './manuscriptClientExport';
@@ -12,10 +12,12 @@ interface ExportOption {
 }
 
 const EXPORT_OPTIONS: readonly ExportOption[] = [
+  { format: 'pdf', label: 'PDF 文稿', extLabel: '.pdf', icon: Printer },
   { format: 'docx', label: 'Word 文稿', extLabel: '.docx', icon: FileText },
   { format: 'html', label: '单文件网页', extLabel: '.html', icon: Globe },
   { format: 'zip', label: 'Markdown 图文包', extLabel: '.zip', icon: Download },
-  { format: 'md', label: '纯文本 Markdown', extLabel: '.md', icon: FileText }
+  { format: 'md', label: '纯文本 Markdown', extLabel: '.md', icon: FileText },
+  { format: 'bib', label: 'BibTeX 题录', extLabel: '.bib', icon: BookOpen }
 ];
 
 const CITATION_STYLES: ReadonlyArray<{ id: CitationStyle; label: string }> = [
@@ -113,7 +115,7 @@ export function ManuscriptExportPopover({
         <div
           role="menu"
           aria-label="导出笔记文稿"
-          className="cure-elevated cure-pop-in absolute top-full right-0 mt-1.5 w-60 min-w-[244px] rounded-[var(--radius-md)] py-1.5"
+          className="cure-elevated cure-pop-in absolute top-full right-0 mt-1.5 w-64 min-w-[256px] rounded-[var(--radius-md)] py-1.5"
           style={{ zIndex: 'var(--z-popover)' }}
         >
           <div className="mb-1 border-b border-[var(--hairline)] px-3 pb-1.5">

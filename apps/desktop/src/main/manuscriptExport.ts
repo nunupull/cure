@@ -2,7 +2,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { zipSync, type Zippable } from 'fflate';
-import { compileManuscriptCitations, expandMarkdownTransclusions, parseLeafAssetData, parseWikiLinkTarget, sanitizeFilename, shiftMarkdownHeadings, type Annotation, type BlobMeta, type CitationStyle, type CompiledBibliographyEntry, type Leaf, type ManuscriptAsideItem, type ManuscriptProjection, type Source } from '@cure/core';
+import katex from 'katex';
+import { buildSourceBibliographyIndex, compileManuscriptCitations, expandMarkdownTransclusions, parseLeafAssetData, parseWikiLinkTarget, sanitizeFilename, shiftMarkdownHeadings, type Annotation, type BlobMeta, type CitationStyle, type CompiledBibliographyEntry, type Leaf, type ManuscriptAsideItem, type ManuscriptProjection, type Source } from '@cure/core';
 import { resolveSafeChild } from './config';
 
 const DEFAULT_MAX_INLINE_IMAGE_BYTES = 8 * 1024 * 1024, DEFAULT_MAX_TOTAL_INLINE_BYTES = 32 * 1024 * 1024;
@@ -29,7 +30,7 @@ function sanitizeExternalHref(rawUrl: string | null | undefined): string | null 
   catch { return null; }
 }
 
-export function parseCureBlobRef(rawUrl: string): ParsedCureBlobRef | null {
+function parseCureBlobRefInternal(rawUrl: string): ParsedCureBlobRef | null {
   if (!rawUrl || typeof rawUrl !== 'string' || rawUrl.length > 2048) return null;
   let u: URL;
   try { u = new URL(rawUrl.trim()); } catch { return null; }
@@ -42,12 +43,9 @@ export function parseCureBlobRef(rawUrl: string): ParsedCureBlobRef | null {
     else return null;
   } catch { return null; }
   if (!candidate || candidate === '.' || candidate === '..' || !/^[A-Za-z0-9._-]{1,128}$/.test(candidate)) return null;
-  return {
-    blobId: candidate,
-    mimeHint: u.searchParams.get('type')?.split(';')[0]?.trim().toLowerCase() || null,
-    filenameHint: u.searchParams.get('filename')?.trim() || u.searchParams.get('name')?.trim() || null
-  };
+  return { blobId: candidate, mimeHint: u.searchParams.get('type')?.split(';')[0]?.trim().toLowerCase() || null, filenameHint: u.searchParams.get('filename')?.trim() || u.searchParams.get('name')?.trim() || null };
 }
+export const parseCureBlobRef = parseCureBlobRefInternal;
 
 interface ResolvedBlobImage { blobId: string; sha256Prefix: string; bytes: Uint8Array; ext: 'png' | 'jpg' | 'gif' | 'webp' | 'bmp' | 'svg'; mime: string; widthPx: number; heightPx: number; docxSupported: boolean; preferredFilename: string; }
 const MIME_HINT_MAP: Readonly<Record<string, { ext: ResolvedBlobImage['ext']; mime: string; docxSupported: boolean }>> = {
@@ -146,43 +144,24 @@ function formatCitationText(cit: ManuscriptExportCitation): string {
   if (typeof cit.page === 'number' && cit.page > 0) parts.push(`，第 ${cit.page} 页`);
   if (cit.quote?.trim()) parts.push(`：“${cit.quote.trim().replace(/\s+/g, ' ')}”`);
   const safeUrl = sanitizeExternalHref(cit.url);
-  if (safeUrl) parts.push(` ${safeUrl}`);
-  return parts.join('');
+  return (safeUrl ? [...parts, ` ${safeUrl}`] : parts).join('');
 }
-
-const toSyntheticLeaf = (id: string, title: string | undefined, contentMd: string): Leaf => ({
-  id, title: title ?? '', plainText: contentMd, contentMd, tags: [], status: 'note', sourceId: null, sourcePage: null,
-  sourceAnnotationId: null, daybookDate: null, createdBy: 'user', kind: 'note', widgetCode: '', widgetData: {}, createdAt: 0, updatedAt: 0, deletedAtHlc: null
-});
+const toSyntheticLeaf = (id: string, title: string | undefined, contentMd: string): Leaf => ({ id, title: title ?? '', plainText: contentMd, contentMd, tags: [], status: 'note', sourceId: null, sourcePage: null, sourceAnnotationId: null, daybookDate: null, createdBy: 'user', kind: 'note', widgetCode: '', widgetData: {}, createdAt: 0, updatedAt: 0, deletedAtHlc: null });
 const toFullSource = (s: Source | ManuscriptExportSourceInfo): Source => {
   const r = s as Partial<Source> & ManuscriptExportSourceInfo;
-  return {
-    id: r.id, kind: r.kind ?? (r.url ? 'web' : 'pdf'), title: r.title || '未命名文献', url: r.url ?? null, blobId: r.blobId ?? null,
-    contentMd: r.contentMd ?? '', contentHtml: r.contentHtml ?? '', excerpt: r.excerpt ?? '', pageCount: r.pageCount ?? 0, author: r.author ?? '',
-    siteName: r.siteName ?? '', createdAt: r.createdAt ?? 1_700_000_000_000, updatedAt: r.updatedAt ?? 1_700_000_000_000, deletedAtHlc: r.deletedAtHlc ?? null
-  };
+  return { id: r.id, kind: r.kind ?? (r.url ? 'web' : 'pdf'), title: r.title || '未命名文献', url: r.url ?? null, blobId: r.blobId ?? null, contentMd: r.contentMd ?? '', contentHtml: r.contentHtml ?? '', excerpt: r.excerpt ?? '', pageCount: r.pageCount ?? 0, author: r.author ?? '', siteName: r.siteName ?? '', createdAt: r.createdAt ?? 1_700_000_000_000, updatedAt: r.updatedAt ?? 1_700_000_000_000, deletedAtHlc: r.deletedAtHlc ?? null };
 };
 
-function normalizeExportInput(input: ManuscriptExportInput): {
-  title: string; sections: NormalizedSection[]; bibliography: CompiledBibliographyEntry[];
-  blobsMap: Map<string, ManuscriptExportBlobInfo>; zipMtime: Date;
-} {
-  const sourcesMap = toEntityMap(input.sources, 'id'), annotationsMap = toEntityMap(input.annotations, 'id');
-  const blobsMap = toEntityMap(input.blobs, 'blobId'), leavesMap = toEntityMap(input.leaves, 'id');
+function normalizeExportInput(input: ManuscriptExportInput): { title: string; sections: NormalizedSection[]; bibliography: CompiledBibliographyEntry[]; blobsMap: Map<string, ManuscriptExportBlobInfo>; zipMtime: Date } {
+  const sourcesMap = toEntityMap(input.sources, 'id'), annotationsMap = toEntityMap(input.annotations, 'id'), blobsMap = toEntityMap(input.blobs, 'blobId'), leavesMap = toEntityMap(input.leaves, 'id');
   const rawDate = input.exportedAt !== undefined ? (input.exportedAt instanceof Date ? input.exportedAt : new Date(input.exportedAt)) : null;
   const zipMtime = rawDate && !Number.isNaN(rawDate.getTime()) ? rawDate : DETERMINISTIC_ZIP_MTIME;
   const addSynthetic = (id: string, title: string | undefined, md: string): void => { if (!leavesMap.has(id)) leavesMap.set(id, toSyntheticLeaf(id, title, md)); };
   if (input.projection) {
-    for (const bi of input.projection.flatBody) {
-      if (!leavesMap.has(bi.leaf.id)) leavesMap.set(bi.leaf.id, bi.leaf);
-      for (const a of bi.asides) if (!leavesMap.has(a.leaf.id)) leavesMap.set(a.leaf.id, a.leaf);
-    }
+    for (const bi of input.projection.flatBody) { if (!leavesMap.has(bi.leaf.id)) leavesMap.set(bi.leaf.id, bi.leaf); for (const a of bi.asides) if (!leavesMap.has(a.leaf.id)) leavesMap.set(a.leaf.id, a.leaf); }
     for (const a of input.projection.unanchoredAsides) if (!leavesMap.has(a.leaf.id)) leavesMap.set(a.leaf.id, a.leaf);
   }
-  for (const sec of input.sections ?? []) for (const c of sec.cards) {
-    addSynthetic(c.leafId ?? c.id, c.title, c.contentMd);
-    for (const a of c.asides ?? []) addSynthetic(a.leafId ?? a.id, a.title, a.contentMd);
-  }
+  for (const sec of input.sections ?? []) for (const c of sec.cards) { addSynthetic(c.leafId ?? c.id, c.title, c.contentMd); for (const a of c.asides ?? []) addSynthetic(a.leafId ?? a.id, a.title, a.contentMd); }
   for (const c of input.cards ?? []) addSynthetic(c.leafId ?? c.id, c.title, c.contentMd);
 
   const resolveCit = (leaf: { sourceId?: string | null; sourcePage?: number | null; sourceAnnotationId?: string | null }): ManuscriptExportCitation | null => {
@@ -191,23 +170,15 @@ function normalizeExportInput(input: ManuscriptExportInput): {
     const ann = leaf.sourceAnnotationId ? annotationsMap.get(leaf.sourceAnnotationId) : undefined;
     return { sourceTitle: src.title || '未命名文献', author: src.author || undefined, url: src.url ?? null, page: leaf.sourcePage ?? (ann && ann.page > 0 ? ann.page : null), quote: ann?.quote?.trim() || undefined };
   };
-  const convertAside = (a: ManuscriptAsideItem): ManuscriptExportAside => ({
-    id: a.placement.id, leafId: a.leaf.id, title: a.leaf.title, contentMd: buildLeafExportMarkdown(a.leaf), relationLabel: a.relationLabel || undefined, citation: resolveCit(a.leaf)
-  });
+  const convertAside = (a: ManuscriptAsideItem): ManuscriptExportAside => ({ id: a.placement.id, leafId: a.leaf.id, title: a.leaf.title, contentMd: buildLeafExportMarkdown(a.leaf), relationLabel: a.relationLabel || undefined, citation: resolveCit(a.leaf) });
   const rawSecs: readonly ManuscriptExportSection[] = input.projection
     ? input.projection.chapters.map((chap) => ({
         id: chap.id, title: chap.title, depth: chap.depth,
-        cards: chap.items.map((it) => ({
-          id: it.placement.id, leafId: it.leaf.id, title: it.leaf.title, kind: it.leaf.kind, contentMd: it.leaf.contentMd,
-          bridgeNote: it.placement.bridgeNote, headingShift: it.placement.headingShift, widgetData: it.leaf.widgetData,
-          citation: resolveCit(it.leaf), asides: it.asides.map(convertAside)
-        }))
+        cards: chap.items.map((it) => ({ id: it.placement.id, leafId: it.leaf.id, title: it.leaf.title, kind: it.leaf.kind, contentMd: it.leaf.contentMd, bridgeNote: it.placement.bridgeNote, headingShift: it.placement.headingShift, widgetData: it.leaf.widgetData, citation: resolveCit(it.leaf), asides: it.asides.map(convertAside) }))
       }))
     : (input.sections ?? (input.cards ? [{ id: 'sec-default', title: '', depth: 0, cards: input.cards }] : []));
 
-  const expandMd = (rawMd: string, currentLeafId?: string): string =>
-    rawMd.includes('![[') ? expandMarkdownTransclusions(rawMd, leavesMap, { maxDepth: 3, currentLeafId: currentLeafId ?? null }) : rawMd;
-
+  const expandMd = (rawMd: string, currentLeafId?: string): string => rawMd.includes('![[') ? expandMarkdownTransclusions(rawMd, leavesMap, { maxDepth: 3, currentLeafId: currentLeafId ?? null }) : rawMd;
   const sections: NormalizedSection[] = [], citationChunks: string[] = [];
   for (const sec of rawSecs) {
     const secTitle = (sec.title ?? '').trim(), secDepth = secTitle ? Math.min(3, Math.max(1, sec.depth ?? 1)) : 0;
@@ -219,9 +190,7 @@ function normalizeExportInput(input: ManuscriptExportInput): {
     });
     if (cards.length > 0 || secTitle) sections.push({ id: sec.id, title: secTitle, depth: secDepth, cards });
   }
-  const extraAsides = [...(input.projection ? input.projection.unanchoredAsides.map(convertAside) : []), ...(input.unanchoredAsides ?? [])].map((a) => {
-    const md = expandMd(a.contentMd, a.leafId ?? a.id); citationChunks.push(md); return { ...a, contentMd: md };
-  });
+  const extraAsides = [...(input.projection ? input.projection.unanchoredAsides.map(convertAside) : []), ...(input.unanchoredAsides ?? [])].map((a) => { const md = expandMd(a.contentMd, a.leafId ?? a.id); citationChunks.push(md); return { ...a, contentMd: md }; });
   if (extraAsides.length > 0) {
     const lastCard = sections[sections.length - 1]?.cards.at(-1);
     if (lastCard) lastCard.asides.push(...extraAsides);
@@ -609,11 +578,16 @@ const HTML_WRAP_TAGS: Record<'bold' | 'italic' | 'boldItalic' | 'strike' | 'high
   bold: ['<strong>', '</strong>'], italic: ['<em>', '</em>'], boldItalic: ['<strong><em>', '</em></strong>'], strike: ['<del>', '</del>'], highlight: ['<mark>', '</mark>']
 };
 
+function renderMathMl(latex: string, displayMode: boolean): string {
+  try { return katex.renderToString(latex, { displayMode, throwOnError: false, output: 'mathml' }); }
+  catch { return displayMode ? `<pre class="cure-math-block"><code>${escapeHtml(latex)}</code></pre>` : `<code class="cure-math">${escapeHtml(latex)}</code>`; }
+}
+
 function renderHtmlInlines(ctx: HtmlMediaContext, nodes: readonly InlineNode[]): string {
   return nodes.map((n) => {
     if (n.type === 'text') return escapeHtml(n.value);
     if (n.type === 'code') return `<code>${escapeHtml(n.value)}</code>`;
-    if (n.type === 'math') return `<code class="cure-math">${escapeHtml(n.latex)}</code>`;
+    if (n.type === 'math') return renderMathMl(n.latex, false);
     if (n.type === 'image') {
       let src: string | null = null, reason = n.alt || '不支持的图片地址';
       if (n.url.toLowerCase().startsWith('cure-blob:')) {
@@ -647,7 +621,7 @@ function renderHtmlBlocks(ctx: HtmlMediaContext, md: string): string {
     if (b.type === 'heading') { const tag = `h${Math.min(4, Math.max(1, b.level))}`; return `<${tag}>${renderHtmlInlines(ctx, b.inlines)}</${tag}>`; }
     if (b.type === 'paragraph') return b.inlines.length === 1 && b.inlines[0]?.type === 'image' ? renderHtmlInlines(ctx, b.inlines) : `<p>${renderHtmlInlines(ctx, b.inlines)}</p>`;
     if (b.type === 'blockquote') return `<blockquote>${b.paragraphs.map((p) => `<p>${renderHtmlInlines(ctx, p)}</p>`).join('')}</blockquote>`;
-    if (b.type === 'mathBlock') return `<pre class="cure-math-block"><code>${escapeHtml(b.latex)}</code></pre>`;
+    if (b.type === 'mathBlock') return `<div class="cure-math-block">${renderMathMl(b.latex, true)}</div>`;
     if (b.type === 'table') {
       const cellStyle = (c: number) => (b.alignments[c] ? ` style="text-align:${b.alignments[c]}"` : '');
       const ths = b.header.map((h, c) => `<th${cellStyle(c)}>${renderHtmlInlines(ctx, h)}</th>`).join('');
@@ -666,7 +640,7 @@ function buildEditorialCss(hasAnyAsides: boolean): string {
     `:root { --paper: #faf8f4; --sunken: #f1eee8; --ink: #24211e; --ink-sec: #4b4640; --ink-muted: #666058; --seal: #a63a2b; --indigo: #335884; --hairline: rgba(36, 33, 30, 0.13); } * { box-sizing: border-box; } html, body { margin: 0; padding: 0; background: var(--paper); color: var(--ink); font-family: "Newsreader", "Songti SC", "Noto Serif CJK SC", Georgia, serif; font-size: 16px; line-height: 1.78; } main.cure-sheet { max-width: ${hasAnyAsides ? '1020px' : '720px'}; margin: 0 auto; padding: 52px 28px 88px; } header.cure-doc-header { max-width: 680px; margin-bottom: 40px; border-bottom: 1px solid var(--hairline); padding-bottom: 20px; } header.cure-doc-header h1 { margin: 0; font-size: 30px; line-height: 1.28; font-weight: 600; }`,
     `.cure-section { margin-bottom: 40px; } .cure-sec-heading { max-width: 680px; margin: 32px 0 18px; padding-bottom: 8px; border-bottom: 1px solid var(--hairline); font-size: 22px; line-height: 1.35; color: var(--ink-sec); break-after: avoid; page-break-after: avoid; } .cure-row { display: grid; grid-template-columns: ${cols}; gap: 36px; align-items: start; margin-bottom: 22px; } .cure-body-col p { margin: 0 0 14px; font-size: 16px; } .cure-body-col h1, .cure-body-col h2, .cure-body-col h3, .cure-body-col h4 { margin: 22px 0 10px; line-height: 1.35; break-after: avoid; page-break-after: avoid; } .cure-body-col h1 { font-size: 24px; } .cure-body-col h2 { font-size: 20px; } .cure-body-col h3 { font-size: 17px; } .cure-body-col h4 { font-size: 15px; }`,
     '.cure-bridge { padding-left: 12px; border-left: 2px solid var(--hairline); font-size: 14px; font-style: italic; color: var(--ink-muted); } blockquote { margin: 14px 0; padding: 10px 16px; border-left: 3px solid var(--seal); background: rgba(166, 58, 43, 0.05); color: var(--ink-sec); font-size: 15px; break-inside: avoid; page-break-inside: avoid; } blockquote p:last-child { margin-bottom: 0; } code { font-family: "JetBrains Mono", Consolas, monospace; font-size: 13.5px; background: var(--sunken); padding: 2px 6px; border-radius: 4px; } pre { margin: 14px 0; padding: 14px 16px; background: var(--sunken); border-radius: 6px; overflow-x: auto; break-inside: avoid; page-break-inside: avoid; } pre code { background: transparent; padding: 0; font-size: 13px; }',
-    'table.cure-table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px; break-inside: avoid; } table.cure-table th, table.cure-table td { border: 1px solid var(--hairline); padding: 7px 11px; vertical-align: top; } table.cure-table th { background: var(--sunken); font-weight: 600; } ul, ol { margin: 10px 0 14px; padding-left: 24px; } li { margin: 4px 0; font-size: 16px; } mark { background: rgba(232, 186, 74, 0.34); padding: 1px 4px; border-radius: 2px; } a { color: var(--indigo); text-decoration: underline; text-underline-offset: 3px; } hr { border: none; border-top: 1px solid var(--hairline); margin: 22px 0; }',
+    'table.cure-table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px; break-inside: avoid; } table.cure-table th, table.cure-table td { border: 1px solid var(--hairline); padding: 7px 11px; vertical-align: top; } table.cure-table th { background: var(--sunken); font-weight: 600; } .cure-math-block { margin: 16px 0; padding: 10px 14px; text-align: center; overflow-x: auto; break-inside: avoid; } ul, ol { margin: 10px 0 14px; padding-left: 24px; } li { margin: 4px 0; font-size: 16px; } mark { background: rgba(232, 186, 74, 0.34); padding: 1px 4px; border-radius: 2px; } a { color: var(--indigo); text-decoration: underline; text-underline-offset: 3px; } hr { border: none; border-top: 1px solid var(--hairline); margin: 22px 0; }',
     '.cure-figure { margin: 16px 0; break-inside: avoid; page-break-inside: avoid; } .cure-figure img { display: block; max-width: 100%; height: auto; border-radius: 6px; border: 1px solid var(--hairline); } .cure-figure figcaption { margin-top: 6px; font-size: 12.5px; color: var(--ink-muted); } .cure-missing-img { display: inline-block; padding: 4px 8px; border: 1px dashed var(--hairline); border-radius: 4px; font-size: 12.5px; color: var(--ink-muted); } .cure-aside-sup { font-size: 12px; font-weight: 600; color: var(--seal); text-decoration: none; margin-left: 3px; vertical-align: super; } .cure-citation { margin-top: 8px; font-size: 12.5px; color: var(--indigo); } .cure-margin-col { display: flex; flex-direction: column; gap: 12px; font-size: 13px; line-height: 1.6; }',
     '.cure-aside-card { padding: 10px 12px; border-left: 2.5px solid var(--seal); background: #ffffff; border-radius: 4px; box-shadow: 0 1px 3px rgba(36, 33, 30, 0.07); font-size: 13px; color: var(--ink-sec); break-inside: avoid; page-break-inside: avoid; } .cure-aside-card p { margin: 0 0 6px; font-size: 13px; } .cure-aside-card p:last-child { margin-bottom: 0; } .cure-aside-label { margin-bottom: 4px; font-size: 12px; font-weight: 600; color: var(--seal); } .cure-aside-cit { margin-top: 6px; font-size: 12px; color: var(--indigo); } .cure-bibliography { max-width: 680px; } .cure-bib-item { margin: 0 0 10px; padding-left: 28px; text-indent: -28px; font-size: 14.5px; line-height: 1.65; color: var(--ink-sec); }',
     `@media (max-width: 920px) { .cure-row { grid-template-columns: minmax(0, 1fr); gap: 12px; } } @media print { @page { size: A4; margin: 18mm 16mm; } html, body { background: #ffffff !important; color: #191816 !important; font-size: 14px; } main.cure-sheet { max-width: 100%; padding: 0; } .cure-row { grid-template-columns: ${printCols}; gap: 22px; } .cure-section { page-break-inside: auto; } .cure-aside-card { box-shadow: none; border: 1px solid var(--hairline); border-left: 2.5px solid var(--seal); } }`
@@ -728,6 +702,32 @@ function assembleNormalizedMarkdown(doc: ReturnType<typeof normalizeExportInput>
 
 export function exportManuscriptPlainMarkdown(input: ManuscriptExportInput): string {
   return assembleNormalizedMarkdown(normalizeExportInput(input), (md) => md);
+}
+
+const BIBTEX_ENTRY_TYPES: Readonly<Record<string, string>> = { article: 'article', inproceedings: 'inproceedings', book: 'book', thesis: 'phdthesis', report: 'techreport', webpage: 'online', misc: 'misc' };
+const escBibField = (v: string): string => stripInvalidXmlChars(v).replace(/[{}]/g, '').replace(/\s+/g, ' ').trim();
+
+export function serializeBibTeX(sources: EntityLookupInput<Source | ManuscriptExportSourceInfo>, opts?: { onlyCitekeys?: Iterable<string> | null; onlySourceIds?: Iterable<string> | null }): string {
+  const full = [...toEntityMap(sources, 'id').values()].filter((s) => !('deletedAtHlc' in s && s.deletedAtHlc !== null && s.deletedAtHlc !== undefined)).map(toFullSource);
+  const idx = buildSourceBibliographyIndex(full), keySet = opts?.onlyCitekeys ? new Set([...opts.onlyCitekeys].map((k) => k.toLowerCase())) : null, idSet = opts?.onlySourceIds ? new Set([...opts.onlySourceIds]) : null;
+  const entries: string[] = [];
+  for (const { source, meta } of idx.values()) {
+    if ((keySet || idSet) && !((keySet && keySet.has(meta.citekey.toLowerCase())) || (idSet && idSet.has(source.id)))) continue;
+    const bt = BIBTEX_ENTRY_TYPES[meta.bibType] ?? 'misc', authors = meta.authors.length > 0 ? meta.authors.map((a) => (a.given ? `${a.family}, ${a.given}` : a.family)).join(' and ') : meta.authorText;
+    const fields: Array<[string, string]> = [['title', meta.title], ['author', authors], ['year', meta.year], [bt === 'inproceedings' ? 'booktitle' : 'journal', meta.containerTitle], [bt === 'phdthesis' ? 'school' : bt === 'techreport' ? 'institution' : 'publisher', meta.publisher], ['volume', meta.volume], ['number', meta.issue], ['pages', meta.pages], ['doi', meta.doi], ['url', meta.url], ['abstract', meta.abstract]];
+    const body = fields.filter(([, v]) => escBibField(v).length > 0).map(([k, v]) => `  ${k} = {${escBibField(v)}}`).join(',\n');
+    entries.push(`@${bt}{${meta.citekey},\n${body}\n}`);
+  }
+  return entries.length > 0 ? `${entries.join('\n\n')}\n` : '';
+}
+
+export function exportManuscriptBibTeX(input: ManuscriptExportInput): string {
+  const doc = normalizeExportInput(input), citedKeys = doc.bibliography.map((e) => e.citekey), citedIds = new Set<string>(doc.bibliography.flatMap((e) => (e.sourceId ? [e.sourceId] : [])));
+  if (input.projection) {
+    for (const bi of input.projection.flatBody) { if (bi.leaf.sourceId) citedIds.add(bi.leaf.sourceId); for (const a of bi.asides) if (a.leaf.sourceId) citedIds.add(a.leaf.sourceId); }
+    for (const a of input.projection.unanchoredAsides) if (a.leaf.sourceId) citedIds.add(a.leaf.sourceId);
+  }
+  return citedKeys.length === 0 && citedIds.size === 0 ? '' : serializeBibTeX(input.sources, { onlyCitekeys: citedKeys, onlySourceIds: citedIds });
 }
 
 export function exportManuscriptMarkdownBundle(input: ManuscriptExportInput): Uint8Array {

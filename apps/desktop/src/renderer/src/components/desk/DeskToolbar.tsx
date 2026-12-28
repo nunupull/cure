@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ArrowRight,
+  Download,
   FolderPlus,
   Globe,
   Hand,
@@ -20,6 +21,7 @@ import { toast } from 'sonner';
 import { canEmbedSubDesk, normalizeExternalUrl } from '@cure/core';
 import { useUiStore, type DeskTool } from '../../store/uiStore';
 import { undoStack, useVaultStore } from '../../store/vaultStore';
+import { exportActiveDeskVisual } from './deskVectorExportClient';
 import {
   createSubDeskAndPlacePortal,
   embedExistingSubDeskPortal,
@@ -48,7 +50,7 @@ export function DeskToolbar({
   const placements = useVaultStore((s) => s.placements);
   const leaves = useVaultStore((s) => s.leaves);
 
-  const [openPopover, setOpenPopover] = useState<'media' | 'subdesk' | null>(null);
+  const [openPopover, setOpenPopover] = useState<'media' | 'subdesk' | 'export' | null>(null);
   const [urlInput, setUrlInput] = useState('');
   const [subDeskTitle, setSubDeskTitle] = useState('');
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -194,6 +196,14 @@ export function DeskToolbar({
         </>
       )}
 
+      <RailButton
+        active={openPopover === 'export'}
+        title="导出白板（SVG 矢量图 / 2x PNG / JSON Canvas）"
+        onClick={() => setOpenPopover((v) => (v === 'export' ? null : 'export'))}
+      >
+        <Download size={15.5} strokeWidth={1.65} />
+      </RailButton>
+
       {(history.canUndo || history.canRedo) && (
         <>
           <div className="my-1 h-px w-5 bg-[var(--hairline-strong)]" />
@@ -290,6 +300,40 @@ export function DeskToolbar({
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {openPopover === 'export' && (
+        <div
+          role="menu"
+          aria-label="导出当前白板"
+          className="cure-elevated cure-pop-in absolute top-1/2 left-full ml-2.5 w-60 -translate-y-1/2 rounded-[var(--radius-md)] p-1.5 text-[12.5px] shadow-xl"
+          style={{ zIndex: 'var(--z-popover)' }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {(
+            [
+              { fmt: 'svg', label: '导出矢量海报', ext: '.svg' },
+              { fmt: 'png', label: '导出 2x 高清图片', ext: '.png' },
+              { fmt: 'canvas', label: '导出开放白板格式', ext: '.canvas' }
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.fmt}
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpenPopover(null);
+                void exportActiveDeskVisual(deskId, item.fmt).catch((err) =>
+                  toast.error(err instanceof Error ? err.message : '导出白板失败')
+                );
+              }}
+              className="cure-wash flex w-full items-center justify-between rounded-[var(--radius-xs)] px-2.5 py-1.5 text-left text-ink"
+            >
+              <span>{item.label}</span>
+              <span className="font-mono text-[12px] text-ink-muted">{item.ext}</span>
+            </button>
+          ))}
         </div>
       )}
 

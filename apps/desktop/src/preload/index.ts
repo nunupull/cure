@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webFrame } from 'electron';
-import type { CureDesktopApi } from '../shared/ipc';
+import type { AiStreamEventPayload, CureDesktopApi } from '../shared/ipc';
 
 // Apply saved zoom synchronously before first paint to prevent launch jitter
 try {
@@ -45,6 +45,8 @@ const api: CureDesktopApi = {
   exportFile: (params) => ipcRenderer.invoke('cure:export:file', params),
   pickAndImportTextFile: (params) => ipcRenderer.invoke('cure:import:text-file', params),
   exportPdf: (suggestedName) => ipcRenderer.invoke('cure:export:pdf', suggestedName),
+  exportManuscriptPdf: (params) => ipcRenderer.invoke('cure:export:manuscript-pdf', params),
+  gcOrphanBlobs: (params) => ipcRenderer.invoke('cure:vault:gc-blobs', params),
   pickAndImportPdf: () => ipcRenderer.invoke('cure:blob:import-pdf'),
   pickAndImportDocument: () => ipcRenderer.invoke('cure:doc:pick-import'),
   parseDocumentBlob: (params) => ipcRenderer.invoke('cure:doc:parse-blob', params),
@@ -84,7 +86,14 @@ const api: CureDesktopApi = {
   restoreLeafHistory: (params) => ipcRenderer.invoke('cure:history:restore', params),
   saveAiConfig: (cfg) => ipcRenderer.invoke('cure:ai:config-save', cfg),
   loadAiConfig: () => ipcRenderer.invoke('cure:ai:config-load'),
+  testAiConnection: (cfg) => ipcRenderer.invoke('cure:ai:test', cfg),
   runAiPrompt: (params) => ipcRenderer.invoke('cure:ai:run', params),
+  cancelAiPrompt: (requestId) => ipcRenderer.invoke('cure:ai:cancel', requestId),
+  onAiStream: (cb) => {
+    const handler = (_event: unknown, ev: AiStreamEventPayload): void => cb(ev);
+    ipcRenderer.on('cure:ai:stream', handler);
+    return () => ipcRenderer.removeListener('cure:ai:stream', handler);
+  },
   getLocalBridgeInfo: () => ipcRenderer.invoke('cure:bridge:info'),
   getMobileBridgeInfo: () => ipcRenderer.invoke('cure:mobile-bridge:info'),
   rotateMobileBridgeToken: () => ipcRenderer.invoke('cure:mobile-bridge:rotate'),

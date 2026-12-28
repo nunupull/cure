@@ -153,20 +153,43 @@ export function createDeskActions(
       const s = get();
       const prev = s.desks.get(deskId);
       if (!prev || s.desks.size <= 1) return;
-      const hlc = vaultRuntime.clock.tick();
-      const deleted: Desk = { ...prev, deletedAtHlc: hlc };
-      set((cur) => {
-        const desks = new Map(cur.desks);
-        desks.delete(deskId);
-        return { desks };
-      });
-      persist([{ desk: deleted }], makeFieldOps('desk', deskId, { deletedAtHlc: hlc }));
-      const ui = useUiStore.getState();
-      if (ui.activeDeskId === deskId) {
-        const remaining = [...get().desks.values()][0];
-        if (remaining) ui.openDesk(remaining.id);
-      }
-      ui.closeTab(deskId, true);
+
+      const doDelete = (): void => {
+        const curStore = get();
+        const target = curStore.desks.get(deskId);
+        if (!target || curStore.desks.size <= 1) return;
+        const hlc = vaultRuntime.clock.tick();
+        const deleted: Desk = { ...target, deletedAtHlc: hlc };
+        set((cur) => {
+          const desks = new Map(cur.desks);
+          desks.delete(deskId);
+          return { desks };
+        });
+        persist([{ desk: deleted }], makeFieldOps('desk', deskId, { deletedAtHlc: hlc }));
+        const ui = useUiStore.getState();
+        if (ui.activeDeskId === deskId) {
+          const remaining = [...get().desks.values()][0];
+          if (remaining) ui.openDesk(remaining.id);
+        }
+        ui.closeTab(deskId, true);
+      };
+
+      const doRestore = (): void => {
+        const restored: Desk = { ...prev, deletedAtHlc: null, updatedAt: Date.now() };
+        set((cur) => {
+          const desks = new Map(cur.desks);
+          desks.set(deskId, restored);
+          return { desks };
+        });
+        persist(
+          [{ desk: restored }],
+          makeFieldOps('desk', deskId, { deletedAtHlc: null, updatedAt: restored.updatedAt })
+        );
+        useUiStore.getState().openDesk(deskId);
+      };
+
+      doDelete();
+      undoStack.push({ undo: doRestore, redo: doDelete }, `删除白板「${prev.title}」`);
     },
 
     updatePlacement: (id, patch, opts) => {
