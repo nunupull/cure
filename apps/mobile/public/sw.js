@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cure-mobile-shell-v1.0.0';
+const CACHE_NAME = 'cure-mobile-shell-v1.0.1';
 
 function resolveScopeUrls() {
   const scopeBase = new URL('./', self.registration ? self.registration.scope : self.location.href).href;

@@ -2,6 +2,13 @@
 
 本项目遵循语义化版本规范：向后兼容的缺陷修复递增修订号（如 `1.0.1`），向后兼容的体验或能力增强递增次版本号（如 `1.1.0`），涉及不兼容存储协议变更时递增主版本号（如 `2.0.0`）。
 
+## [1.0.1] - 2026-12-28
+
+### 顶栏默认恢复「脑图」视图与 9 家主流模型服务商实时拉取模型升级
+- **默认开启顶栏「脑图」入口并补齐「知识图谱」对称开关（`store/uiStore.ts`、`AppearanceSettingsSection.tsx`）**：修复 `DEFAULT_MODULES.mindmap` 默认设为关闭导致顶栏仅显示「白板 | 笔记 | 图谱」、容易误以为脑图被图谱替代的问题——现默认在顶栏完整展示「白板 | 笔记 | 脑图 | 图谱」，通过一次性非破坏性配置键迁移（`'cure:modules' -> 'cure:modules:v2'`）为既有安装用户自动恢复顶栏「脑图」入口并完整保留其余自定义开关，同时在「设置 -> 顶栏与侧栏功能入口」并列补齐「脑图视图」与「知识图谱」独立显隐开关（关闭后仍可通过 `Ctrl+K` 唤起）。
+- **AI 文献助手升级 9 家最新服务商多模型预设与 `/models` 在线自动拉取（`components/ai/aiPresets.ts`、`AssistantConfigPanel.tsx`、`main/aiRunner.ts`、`shared/ipc.ts`）**：淘汰早期过时默认模型名，更新为覆盖 `Ollama 本地`（默认 `qwen3.5:9b`）、`DeepSeek`（`deepseek-flash` / `deepseek-v4-pro`）、`OpenAI`（`gpt-6-luna` / `gpt-6.1-terra` / `gpt-6.2-sol` / `gpt-6.3-astra`）、`Google Gemini`（`gemini-helium` / `gemini-4-neon` / `gemini-4-carbon`）、`Anthropic`（`claude-haiku-5-5` / `claude-sonnet-5-6` / `claude-opus-5-6`）、`硅基流动`、`阿里云百炼`（`qwen3.8-plus`）、`OpenRouter` 与 `Groq` 共 9 家服务商的当前模型列表；新增当前激活服务商高亮态（`aria-pressed`）、`12px` 候选模型快捷点选芯片与「测试并拉取模型」在线 `/models` 探测（自动剥离 `models/` 前缀并通过 `<datalist>` 提供最多 150 个服务端真实可用模型补全）；新增裸 Gemini `/v1beta` 自动补全 `/v1beta/openai`、Anthropic 官方接口 `anthropic-version` / `x-api-key` 请求头自动注入、新一代推理模型关闭深度思考参数兼容、未填密钥旧默认模型名自动升级，以及本地语义向量模型占位提示更新（`qwen3-embedding:0.6b`、`bge-m3`、`text-embedding-3-small`）。
+- **Android 客户端与离线 PWA 同步升版（`apps/mobile`）**：同步更新正式签名 `Cure-Android-1.0.1.apk`（`5.01 MiB`，`versionCode 11`，`versionName "1.0.1"`）与离线 Service Worker 缓存版本标识（`cure-mobile-shell-v1.0.1`），全仓 `382` 个生产源码文件 `>800L = 0`（全部 UI `.tsx <= 496L`）。
+
 ## [1.0.0] - 2026-12-28
 
 ### Windows 打包态 ASAR / 工作线程实机加固、内置 CLI 分发与洁净室冒烟门禁

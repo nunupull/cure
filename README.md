@@ -2,7 +2,7 @@
   <img src="apps/desktop/build/icon.svg" width="72" height="72" alt="">
   <h1>Cure</h1>
   <p>结合二维白板排布、连续笔记成稿与离线优先 Android / 手机端的本地知识写作工具，支持 S3 对象存储（R2 / MinIO / OSS）、WebDAV 网盘 / NAS、局域网扫码与单容器自托管同步。</p>
-  <p><a href="./README.en.md">English</a> · <a href="https://nunupull.github.io/cure/">在线交互体验与手机端沙盒</a> · <a href="https://github.com/nunupull/cure/releases/latest">下载 Windows 与 Android 正式版 (v1.0.0)</a> · <a href="./docs/architecture.md">架构与同步说明</a> · <a href="./llms.txt">llms.txt</a></p>
+  <p><a href="./README.en.md">English</a> · <a href="https://nunupull.github.io/cure/">在线交互体验与手机端沙盒</a> · <a href="https://github.com/nunupull/cure/releases/latest">下载 Windows 与 Android 正式版 (v1.0.1)</a> · <a href="./docs/architecture.md">架构与同步说明</a> · <a href="./llms.txt">llms.txt</a></p>
 </div>
 
 <table>
@@ -46,8 +46,8 @@ Cure 在**本地优先、默认明文与数据完全自主可控**的前提下�
 | 对比维度 | 传统线性文档 / 双链笔记 | 通用白板 / 思维导图软件 | 纯云端订阅制视觉笔记软件 | Cure |
 | --- | --- | --- | --- | --- |
 | 从卡片排布到连续长文成稿 | 只能单列线性编辑，缺乏二维全局视角 | 仅适合发散排布，成文需手动复制 | 部分支持分组，但缺少连续稿纸流与段落过渡句 | 同一批卡片在白板（内置学术白板/卡片模板、子白板原子撤销与同心圆角几何）、分屏、笔记（`200+` 卡「静态按需激活」流、跨卡片持久 `Y.UndoManager` 撤销栈、双遍无碰撞页边旁注、60fps 大纲拖拽调序与四纸墨三声部 `Aa` 切换）、脑图与渐进式全局知识图谱（`Ctrl+5`，万节点过滤 `8.29 ms`）间实时同步（内置中文拼音输入法全链路组合态守卫与全角触发符、无损 AST 拆卡、GFM 表格、离线 KaTeX 公式、`![[卡片#小节]]` 跨板嵌入、`@citekey` 多篇合引逐项提示与 `GB/T 7714` / `APA 7` 参考文献），支持导出前自动刷写草稿并纯本地直出原生可检索 `.pdf`、带 `<w:tbl>` 表格与脚注的 Word `.docx`、全属性无损 `.canvas`、纯矢量白板与图谱 `.svg` 海报、`.bib` 题录、印刷级 `.html` 与 `.zip` |
-| 手机与平板日常记录整理体验 | 手机敲 Markdown 符号繁琐 | 6 寸屏拖画布、拉连线极为别扭 | 手机端多为轻量化查看或受限收件箱 | 签名 Android 原生 `.apk`（`5.01 MiB`，`versionCode 10`，含 IndexedDB v4 `STORE_BLOB_META` 零内存溢出大附件架构、`2,000` 卡虚拟流、Android 8–15 自适应双卡互锁图标与 Android 13+ `<monochrome>` 单色层、四款纸墨原生状态栏联动）与严格 CSP 子路径离线 PWA：`>= 768px` 平板与折叠屏左右双栏分屏工作台、五端统一无损学术 Yjs 编辑（含一键学术卡片模板、`[[`/`![[`/`#`/`@citekey` 与全角补全、Android 15 软键盘动态避让与 Gboard 选区保护）、手机 PDF 目录与五色高亮批注创作、30 版本历史恢复与 `44px` 触控进度轨语音播放器 |
-| 文献研读到写作的衔接 | 依赖外部 PDF 阅读器摘录粘贴 | 仅能贴静态截图或附件链接 | 支持程度不一且依赖云端解析 | 内置本地 PDF 流式阅读（含 `currentPage ± 12` 400 页长文献窗口虚拟化、可折叠章节目录大纲、适宽/适页/单页翻阅与页码直跳）、双栏学术论文防串列智能划词、`2x DPR` 图表框选截屏入库 + 局部离线 OCR 题注、零依赖 `.bib`/`.ris` 双向导入导出、涵盖全部数字 PDF 内页与导入文档的 `< 10 ms` 两阶段全文检索，以及支持流式输出与 PDF 页码检索引用的本地 BYOK AI 助手 |
+| 手机与平板日常记录整理体验 | 手机敲 Markdown 符号繁琐 | 6 寸屏拖画布、拉连线极为别扭 | 手机端多为轻量化查看或受限收件箱 | 签名 Android 原生 `.apk`（`5.01 MiB`，`versionCode 11`，含 IndexedDB v4 `STORE_BLOB_META` 零内存溢出大附件架构、`2,000` 卡虚拟流、Android 8–15 自适应双卡互锁图标与 Android 13+ `<monochrome>` 单色层、四款纸墨原生状态栏联动）与严格 CSP 子路径离线 PWA：`>= 768px` 平板与折叠屏左右双栏分屏工作台、五端统一无损学术 Yjs 编辑（含一键学术卡片模板、`[[`/`![[`/`#`/`@citekey` 与全角补全、Android 15 软键盘动态避让与 Gboard 选区保护）、手机 PDF 目录与五色高亮批注创作、30 版本历史恢复与 `44px` 触控进度轨语音播放器 |
+| 文献研读到写作的衔接 | 依赖外部 PDF 阅读器摘录粘贴 | 仅能贴静态截图或附件链接 | 支持程度不一且依赖云端解析 | 内置本地 PDF 流式阅读（含 `currentPage ± 12` 400 页长文献窗口虚拟化、可折叠章节目录大纲、适宽/适页/单页翻阅与页码直跳）、双栏学术论文防串列智能划词、`2x DPR` 图表框选截屏入库 + 局部离线 OCR 题注、零依赖 `.bib`/`.ris` 双向导入导出、涵盖全部数字 PDF 内页与导入文档的 `< 10 ms` 两阶段全文检索，以及内置 9 家主流服务商预设、在线 `/models` 模型自动探测、流式输出与 PDF 页码检索引用的本地 BYOK AI 助手 |
 | 数据归属与多端同步 | 本地 Markdown 或云端订阅 | 多为云端项目制 | 闭源订阅制，数据在厂商云端 | 默认本机 SQLite WAL 存储（Schema v6 `search_fts_map` 点查索引 + 有界 `800 ms` 关窗零丢字刷写与 `-wal` 归零落盘 + `@electron/fuses` 安全熔丝）、可选 `CUREBAK2` 流式 AES-256-GCM 口令加密 `.curebak` 备份、每日自动滚动备份（保留最近 7 份）、`cure restore --db` / `cure gc` 离线运维；支持局域网扫码、零服务端 S3 对象存储直连（R2 / MinIO / OSS）、追加式 WebDAV 网盘/NAS（8 轮头部自愈 + `If-Match` 条件合并检查点 + 全通道多代际密钥环口令轮换 + 时钟漂移防护）及带在线热备、`compact-ops` 与防爆破限流的单容器 GHCR 自托管同步服 |
 
 ## 核心能力

@@ -326,7 +326,7 @@ describe('Cure Mobile v1.0.0 GA Readiness Suite', () => {
     expect(registeredUrl).toBe('./sw.js');
   });
 
-  it('verifies Android 8-15 adaptive icon resource hygiene, v1.0.0 Gradle version, relative PWA scope, and mobile CSP', () => {
+  it('verifies Android 8-15 adaptive icon resource hygiene, v1.0.1 Gradle version, relative PWA scope, and mobile CSP', () => {
     const mobileRoot = path.resolve(__dirname, '../../..');
     const resRoot = path.join(mobileRoot, 'android/app/src/main/res');
 
@@ -345,8 +345,8 @@ describe('Cure Mobile v1.0.0 GA Readiness Suite', () => {
     expect(bgValuesXml).toContain('#F8F5EF');
 
     const gradle = fs.readFileSync(path.join(mobileRoot, 'android/app/build.gradle'), 'utf8');
-    expect(gradle).toContain('versionCode 10');
-    expect(gradle).toContain('versionName "1.0.0"');
+    expect(gradle).toContain('versionCode 11');
+    expect(gradle).toContain('versionName "1.0.1"');
 
     const indexHtml = fs.readFileSync(path.join(mobileRoot, 'index.html'), 'utf8');
     expect(indexHtml).toContain('http-equiv="Content-Security-Policy"');
@@ -361,7 +361,7 @@ describe('Cure Mobile v1.0.0 GA Readiness Suite', () => {
     expect(manifest.icons[0]?.src).toBe('./icon.svg');
 
     const swJs = fs.readFileSync(path.join(mobileRoot, 'public/sw.js'), 'utf8');
-    expect(swJs).toContain('cure-mobile-shell-v1.0.0');
+    expect(swJs).toContain('cure-mobile-shell-v1.0.1');
     expect(swJs).toContain('self.registration.scope');
     expect(DB_NAME).toBe('cure_mobile_vault_v1');
   });
