@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import DOMPurify from 'dompurify';
 import {
@@ -7,15 +7,17 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
+  Highlighter,
   Loader2,
   MessageSquarePlus,
   X
 } from 'lucide-react';
-import { parseLeafAssetData } from '@cure/core';
+import { parseLeafAssetData, type Annotation } from '@cure/core';
 import { useMobileStore } from '../store/mobileStore';
 import { mobileFetch, resolveLanEndpointUrl } from '../utils/mobileHttp';
 import { extractSmartPdfQuoteFromPage } from '../utils/mobilePdfSelection';
 import { haptic } from '../utils/haptic';
+import { MobilePdfAnnotationsDrawer } from './MobilePdfAnnotationsDrawer';
 
 const LazyMobilePdfViewer = lazy(() => import('./MobilePdfViewer'));
 
@@ -40,6 +42,7 @@ export function DocumentReaderSheet() {
   const leaves = useMobileStore((s) => s.leaves);
   const placements = useMobileStore((s) => s.placements);
   const sources = useMobileStore((s) => s.sources);
+  const annotations = useMobileStore((s) => s.annotations);
   const connectionMode = useMobileStore((s) => s.connectionMode);
   const token = useMobileStore((s) => s.token);
   const lanServerUrl = useMobileStore((s) => s.lanServerUrl);
@@ -67,6 +70,21 @@ export function DocumentReaderSheet() {
   const [preview, setPreview] = useState<PreviewData | null>(null);
   const [selectedQuote, setSelectedQuote] = useState<{ text: string; page: number } | null>(null);
   const [extracting, setExtracting] = useState(false);
+  const [annotationsOpen, setAnnotationsOpen] = useState(false);
+  const [jumpRequest, setJumpRequest] = useState<{
+    page: number;
+    annotationId?: string;
+    nonce: number;
+  } | null>(null);
+
+  const activeSourceId = preview?.sourceId ?? linkedSource?.id ?? leaf?.sourceId ?? null;
+  const docAnnotations = useMemo(
+    () =>
+      activeSourceId
+        ? annotations.filter((a) => a.sourceId === activeSourceId && !a.deletedAtHlc)
+        : [],
+    [annotations, activeSourceId]
+  );
 
   const loadDocument = useCallback(async () => {
     if (!leaf) return;
@@ -145,6 +163,8 @@ export function DocumentReaderSheet() {
       setPdfFetchError(null);
       setPreview(null);
       setSelectedQuote(null);
+      setAnnotationsOpen(false);
+      setJumpRequest(null);
       return;
     }
     void loadDocument();
@@ -200,6 +220,29 @@ export function DocumentReaderSheet() {
     }
   };
 
+  const excerptSyncedAnnotation = async (ann: Annotation) => {
+    const activeTitle = preview?.title || docTitle;
+    const page = ann.page || 1;
+    const parts: string[] = [];
+    if (ann.quote.trim()) {
+      parts.push(
+        ann.quote.includes('cure-blob://vault/')
+          ? ann.quote.trim()
+          : `> ${ann.quote.trim()}`
+      );
+    }
+    if (ann.note.trim()) parts.push(ann.note.trim());
+    parts.push(`— 摘自《${activeTitle}》 第 ${page} 页`);
+    haptic(12);
+    await captureCard({
+      contentMd: parts.join('\n\n'),
+      flowRole: 'body',
+      sourceId: activeSourceId,
+      sourcePage: page
+    });
+    setAnnotationsOpen(false);
+  };
+
   const openFileUrl =
     !pdfBytes && preview?.blobId && (connectionMode === 'lan' || connectionMode === 'cloud')
       ? resolveBlobUrl(preview.blobId)
@@ -239,6 +282,19 @@ export function DocumentReaderSheet() {
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">
+              {docAnnotations.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    haptic(8);
+                    setAnnotationsOpen(true);
+                  }}
+                  className="inline-flex h-11 items-center gap-1 rounded-[12px] bg-[var(--accent-seal-soft)] px-3 text-[12.5px] font-semibold text-[var(--accent-seal)] active:scale-95"
+                >
+                  <Highlighter size={14} />
+                  <span className="cure-tabular">批注 {docAnnotations.length}</span>
+                </button>
+              )}
               {openFileUrl && (
                 <a
                   href={openFileUrl}
@@ -276,6 +332,8 @@ export function DocumentReaderSheet() {
                   title={preview?.title || docTitle}
                   initialPage={leaf.sourcePage ?? 1}
                   offlineCached
+                  annotations={docAnnotations}
+                  jumpRequest={jumpRequest}
                   onQuoteSelected={setSelectedQuote}
                   onQuickExcerptPage={(pg) => void submitExcerpt('body', pg)}
                 />
@@ -388,6 +446,20 @@ export function DocumentReaderSheet() {
               </motion.div>
             )}
           </AnimatePresence>
+          <MobilePdfAnnotationsDrawer
+            open={annotationsOpen}
+            annotations={docAnnotations}
+            onClose={() => setAnnotationsOpen(false)}
+            onJumpToAnnotation={(ann) => {
+              setAnnotationsOpen(false);
+              setJumpRequest({
+                page: Math.max(1, ann.page || 1),
+                annotationId: ann.id,
+                nonce: Date.now()
+              });
+            }}
+            onExcerptAnnotation={(ann) => void excerptSyncedAnnotation(ann)}
+          />
         </motion.div>
       )}
     </AnimatePresence>

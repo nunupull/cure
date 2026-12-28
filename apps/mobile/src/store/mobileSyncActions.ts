@@ -467,9 +467,19 @@ export function createMobileSyncActions(
           pendingOutboxCount: 0
         });
         await runCloudSync();
-        cloudClient.connectStream(get().cloudSession ?? session, () => {
-          void runCloudSync();
-        });
+        cloudClient.connectStream(
+          get().cloudSession ?? session,
+          () => {
+            void runCloudSync();
+          },
+          {
+            getAccessToken: () => get().cloudSession?.accessToken ?? session.accessToken,
+            onSessionUpdated: (next) => {
+              set({ cloudSession: next });
+              void offlineVaultCache.saveCloudSession(next);
+            }
+          }
+        );
         get().showBanner({ message: `已连接同步服务 · ${session.username}` });
         return { ok: true };
       } catch (err) {

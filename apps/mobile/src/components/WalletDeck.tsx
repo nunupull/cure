@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { CalendarDays, Cloud, CloudOff, Monitor, Moon, Plus, Sun, Wifi, X } from 'lucide-react';
+import { CalendarDays, Cloud, CloudOff, Monitor, Moon, Plus, Share2, Sun, Wifi, X } from 'lucide-react';
 import type { Desk, Folio, Placement, ThemePreference, Thread } from '@cure/core';
 import { useMobileStore } from '../store/mobileStore';
 import { todayIsoDate } from '../sync/mobileMutations';
+import { haptic } from '../utils/haptic';
+import { shareDeskManuscriptMarkdown } from '../utils/mobileShare';
 import { CureLogo } from './CureLogo';
 
 const COVER_ACCENTS = [
@@ -145,6 +147,7 @@ export function WalletDeck() {
   const leaves = useMobileStore((s) => s.leaves);
   const theme = useMobileStore((s) => s.theme);
   const setTheme = useMobileStore((s) => s.setTheme);
+  const showBanner = useMobileStore((s) => s.showBanner);
   const todayLeaf = leaves.find((l) => l.daybookDate === todayIsoDate()) ?? null;
 
   const [creating, setCreating] = useState(false);
@@ -344,11 +347,50 @@ export function WalletDeck() {
                           {dPlaces.length} 张卡片 · {dFolios.length} 个分组
                         </div>
                       </div>
-                      {isActive && (
-                        <span className="shrink-0 rounded-full bg-[var(--accent-seal-soft)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--accent-seal)]">
-                          当前
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          aria-label={`导出「${desk.title}」长文`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            haptic(8);
+                            void shareDeskManuscriptMarkdown({
+                              desk,
+                              folios,
+                              placements,
+                              threads,
+                              leaves
+                            }).then((res) => {
+                              if (res.ok && res.mode === 'download') {
+                                showBanner({ message: `已导出「${desk.title}.md」长文` });
+                              }
+                            });
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              void shareDeskManuscriptMarkdown({
+                                desk,
+                                folios,
+                                placements,
+                                threads,
+                                leaves
+                              });
+                            }
+                          }}
+                          className="inline-flex min-h-[28px] items-center gap-1 rounded-full bg-sunken px-2.5 py-0.5 text-[12px] font-medium text-ink-secondary ring-1 ring-[var(--hairline)] active:scale-95"
+                        >
+                          <Share2 size={11.5} />
+                          <span>导出长文</span>
                         </span>
-                      )}
+                        {isActive && (
+                          <span className="shrink-0 rounded-full bg-[var(--accent-seal-soft)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--accent-seal)]">
+                            当前
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     <div className="pl-2">

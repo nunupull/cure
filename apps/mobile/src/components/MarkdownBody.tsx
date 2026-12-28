@@ -3,6 +3,7 @@ import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import { BookOpen, ExternalLink, FileText, Film, Music, Paperclip } from 'lucide-react';
 import {
+  expandMarkdownTransclusions,
   extractSubDeskTargetId,
   formatFileSize,
   parseLeafAssetData,
@@ -30,11 +31,21 @@ const CALLOUT_LABELS: Record<string, string> = {
   caution: '警示'
 };
 
+const EMPTY_LEAVES: Leaf[] = [];
+
 export function renderMobileMarkdownHtml(
   md: string,
-  katexMod = getLoadedKatex()
+  katexMod = getLoadedKatex(),
+  transclusionCtx?: { leaves: ReadonlyArray<Leaf>; currentLeafId?: string | null }
 ): string {
-  const withInlineBlobs = md.replace(
+  const expandedMd =
+    transclusionCtx && md.includes('![[')
+      ? expandMarkdownTransclusions(md, transclusionCtx.leaves, {
+          currentLeafId: transclusionCtx.currentLeafId ?? null,
+          shiftHeadings: 1
+        })
+      : md;
+  const withInlineBlobs = expandedMd.replace(
     /!\[([^\]]*)\]\(cure-blob:\/\/vault\/([a-f0-9]{64})\)/gi,
     (_m, alt: string, sha: string) => {
       const escAlt = alt.replaceAll('"', '&quot;').replaceAll('<', '&lt;');
@@ -74,23 +85,29 @@ export function renderMobileMarkdownHtml(
         } aria-label="切换待办状态" /><span>${inner}</span></li>`;
       }
     );
-  return DOMPurify.sanitize(raw, {
-    ADD_TAGS: ['span', 'div', 'svg', 'path', 'line', 'rect', 'g'],
-    ADD_ATTR: [
-      'data-wikilink',
-      'data-task-index',
-      'data-checked',
-      'data-cure-blob',
-      'data-callout',
-      'target',
-      'rel',
-      'style',
-      'aria-hidden',
-      'viewBox',
-      'd',
-      'preserveAspectRatio'
-    ]
-  });
+  if (typeof DOMPurify?.sanitize === 'function') {
+    return DOMPurify.sanitize(raw, {
+      ADD_TAGS: ['span', 'div', 'svg', 'path', 'line', 'rect', 'g'],
+      ADD_ATTR: [
+        'data-wikilink',
+        'data-task-index',
+        'data-checked',
+        'data-cure-blob',
+        'data-callout',
+        'target',
+        'rel',
+        'style',
+        'aria-hidden',
+        'viewBox',
+        'd',
+        'preserveAspectRatio'
+      ]
+    });
+  }
+  return raw
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/\son\w+\s*=\s*"[^"]*"/gi, '')
+    .replace(/javascript:/gi, '');
 }
 
 export function MarkdownBody({
@@ -109,6 +126,8 @@ export function MarkdownBody({
   const connectionMode = useMobileStore((s) => s.connectionMode);
   const setLightboxImage = useMobileStore((s) => s.setLightboxImage);
   const setReadingLeafId = useMobileStore((s) => s.setReadingLeafId);
+  const hasTransclusion = Boolean(leaf.contentMd?.includes('![['));
+  const vaultLeaves = useMobileStore((s) => (hasTransclusion ? s.leaves : EMPTY_LEAVES));
 
   const proseRef = useRef<HTMLDivElement | null>(null);
   const [katexTick, setKatexTick] = useState(0);
@@ -129,7 +148,18 @@ export function MarkdownBody({
     enabled: needsOfflineMediaUrl
   });
 
-  const mdNeedsMath = useMemo(() => hasMathDelimiters(leaf.contentMd || ''), [leaf.contentMd]);
+  const expandedMarkdown = useMemo(
+    () =>
+      hasTransclusion
+        ? expandMarkdownTransclusions(leaf.contentMd || '', vaultLeaves, {
+            currentLeafId: leaf.id,
+            shiftHeadings: 1
+          })
+        : leaf.contentMd || '',
+    [hasTransclusion, leaf.contentMd, leaf.id, vaultLeaves]
+  );
+
+  const mdNeedsMath = useMemo(() => hasMathDelimiters(expandedMarkdown), [expandedMarkdown]);
   useEffect(() => {
     if (!mdNeedsMath || getLoadedKatex()) return;
     const unsub = subscribeKatexReady(() => setKatexTick((n) => n + 1));
@@ -138,14 +168,14 @@ export function MarkdownBody({
   }, [mdNeedsMath]);
 
   const html = useMemo(
-    () => renderMobileMarkdownHtml(leaf.contentMd || '', getLoadedKatex()),
-    [leaf.contentMd, katexTick]
+    () => renderMobileMarkdownHtml(expandedMarkdown, getLoadedKatex()),
+    [expandedMarkdown, katexTick]
   );
 
-  // Hydrate inline `![alt](cure-blob://vault/<sha256>)` images via IndexedDB CAS Object URLs
+  // Hydrate inline `![alt](cure-blob://vault/<sha256>)` images (including inside transcluded cards) via IndexedDB CAS Object URLs
   useEffect(() => {
     const root = proseRef.current;
-    if (!root || !leaf.contentMd?.includes('cure-blob://vault/')) return;
+    if (!root || !html.includes('data-cure-blob=')) return;
     const imgs = [...root.querySelectorAll<HTMLImageElement>('img[data-cure-blob]')];
     if (imgs.length === 0) return;
 

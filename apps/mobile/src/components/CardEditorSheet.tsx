@@ -5,6 +5,7 @@ import { Check, X } from 'lucide-react';
 import { useMobileStore } from '../store/mobileStore';
 import { htmlToMarkdown } from '../editor/markdownCodec';
 import { MobileFormatBar, RichMobileEditor } from '../editor/RichMobileEditor';
+import { registerPendingEditorFlush } from '../utils/editorLifecycleFlush';
 
 export function CardEditorSheet() {
   const editingLeafId = useMobileStore((s) => s.editingLeafId);
@@ -20,11 +21,15 @@ export function CardEditorSheet() {
   const openCountRef = useRef(0);
   const autoSaveTimerRef = useRef<number | null>(null);
   const lastSavedMdRef = useRef<string>('');
+  const latestDraftRef = useRef<string>('');
+  const editorInstanceRef = useRef<Editor | null>(null);
+  editorInstanceRef.current = editor;
 
   useEffect(() => {
     if (leaf) {
       openCountRef.current += 1;
       setDraft(leaf.contentMd);
+      latestDraftRef.current = leaf.contentMd;
       lastSavedMdRef.current = leaf.contentMd;
       setSaveState('idle');
     }
@@ -35,6 +40,24 @@ export function CardEditorSheet() {
       }
     };
   }, [leaf?.id]);
+
+  // Flush any pending 900ms auto-save immediately if Android backgrounds the app
+  useEffect(() => {
+    if (!leaf) return;
+    const targetLeafId = leaf.id;
+    return registerPendingEditorFlush(() => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      const ed = editorInstanceRef.current;
+      const latestMd = ed && !ed.isDestroyed ? htmlToMarkdown(ed.getHTML()) : latestDraftRef.current;
+      if (latestMd !== lastSavedMdRef.current) {
+        lastSavedMdRef.current = latestMd;
+        void updateLeaf(targetLeafId, latestMd);
+      }
+    });
+  }, [leaf?.id, updateLeaf]);
 
   // Keep the editor sheet & touch format rail docked flush above the mobile virtual keyboard
   useEffect(() => {
@@ -61,11 +84,13 @@ export function CardEditorSheet() {
 
   const scheduleAutoSave = (nextMd: string) => {
     setDraft(nextMd);
+    latestDraftRef.current = nextMd;
     if (!leaf || nextMd === lastSavedMdRef.current) return;
     setSaveState('saving');
     if (autoSaveTimerRef.current !== null) window.clearTimeout(autoSaveTimerRef.current);
     const targetLeafId = leaf.id;
     autoSaveTimerRef.current = window.setTimeout(() => {
+      autoSaveTimerRef.current = null;
       lastSavedMdRef.current = nextMd;
       void updateLeaf(targetLeafId, nextMd).then(() => setSaveState('saved'));
     }, 900);
@@ -79,7 +104,7 @@ export function CardEditorSheet() {
     }
     setSaveState('saving');
     try {
-      const latestMd = editor ? htmlToMarkdown(editor.getHTML()) : draft;
+      const latestMd = editor && !editor.isDestroyed ? htmlToMarkdown(editor.getHTML()) : draft;
       if (latestMd !== lastSavedMdRef.current) {
         lastSavedMdRef.current = latestMd;
         await updateLeaf(leaf.id, latestMd);
@@ -138,7 +163,7 @@ export function CardEditorSheet() {
           <div
             className="cure-no-scrollbar flex-1 overflow-y-auto px-5 py-4"
             onClick={() => {
-              if (editor && !editor.isFocused) {
+              if (editor && !editor.isDestroyed && !editor.isFocused) {
                 editor.commands.focus('end');
               }
             }}

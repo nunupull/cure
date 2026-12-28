@@ -70,7 +70,8 @@ export const mobileProtocolWebDavRunner: MobileWebDavSyncRunner = {
       const now = Date.now();
       working = materializeSyncOps(
         working,
-        outbox.map((op, idx) => ({ ...op, seq: baseSeq + idx + 1, serverTime: now }))
+        outbox.map((op, idx) => ({ ...op, seq: baseSeq + idx + 1, serverTime: now })),
+        { isLocalOutbox: true }
       );
     }
 

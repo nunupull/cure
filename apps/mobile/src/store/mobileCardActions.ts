@@ -20,6 +20,7 @@ import { resolveLanEndpointUrl } from '../utils/mobileHttp';
 import {
   enqueueS3OutboxOps,
   enqueueWebDavOutboxOps,
+  getOrCreateDeviceId,
   type MobileCachedSyncMeta,
   type MobileSearchHit,
   type MobileState
@@ -357,6 +358,19 @@ export function createMobileCardActions(
       const existing = get().leaves.find((l) => l.id === leafId);
       if (!existing) return;
 
+      const prevNorm = existing.contentMd.replace(/\r\n?/g, '\n');
+      const nextNorm = contentMd.replace(/\r\n?/g, '\n');
+      const deviceId = getOrCreateDeviceId();
+      if (prevNorm !== nextNorm && prevNorm.trim().length > 0) {
+        await offlineVaultCache.recordRevision({
+          leafId,
+          title: existing.title,
+          contentMd: existing.contentMd,
+          source: 'edit',
+          deviceId
+        });
+      }
+
       const meta = getCachedMeta();
       const built = buildUpdateLeafMutation(
         cloudClient,
@@ -369,6 +383,15 @@ export function createMobileCardActions(
         leaves: s.leaves.map((l) => (l.id === leafId ? built.leaf : l))
       }));
       await persistCurrentVault();
+      if (nextNorm.trim().length > 0) {
+        await offlineVaultCache.recordRevision({
+          leafId,
+          title: built.leaf.title,
+          contentMd: built.leaf.contentMd,
+          source: 'edit',
+          deviceId
+        });
+      }
 
       if (get().connectionMode === 'lan') {
         try {

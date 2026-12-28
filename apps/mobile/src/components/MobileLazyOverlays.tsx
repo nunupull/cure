@@ -22,6 +22,8 @@ const loadMarginAsideDrawer = () =>
   import('./MarginAsideDrawer').then((m) => ({ default: m.MarginAsideDrawer }));
 const loadRefileFolioSheet = () =>
   import('./RefileFolioSheet').then((m) => ({ default: m.RefileFolioSheet }));
+const loadMobileHistorySheet = () =>
+  import('./MobileHistorySheet').then((m) => ({ default: m.MobileHistorySheet }));
 
 const LazyTearCaptureSheet = lazy(loadTearCaptureSheet);
 const LazyCardEditorSheet = lazy(loadCardEditorSheet);
@@ -33,6 +35,7 @@ const LazyImageLightbox = lazy(loadImageLightbox);
 const LazySearchSheet = lazy(loadSearchSheet);
 const LazyMarginAsideDrawer = lazy(loadMarginAsideDrawer);
 const LazyRefileFolioSheet = lazy(loadRefileFolioSheet);
+const LazyMobileHistorySheet = lazy(loadMobileHistorySheet);
 
 export function MobileLazyOverlays({
   deskFolios,
@@ -51,6 +54,7 @@ export function MobileLazyOverlays({
   const lightboxImage = useMobileStore((s) => s.lightboxImage);
   const captureOpen = useMobileStore((s) => s.captureOpen);
   const editingLeafId = useMobileStore((s) => s.editingLeafId);
+  const historyLeafId = useMobileStore((s) => s.historyLeafId);
   const searchOpen = useMobileStore((s) => s.searchOpen);
   const asideDrawerPlacementId = useMobileStore((s) => s.asideDrawerPlacementId);
   const setAsideDrawerPlacementId = useMobileStore((s) => s.setAsideDrawerPlacementId);
@@ -97,6 +101,7 @@ export function MobileLazyOverlays({
     if (lightboxImage) next.lightbox = true;
     if (captureOpen) next.capture = true;
     if (editingLeafId) next.editor = true;
+    if (historyLeafId) next.history = true;
     if (searchOpen) next.search = true;
     if (asideDrawerPlacementId) next.aside = true;
     if (refilePlacementId) next.refile = true;
@@ -111,6 +116,7 @@ export function MobileLazyOverlays({
     lightboxImage,
     captureOpen,
     editingLeafId,
+    historyLeafId,
     searchOpen,
     asideDrawerPlacementId,
     refilePlacementId,
@@ -134,6 +140,7 @@ export function MobileLazyOverlays({
       {(lightboxImage !== null || mounted.lightbox) && <LazyImageLightbox />}
       {(captureOpen || mounted.capture) && <LazyTearCaptureSheet />}
       {(editingLeafId !== null || mounted.editor) && <LazyCardEditorSheet />}
+      {(historyLeafId !== null || mounted.history) && <LazyMobileHistorySheet />}
       {(searchOpen || mounted.search) && <LazySearchSheet />}
       {(asideDrawerPlacementId !== null || mounted.aside) && (
         <LazyMarginAsideDrawer

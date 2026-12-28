@@ -32,6 +32,7 @@ export type IncomingNativeIntentPayload =
   | {
       intentId: string;
       kind: 'share-files';
+      caption?: string;
       text?: string;
       subject?: string;
       files: SharedNativeFileMeta[];
@@ -111,7 +112,7 @@ export async function dispatchIncomingNativeIntent(
     }
     const sharedCaption = formatSharedTextToMarkdown({
       subject: payload.subject,
-      text: payload.text
+      text: payload.caption ?? payload.text
     });
     let importedCount = 0;
     let sawTooLarge = false;

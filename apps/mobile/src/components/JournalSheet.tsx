@@ -240,7 +240,7 @@ export function JournalSheet() {
               leaves={leaves}
               currentLeafId={leaf?.id}
               onDismissKeyboard={() => {
-                if (editor && leaf) {
+                if (editor && !editor.isDestroyed && leaf) {
                   dirtyMdRef.current = htmlToMarkdown(editor.getHTML());
                   void flushSave();
                 }

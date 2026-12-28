@@ -246,7 +246,7 @@ export function CloudServerSyncTab({
           className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-[14px] bg-sunken text-[13.5px] font-medium text-ink-secondary active:opacity-80"
         >
           <LogOut size={14.5} />
-          断开当前同步服
+          断开当前同步服务
         </button>
       </div>
     );
@@ -395,7 +395,7 @@ export function CloudServerSyncTab({
         className="min-h-[48px] w-full rounded-[14px] bg-[var(--accent-seal)] text-[14.5px] font-semibold text-[var(--ink-on-seal)] active:scale-[0.99] disabled:opacity-50"
       >
         {submitting
-          ? '正在连接同步服…'
+          ? '正在连接同步服务…'
           : mode === 'login'
             ? '登录并开始同步'
             : '注册并开始同步'}

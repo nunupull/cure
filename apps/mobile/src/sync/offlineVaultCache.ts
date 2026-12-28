@@ -1,14 +1,15 @@
 /**
- * Offline-first IndexedDB storage for Cure Mobile (v2):
- * - Store `kv`: full vault snapshot, Cloud/WebDAV/S3/LAN sync sessions & offline mutation outboxes
+ * Offline-first IndexedDB storage for Cure Mobile (v3):
+ * - Store `kv`: full vault snapshot (including PDF annotations), Cloud/WebDAV/S3/LAN sessions & outboxes
  * - Store `blobs`: content-addressed binary PDF, image & voice-memo attachments verified by SHA-256
  *   with per-target `uploadedTargets` tracking and automatic LRU byte-budget eviction
+ * - Store `revisions`: bounded per-card SHA-256-deduplicated revision history & `'sync-conflict'` snapshots
  */
 
-import type { Desk, Folio, Leaf, Placement, Thread } from '@cure/core';
+import type { Annotation, Desk, Folio, Leaf, Placement, Thread } from '@cure/core';
 import type { SyncOpEnvelope } from '@cure/sync-protocol';
 import type { MobileBlob, MobileSource } from '../store/mobileTransport';
-import { safeSha256Hex } from '../utils/ids';
+import { safeRandomUUID, safeSha256Hex } from '../utils/ids';
 
 export interface MobileE2eeSessionConfig {
   enabled: boolean;
@@ -74,6 +75,7 @@ export interface CachedVaultRecord {
   threads: Thread[];
   leaves: Leaf[];
   sources: MobileSource[];
+  annotations?: Annotation[];
   blobs: MobileBlob[];
   fieldClocks?: Record<string, string>;
   stagedFields?: Record<string, Record<string, unknown>>;
@@ -103,13 +105,29 @@ export interface OfflineBlobCacheStats {
   blobIds: string[];
 }
 
+export type MobileLeafRevisionSource = 'edit' | 'sync-conflict' | 'restore-backup';
+
+export interface MobileLeafRevisionRecord {
+  revId: string;
+  leafId: string;
+  contentHash: string;
+  createdAt: number;
+  source: MobileLeafRevisionSource;
+  title: string;
+  contentMd: string;
+  deviceId: string;
+}
+
 export const DEFAULT_OFFLINE_BLOB_MAX_BYTES = 256 * 1024 * 1024;
+export const DEFAULT_MOBILE_MAX_LEAF_REVISIONS = 30;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
+const utf8Encoder = new TextEncoder();
 
 const DB_NAME = 'cure_mobile_vault_v1';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_KV = 'kv';
 const STORE_BLOBS = 'blobs';
+const STORE_REVISIONS = 'revisions';
 
 const KEY_VAULT = 'vault_snapshot';
 const KEY_CLOUD_SESSION = 'cloud_session';
@@ -123,6 +141,7 @@ const KEY_LAN_OUTBOX = 'lan_outbox';
 
 const memoryKvFallback = new Map<string, unknown>();
 const memoryBlobFallback = new Map<string, OfflineCachedBlobRecord>();
+const memoryRevisionFallback = new Map<string, MobileLeafRevisionRecord>();
 
 function openDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
@@ -136,6 +155,10 @@ function openDb(): Promise<IDBDatabase | null> {
         }
         if (!db.objectStoreNames.contains(STORE_BLOBS)) {
           db.createObjectStore(STORE_BLOBS, { keyPath: 'blobId' });
+        }
+        if (!db.objectStoreNames.contains(STORE_REVISIONS)) {
+          const revStore = db.createObjectStore(STORE_REVISIONS, { keyPath: 'revId' });
+          revStore.createIndex('byLeafId', 'leafId', { unique: false });
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -252,7 +275,9 @@ export async function saveOfflineBlobVerified(params: {
   ownedBytes.set(params.bytes);
   const actualSha = await safeSha256Hex(ownedBytes);
   if (SHA256_HEX_RE.test(normalizedId) && actualSha !== normalizedId) {
-    throw new Error(`附件 SHA-256 校验未通过（期望 ${normalizedId.slice(0, 12)}，实际 ${actualSha.slice(0, 12)}）`);
+    throw new Error(
+      `附件 SHA-256 校验未通过（期望 ${normalizedId.slice(0, 12)}，实际 ${actualSha.slice(0, 12)}）`
+    );
   }
 
   const maxBytes = params.maxCacheBytes ?? DEFAULT_OFFLINE_BLOB_MAX_BYTES;
@@ -331,7 +356,7 @@ export async function getOfflineBlobRecord(blobId: string): Promise<OfflineCache
     try {
       const tx = db.transaction(STORE_BLOBS, 'readonly');
       const req = tx.objectStore(STORE_BLOBS).get(normalizedId);
-      req.onsuccess = () => resolve((req.result as OfflineCachedBlobRecord | undefined) ?? null);
+      req.onsuccess = () => resolve((req.result as OfflineCachedBlobRecord[] | OfflineCachedBlobRecord | undefined) as OfflineCachedBlobRecord ?? null);
       req.onerror = () => resolve(null);
     } catch {
       resolve(null);
@@ -379,7 +404,8 @@ export async function listUnuploadedOfflineBlobsForTarget(
     .filter((b) => !(b.uploadedTargets ?? []).includes(targetKey))
     .map((b) => ({
       ...b,
-      bytes: b.bytes instanceof Uint8Array ? b.bytes : new Uint8Array(b.bytes as unknown as ArrayBuffer)
+      bytes:
+        b.bytes instanceof Uint8Array ? b.bytes : new Uint8Array(b.bytes as unknown as ArrayBuffer)
     }));
 }
 
@@ -427,6 +453,146 @@ export async function getOfflineBlobCacheStats(): Promise<OfflineBlobCacheStats>
   return { count: list.length, totalBytes, blobIds };
 }
 
+/* ---------- Card Revision History & `'sync-conflict'` Snapshots (`STORE_REVISIONS`) ---------- */
+
+async function idbListRevisionsByLeaf(
+  db: IDBDatabase,
+  leafId: string
+): Promise<MobileLeafRevisionRecord[]> {
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORE_REVISIONS, 'readonly');
+      const store = tx.objectStore(STORE_REVISIONS);
+      if (store.indexNames.contains('byLeafId')) {
+        const req = store.index('byLeafId').getAll(leafId);
+        req.onsuccess = () =>
+          resolve((req.result as MobileLeafRevisionRecord[] | undefined) ?? []);
+        req.onerror = () => resolve([]);
+      } else {
+        const req = store.getAll();
+        req.onsuccess = () => {
+          const all = (req.result as MobileLeafRevisionRecord[] | undefined) ?? [];
+          resolve(all.filter((r) => r.leafId === leafId));
+        };
+        req.onerror = () => resolve([]);
+      }
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
+export async function listMobileLeafRevisions(
+  leafId: string,
+  order: 'desc' | 'asc' = 'desc'
+): Promise<MobileLeafRevisionRecord[]> {
+  const cleanId = leafId.trim();
+  if (!cleanId) return [];
+  const db = await openDb();
+  const list =
+    !db || !db.objectStoreNames.contains(STORE_REVISIONS)
+      ? [...memoryRevisionFallback.values()].filter((r) => r.leafId === cleanId)
+      : await idbListRevisionsByLeaf(db, cleanId);
+  const sorted = [...list].sort(
+    (a, b) => a.createdAt - b.createdAt || a.revId.localeCompare(b.revId)
+  );
+  return order === 'asc' ? sorted : sorted.reverse();
+}
+
+export async function recordMobileLeafRevision(params: {
+  leafId: string;
+  title: string;
+  contentMd: string;
+  source?: MobileLeafRevisionSource;
+  deviceId?: string;
+  createdAt?: number;
+  maxRevisions?: number;
+}): Promise<{ recorded: boolean; revision: MobileLeafRevisionRecord; count: number }> {
+  const leafId = params.leafId.trim();
+  if (!leafId) throw new Error('缺少卡片标识');
+  const normMd = (params.contentMd ?? '').replace(/\r\n?/g, '\n');
+  const title = (params.title ?? '').trim();
+  const source: MobileLeafRevisionSource = params.source ?? 'edit';
+  const deviceId = (params.deviceId ?? 'mobile').trim() || 'mobile';
+  const createdAt = params.createdAt ?? Date.now();
+  const maxRevisions = Math.max(2, params.maxRevisions ?? DEFAULT_MOBILE_MAX_LEAF_REVISIONS);
+  const contentHash = await safeSha256Hex(utf8Encoder.encode(JSON.stringify([title, normMd])));
+
+  const chronological = await listMobileLeafRevisions(leafId, 'asc');
+  const last = chronological[chronological.length - 1];
+  if (last && last.contentHash === contentHash) {
+    if (source === 'sync-conflict' && last.source !== 'sync-conflict') {
+      const promoted: MobileLeafRevisionRecord = { ...last, source: 'sync-conflict' };
+      const db = await openDb();
+      if (!db || !db.objectStoreNames.contains(STORE_REVISIONS)) {
+        memoryRevisionFallback.set(promoted.revId, promoted);
+      } else {
+        await new Promise<void>((resolve) => {
+          const tx = db.transaction(STORE_REVISIONS, 'readwrite');
+          tx.objectStore(STORE_REVISIONS).put(promoted);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+        });
+      }
+      return { recorded: false, revision: promoted, count: chronological.length };
+    }
+    return { recorded: false, revision: last, count: chronological.length };
+  }
+
+  const nextRec: MobileLeafRevisionRecord = {
+    revId: `rev-${contentHash.slice(0, 12)}-${createdAt.toString(36)}-${safeRandomUUID().slice(0, 6)}`,
+    leafId,
+    contentHash,
+    createdAt,
+    source,
+    title,
+    contentMd: normMd,
+    deviceId
+  };
+
+  const combined = [...chronological, nextRec];
+  const evictCount = Math.max(0, combined.length - maxRevisions);
+  const evicted = combined.slice(0, evictCount);
+  const kept = combined.slice(evictCount);
+
+  const db = await openDb();
+  if (!db || !db.objectStoreNames.contains(STORE_REVISIONS)) {
+    for (const ev of evicted) memoryRevisionFallback.delete(ev.revId);
+    memoryRevisionFallback.set(nextRec.revId, nextRec);
+    return { recorded: true, revision: nextRec, count: kept.length };
+  }
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_REVISIONS, 'readwrite');
+      const store = tx.objectStore(STORE_REVISIONS);
+      for (const ev of evicted) store.delete(ev.revId);
+      store.put(nextRec);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+  return { recorded: true, revision: nextRec, count: kept.length };
+}
+
+export async function clearAllMobileRevisions(): Promise<void> {
+  memoryRevisionFallback.clear();
+  const db = await openDb();
+  if (!db || !db.objectStoreNames.contains(STORE_REVISIONS)) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_REVISIONS, 'readwrite');
+      tx.objectStore(STORE_REVISIONS).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
 export const offlineVaultCache = {
   loadVault: () => kvGet<CachedVaultRecord>(KEY_VAULT),
   saveVault: (record: CachedVaultRecord) => kvSet(KEY_VAULT, record),
@@ -448,7 +614,8 @@ export const offlineVaultCache = {
   saveLanSession: (session: LanBridgeSession) => kvSet(KEY_LAN_SESSION, session),
   clearLanSession: () => kvDelete(KEY_LAN_SESSION),
 
-  loadCloudOutbox: async (): Promise<SyncOpEnvelope[]> => (await kvGet<SyncOpEnvelope[]>(KEY_CLOUD_OUTBOX)) ?? [],
+  loadCloudOutbox: async (): Promise<SyncOpEnvelope[]> =>
+    (await kvGet<SyncOpEnvelope[]>(KEY_CLOUD_OUTBOX)) ?? [],
   saveCloudOutbox: (ops: SyncOpEnvelope[]) => kvSet(KEY_CLOUD_OUTBOX, ops),
 
   loadWebDavOutbox: async (): Promise<SyncOpEnvelope[]> =>
@@ -459,7 +626,8 @@ export const offlineVaultCache = {
     (await kvGet<SyncOpEnvelope[]>(KEY_S3_OUTBOX)) ?? [],
   saveS3Outbox: (ops: SyncOpEnvelope[]) => kvSet(KEY_S3_OUTBOX, ops),
 
-  loadLanOutbox: async (): Promise<QueuedLanRequest[]> => (await kvGet<QueuedLanRequest[]>(KEY_LAN_OUTBOX)) ?? [],
+  loadLanOutbox: async (): Promise<QueuedLanRequest[]> =>
+    (await kvGet<QueuedLanRequest[]>(KEY_LAN_OUTBOX)) ?? [],
   saveLanOutbox: (reqs: QueuedLanRequest[]) => kvSet(KEY_LAN_OUTBOX, reqs),
 
   saveBlob: saveOfflineBlobVerified,
@@ -469,5 +637,9 @@ export const offlineVaultCache = {
   listUnuploadedBlobs: listUnuploadedOfflineBlobsForTarget,
   deleteBlob: deleteOfflineBlobRecord,
   clearBlobs: clearAllOfflineBlobs,
-  getBlobStats: getOfflineBlobCacheStats
+  getBlobStats: getOfflineBlobCacheStats,
+
+  recordRevision: recordMobileLeafRevision,
+  listRevisions: listMobileLeafRevisions,
+  clearRevisions: clearAllMobileRevisions
 };

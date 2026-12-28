@@ -10,6 +10,7 @@ import {
 import { installMobileProtocolS3Runner } from '../sync/mobileS3Runner';
 import { installMobileProtocolWebDavRunner } from '../sync/mobileWebDavRunner';
 import { isNativeMobileRuntime, mobileFetch, resolveLanEndpointUrl } from '../utils/mobileHttp';
+import { bindMobileLifecycleSync } from '../utils/mobileLifecycleSync';
 import { createMobileCardActions } from './mobileCardActions';
 import { createMobileSyncActions } from './mobileSyncActions';
 import {
@@ -55,7 +56,6 @@ const cloudClient = new MobileCloudSyncClient(getOrCreateDeviceId());
 let eventSource: EventSource | null = null;
 let lanPollTimer: ReturnType<typeof setInterval> | null = null;
 let bannerTimer: ReturnType<typeof setTimeout> | null = null;
-let onlineListenerBound = false;
 
 let cachedMeta: MobileCachedSyncMeta = {
   yjsByLeaf: {},
@@ -65,10 +65,8 @@ let cachedMeta: MobileCachedSyncMeta = {
 
 export const useMobileStore = create<MobileState>((set, get) => {
   const disconnectLanLiveUpdates = (): void => {
-    if (eventSource) {
-      eventSource.close();
-      eventSource = null;
-    }
+    eventSource?.close();
+    eventSource = null;
     if (lanPollTimer !== null) {
       clearInterval(lanPollTimer);
       lanPollTimer = null;
@@ -92,9 +90,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
         `/api/mobile/events?token=${encodeURIComponent(token)}`
       );
       const es = new EventSource(esUrl);
-      es.addEventListener('vault-change', () => {
-        void get().refreshSnapshot();
-      });
+      es.addEventListener('vault-change', () => void get().refreshSnapshot());
       es.onerror = () => {};
       eventSource = es;
     } catch {
@@ -102,10 +98,9 @@ export const useMobileStore = create<MobileState>((set, get) => {
     }
   };
 
-  const apiFetch = async (path: string, init?: RequestInit): Promise<Response> => {
+  const apiFetch = (path: string, init?: RequestInit): Promise<Response> => {
     const tok = get().token;
-    const fullUrl = resolveLanEndpointUrl(get().lanServerUrl, path);
-    return mobileFetch(fullUrl, {
+    return mobileFetch(resolveLanEndpointUrl(get().lanServerUrl, path), {
       ...init,
       headers: {
         'Content-Type': 'application/json',
@@ -141,6 +136,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
       threads: rec.threads,
       leaves: rec.leaves,
       sources: rec.sources,
+      annotations: rec.annotations ?? [],
       blobs: rec.blobs,
       activeDeskId: nextDeskId,
       deskTrailIds: s.deskTrailIds.length > 0 ? s.deskTrailIds : nextDeskId ? [nextDeskId] : []
@@ -159,14 +155,21 @@ export const useMobileStore = create<MobileState>((set, get) => {
   };
 
   const bindConnectivityListeners = () => {
-    if (onlineListenerBound || typeof window === 'undefined') return;
-    onlineListenerBound = true;
-    const wake = () => {
-      if (navigator.onLine) void get().syncNow();
-    };
-    window.addEventListener('online', wake);
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') wake();
+    bindMobileLifecycleSync({
+      getState: get,
+      onPauseLive: () => {
+        cloudClient.pauseStream();
+        disconnectLanLiveUpdates();
+      },
+      onResumeLive: () => {
+        if (get().cloudSession) cloudClient.resumeStream();
+        else if (get().connectionMode === 'lan' && get().token) {
+          connectLanLiveUpdates(get().lanServerUrl, get().token);
+        }
+      },
+      onOnlineWake: () => {
+        if (get().cloudSession) cloudClient.notifyOnline();
+      }
     });
   };
 
@@ -214,6 +217,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
     threads: [],
     leaves: [],
     sources: [],
+    annotations: [],
     blobs: [],
 
     activeDeskId: null,
@@ -228,6 +232,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
     captureAttachPlacementId: null,
     captureInitialMarkdown: '',
     editingLeafId: null,
+    historyLeafId: null,
     asideDrawerPlacementId: null,
     refilePlacementId: null,
     searchOpen: false,
@@ -286,9 +291,17 @@ export const useMobileStore = create<MobileState>((set, get) => {
           connectionMode: cachedVault ? 'cloud' : 'connecting'
         });
         await syncActions.runCloudSync();
-        cloudClient.connectStream(get().cloudSession ?? savedCloud, () => {
-          void syncActions.runCloudSync();
-        });
+        cloudClient.connectStream(
+          get().cloudSession ?? savedCloud,
+          () => void syncActions.runCloudSync(),
+          {
+            getAccessToken: () => get().cloudSession?.accessToken ?? savedCloud.accessToken,
+            onSessionUpdated: (next) => {
+              set({ cloudSession: next });
+              void offlineVaultCache.saveCloudSession(next);
+            }
+          }
+        );
         return;
       }
 
@@ -377,6 +390,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
         threads: seed.threads,
         leaves: seed.leaves,
         sources: [],
+        annotations: [],
         blobs: [],
         activeDeskId: deskId,
         deskTrailIds: [deskId],
@@ -401,6 +415,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
           threads: data.threads ?? [],
           leaves: data.leaves ?? [],
           sources: data.sources ?? [],
+          annotations: data.annotations ?? [],
           blobs: data.blobs ?? [],
           yjsByLeaf: cachedMeta.yjsByLeaf,
           lastPulledSeq: cachedMeta.lastPulledSeq,
@@ -416,49 +431,39 @@ export const useMobileStore = create<MobileState>((set, get) => {
     },
 
     setActiveDesk: (deskId) =>
-      set({
-        activeDeskId: deskId,
-        deskTrailIds: [deskId],
-        walletOpen: false,
-        asideDrawerPlacementId: null
-      }),
+      set({ activeDeskId: deskId, deskTrailIds: [deskId], walletOpen: false, asideDrawerPlacementId: null }),
     enterSubDesk: (deskId) =>
       set((s) => {
         const base = s.deskTrailIds.length > 0 ? s.deskTrailIds : s.activeDeskId ? [s.activeDeskId] : [];
-        const existingIdx = base.indexOf(deskId);
-        const nextTrail = existingIdx >= 0 ? base.slice(0, existingIdx + 1) : [...base, deskId];
+        const idx = base.indexOf(deskId);
+        const nextTrail = idx >= 0 ? base.slice(0, idx + 1) : [...base, deskId];
         return { activeDeskId: deskId, deskTrailIds: nextTrail, asideDrawerPlacementId: null };
       }),
     navigateBreadcrumbDesk: (deskId) =>
       set((s) => {
         const idx = s.deskTrailIds.indexOf(deskId);
-        const nextTrail = idx >= 0 ? s.deskTrailIds.slice(0, idx + 1) : [deskId];
-        return { activeDeskId: deskId, deskTrailIds: nextTrail, asideDrawerPlacementId: null };
+        return {
+          activeDeskId: deskId,
+          deskTrailIds: idx >= 0 ? s.deskTrailIds.slice(0, idx + 1) : [deskId],
+          asideDrawerPlacementId: null
+        };
       }),
     setViewDepth: (depth) => set({ viewDepth: depth, asideDrawerPlacementId: null }),
     setWalletOpen: (open) => set({ walletOpen: open }),
     setJournalOpen: (open) => set({ journalOpen: open, walletOpen: false }),
     setSyncSettingsOpen: (open, tab) =>
-      set((s) => ({
-        syncSettingsOpen: open,
-        ...(tab ? { activeSyncTab: tab } : open ? {} : { activeSyncTab: s.activeSyncTab })
-      })),
+      set((s) => ({ syncSettingsOpen: open, ...(tab ? { activeSyncTab: tab } : { activeSyncTab: s.activeSyncTab }) })),
     setActiveSyncTab: (tab) => set({ activeSyncTab: tab }),
     setReadingLeafId: (leafId) => set({ readingLeafId: leafId }),
     setLightboxImage: (img) => set({ lightboxImage: img }),
     openCapture: (attachToPlacementId = null, initialMarkdown = '') =>
-      set({
-        captureOpen: true,
-        captureAttachPlacementId: attachToPlacementId,
-        captureInitialMarkdown: initialMarkdown
-      }),
-    closeCapture: () =>
-      set({ captureOpen: false, captureAttachPlacementId: null, captureInitialMarkdown: '' }),
+      set({ captureOpen: true, captureAttachPlacementId: attachToPlacementId, captureInitialMarkdown: initialMarkdown }),
+    closeCapture: () => set({ captureOpen: false, captureAttachPlacementId: null, captureInitialMarkdown: '' }),
     setEditingLeafId: (leafId) => set({ editingLeafId: leafId }),
+    setHistoryLeafId: (leafId) => set({ historyLeafId: leafId }),
     setAsideDrawerPlacementId: (placementId) => set({ asideDrawerPlacementId: placementId }),
     setRefilePlacementId: (placementId) => set({ refilePlacementId: placementId }),
-    setSearchOpen: (open) =>
-      set((s) => ({ searchOpen: open, initialSearchTag: open ? s.initialSearchTag : null })),
+    setSearchOpen: (open) => set((s) => ({ searchOpen: open, initialSearchTag: open ? s.initialSearchTag : null })),
     openSearchWithTag: (tag) => set({ searchOpen: true, initialSearchTag: tag }),
     jumpToPlacement: (placementId) => {
       const p = get().placements.find((x) => x.id === placementId);
@@ -472,21 +477,16 @@ export const useMobileStore = create<MobileState>((set, get) => {
       });
       setTimeout(() => {
         if (typeof document !== 'undefined') {
-          document
-            .querySelector(`[data-mobile-placement="${placementId}"]`)
-            ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          document.querySelector(`[data-mobile-placement="${placementId}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
       }, 120);
       setTimeout(() => {
         if (get().focusPlacementId === placementId) set({ focusPlacementId: null });
       }, 1800);
     },
-
     clearBanner: () => {
-      if (bannerTimer !== null) {
-        clearTimeout(bannerTimer);
-        bannerTimer = null;
-      }
+      if (bannerTimer !== null) clearTimeout(bannerTimer);
+      bannerTimer = null;
       set({ banner: null });
     },
     showBanner: (b) => {

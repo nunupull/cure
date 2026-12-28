@@ -1,6 +1,7 @@
 package io.github.nunupull.cure;
 
 import android.Manifest;
+import android.app.Activity;
 import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.Context;
@@ -9,6 +10,7 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.provider.OpenableColumns;
 import android.util.Base64;
+import androidx.core.content.FileProvider;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -23,6 +25,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
@@ -316,6 +319,104 @@ public class CureIntentBridgePlugin extends Plugin {
             } finally {
                 //noinspection ResultOfMethodCallIgnored
                 target.delete();
+            }
+        });
+    }
+
+    @PluginMethod
+    public void sharePayload(final PluginCall call) {
+        final String chooserTitle = call.getString("title", "分享自 Cure");
+        final String subject = call.getString("subject", "");
+        final String text = call.getString("text", "");
+        final String filename = call.getString("filename", "");
+        final String mime = call.getString("mime", "");
+        final String base64 = call.getString("base64", "");
+        final String fileContent = call.getString("fileContent", "");
+
+        final boolean hasFileBytes =
+            (base64 != null && !base64.trim().isEmpty()) ||
+            (fileContent != null && !fileContent.isEmpty());
+
+        if (!hasFileBytes && (text == null || text.trim().isEmpty())) {
+            call.reject("Nothing to share");
+            return;
+        }
+
+        ioExecutor.execute(() -> {
+            try {
+                Context context = getContext();
+                if (context == null) {
+                    call.reject("Android context unavailable");
+                    return;
+                }
+                cleanStaleSharedCache(context);
+
+                final Intent sendIntent = new Intent(Intent.ACTION_SEND);
+                if (hasFileBytes) {
+                    String cleanName = (filename != null ? filename.trim() : "")
+                        .replaceAll("[\\\\/:*?\"<>|]+", "-");
+                    if (cleanName.isEmpty()) {
+                        cleanName = "cure-export.md";
+                    }
+                    byte[] rawBytes = (base64 != null && !base64.trim().isEmpty())
+                        ? Base64.decode(base64.trim(), Base64.DEFAULT)
+                        : fileContent.getBytes(StandardCharsets.UTF_8);
+
+                    File outFile = new File(getSharedCacheDir(context), cleanName);
+                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                        fos.write(rawBytes);
+                        fos.flush();
+                    }
+
+                    Uri contentUri = FileProvider.getUriForFile(
+                        context,
+                        context.getPackageName() + ".fileprovider",
+                        outFile
+                    );
+                    String resolvedMime = (mime != null && !mime.trim().isEmpty())
+                        ? mime.trim()
+                        : "application/octet-stream";
+                    sendIntent.setType(resolvedMime);
+                    sendIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
+                    sendIntent.setClipData(ClipData.newRawUri(cleanName, contentUri));
+                    sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    if (text != null && !text.trim().isEmpty()) {
+                        sendIntent.putExtra(Intent.EXTRA_TEXT, text);
+                    }
+                } else {
+                    sendIntent.setType("text/plain");
+                    sendIntent.putExtra(Intent.EXTRA_TEXT, text);
+                }
+
+                if (subject != null && !subject.trim().isEmpty()) {
+                    sendIntent.putExtra(Intent.EXTRA_SUBJECT, subject.trim());
+                }
+
+                final Intent chooser = Intent.createChooser(
+                    sendIntent,
+                    chooserTitle != null && !chooserTitle.isEmpty() ? chooserTitle : "分享"
+                );
+                Activity activity = getActivity();
+                if (activity != null) {
+                    activity.runOnUiThread(() -> {
+                        try {
+                            activity.startActivity(chooser);
+                            JSObject res = new JSObject();
+                            res.put("shared", true);
+                            call.resolve(res);
+                        } catch (Exception uiEx) {
+                            call.reject("Failed to launch Android share sheet", uiEx);
+                        }
+                    });
+                } else {
+                    chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    context.startActivity(chooser);
+                    JSObject res = new JSObject();
+                    res.put("shared", true);
+                    call.resolve(res);
+                }
+            } catch (Exception ex) {
+                call.reject("Failed to prepare outbound share payload", ex);
             }
         });
     }

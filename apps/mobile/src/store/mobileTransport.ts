@@ -4,6 +4,7 @@
  */
 
 import type {
+  Annotation,
   Desk,
   FlowRole,
   Folio,
@@ -204,6 +205,7 @@ export interface MobileState {
   threads: Thread[];
   leaves: Leaf[];
   sources: MobileSource[];
+  annotations: Annotation[];
   blobs: MobileBlob[];
 
   activeDeskId: string | null;
@@ -218,6 +220,7 @@ export interface MobileState {
   captureAttachPlacementId: string | null;
   captureInitialMarkdown: string;
   editingLeafId: string | null;
+  historyLeafId: string | null;
   asideDrawerPlacementId: string | null;
   refilePlacementId: string | null;
   searchOpen: boolean;
@@ -311,6 +314,7 @@ export interface MobileState {
   openCapture: (attachToPlacementId?: string | null, initialMarkdown?: string) => void;
   closeCapture: () => void;
   setEditingLeafId: (leafId: string | null) => void;
+  setHistoryLeafId: (leafId: string | null) => void;
   setAsideDrawerPlacementId: (placementId: string | null) => void;
   setRefilePlacementId: (placementId: string | null) => void;
   setSearchOpen: (open: boolean) => void;
@@ -453,6 +457,7 @@ export function buildVaultRecord(s: MobileState, meta: MobileCachedSyncMeta): Ca
     threads: s.threads,
     leaves: s.leaves,
     sources: s.sources,
+    annotations: s.annotations,
     blobs: s.blobs,
     fieldClocks: meta.fieldClocks,
     stagedFields: meta.stagedFields,

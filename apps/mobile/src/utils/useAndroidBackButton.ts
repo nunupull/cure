@@ -35,7 +35,12 @@ export type BackButtonClosableState = Pick<
   | 'viewDepth'
   | 'setViewDepth'
 > &
-  Partial<Pick<MobileState, 'deskTrailIds' | 'activeDeskId' | 'navigateBreadcrumbDesk'>>;
+  Partial<
+    Pick<
+      MobileState,
+      'historyLeafId' | 'setHistoryLeafId' | 'deskTrailIds' | 'activeDeskId' | 'navigateBreadcrumbDesk'
+    >
+  >;
 
 /**
  * Deterministically closes the topmost open mobile overlay or returns from
@@ -49,6 +54,10 @@ export function popTopMobileOverlay(state: BackButtonClosableState): boolean {
   }
   if (state.captureOpen) {
     state.closeCapture();
+    return true;
+  }
+  if (state.historyLeafId && state.setHistoryLeafId) {
+    state.setHistoryLeafId(null);
     return true;
   }
   if (state.editingLeafId !== null) {

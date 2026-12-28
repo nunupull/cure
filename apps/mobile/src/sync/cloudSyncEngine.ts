@@ -7,6 +7,7 @@
 
 import { HlcClock } from '@cure/core';
 import {
+  VaultStreamClient,
   base64ToBytes,
   bytesToBase64,
   computeBlobLookupId,
@@ -85,8 +86,7 @@ export class MobileCloudSyncClient {
   private clock: HlcClock;
   private refreshPromise: Promise<CloudSyncSession | null> | null = null;
   private cachedKeys: { cacheKey: string; keys: DerivedVaultKeys } | null = null;
-  private ws: WebSocket | null = null;
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private streamClient: VaultStreamClient | null = null;
   private fetchImpl: typeof fetch;
 
   constructor(deviceId?: string, fetchImpl?: typeof fetch) {
@@ -525,49 +525,51 @@ export class MobileCloudSyncClient {
     return { bytes, mime, session: active };
   }
 
-  connectStream(session: CloudSyncSession, onWakeup: () => void): void {
+  connectStream(
+    session: CloudSyncSession,
+    onWakeup: () => void,
+    options?: {
+      getAccessToken?: () => string | null;
+      onSessionUpdated?: (next: CloudSyncSession) => void;
+    }
+  ): void {
     this.disconnectStream();
     if (typeof WebSocket === 'undefined') return;
-    const wsUrl = `${session.serverUrl.replace(/^http/i, 'ws')}/v1/vaults/${encodeURIComponent(
-      session.vaultId
-    )}/stream?token=${encodeURIComponent(session.accessToken)}`;
-    try {
-      const ws = new WebSocket(wsUrl);
-      this.ws = ws;
-      ws.onmessage = (ev) => {
-        try {
-          const msg = JSON.parse(String(ev.data)) as { type?: string };
-          if (msg.type === 'seq') onWakeup();
-        } catch {
-          // ignore
-        }
-      };
-      ws.onclose = () => {
-        if (this.ws === ws) {
-          this.ws = null;
-          this.reconnectTimer = setTimeout(() => {
-            this.connectStream(session, onWakeup);
-          }, 5000);
-        }
-      };
-    } catch {
-      // retry via periodic sync / online event
-    }
+    let activeSession = session;
+    const client = new VaultStreamClient({
+      serverUrl: activeSession.serverUrl,
+      vaultId: activeSession.vaultId,
+      pathStyle: 'vault-stream',
+      getAccessToken: () => options?.getAccessToken?.() ?? activeSession.accessToken,
+      onSeqWakeup: () => onWakeup(),
+      onAuthRefresh: async () => {
+        const refreshed = await this.refreshSession(activeSession);
+        if (!refreshed) return null;
+        activeSession = refreshed;
+        options?.onSessionUpdated?.(refreshed);
+        return refreshed.accessToken;
+      }
+    });
+    this.streamClient = client;
+    client.start();
+  }
+
+  pauseStream(): void {
+    this.streamClient?.pause();
+  }
+
+  resumeStream(): void {
+    this.streamClient?.resume();
+  }
+
+  notifyOnline(): void {
+    this.streamClient?.onOnline();
   }
 
   disconnectStream(): void {
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-    if (this.ws) {
-      const prev = this.ws;
-      this.ws = null;
-      try {
-        prev.close();
-      } catch {
-        // ignore
-      }
+    if (this.streamClient) {
+      this.streamClient.stop();
+      this.streamClient = null;
     }
   }
 }

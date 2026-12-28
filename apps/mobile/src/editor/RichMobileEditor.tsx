@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EditorContent, useEditor, type Editor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Highlight from '@tiptap/extension-highlight';
@@ -11,9 +11,15 @@ import {
   Bold, CheckSquare, ChevronDown, Code, Hash, Heading2, Heading3,
   Highlighter, Link2, List, ListOrdered, Quote, Redo2, Search, Undo2
 } from 'lucide-react';
-import type { Leaf } from '@cure/core';
+import { getMergedLeafTags, type Leaf } from '@cure/core';
 import { haptic } from '../utils/haptic';
 import { htmlToMarkdown, markdownToHtml } from './markdownCodec';
+import { MobileAcademicExtensions } from './mobileAcademicExtensions';
+import { MobileInlineAutocomplete } from './MobileInlineAutocomplete';
+
+export function isLiveEditor(ed: Editor | null | undefined): ed is Editor {
+  return Boolean(ed && !ed.isDestroyed);
+}
 
 export interface RichMobileEditorProps {
   initialMarkdown: string;
@@ -38,8 +44,8 @@ export function RichMobileEditor({
   onChangeRef.current = onChangeMarkdown;
   const loadedKeyRef = useRef<string>('');
 
-  const editor = useEditor({
-    extensions: [
+  const extensions = useMemo(
+    () => [
       StarterKit.configure({
         heading: { levels: [1, 2, 3] }
       }),
@@ -47,40 +53,64 @@ export function RichMobileEditor({
       TaskList,
       TaskItem.configure({ nested: true }),
       Typography,
+      ...MobileAcademicExtensions,
       Placeholder.configure({
         placeholder
       })
     ],
-    content: markdownToHtml(initialMarkdown),
-    editorProps: {
+    [placeholder]
+  );
+
+  const editorProps = useMemo(
+    () => ({
       attributes: {
         class: `cure-mobile-prose cure-mobile-wysiwyg focus:outline-none ${
           compact ? 'min-h-[116px]' : 'min-h-[320px]'
         }`,
         spellcheck: 'false'
       }
-    },
-    onUpdate: ({ editor: ed }) => {
+    }),
+    [compact]
+  );
+
+  const initialHtml = useMemo(() => markdownToHtml(initialMarkdown), [resetKey]);
+
+  const handleUpdate = useCallback(({ editor: ed }: { editor: Editor }) => {
+    if (!ed.isDestroyed) {
       onChangeRef.current(htmlToMarkdown(ed.getHTML()));
     }
+  }, []);
+
+  const editor = useEditor({
+    immediatelyRender: false,
+    extensions,
+    content: initialHtml,
+    editorProps,
+    onUpdate: handleUpdate
   });
 
   useEffect(() => {
-    onEditorReady?.(editor ?? null);
+    onEditorReady?.(isLiveEditor(editor) ? editor : null);
     return () => onEditorReady?.(null);
   }, [editor, onEditorReady]);
 
   useEffect(() => {
-    if (!editor) return;
+    if (!isLiveEditor(editor)) return;
+    let focusTimer: number | null = null;
     if (loadedKeyRef.current !== resetKey) {
       loadedKeyRef.current = resetKey;
       editor.commands.setContent(markdownToHtml(initialMarkdown), { emitUpdate: false });
       if (autoFocus) {
-        window.setTimeout(() => {
-          editor.commands.focus('end');
+        focusTimer = window.setTimeout(() => {
+          if (isLiveEditor(editor)) {
+            editor.commands.focus('end');
+          }
         }, 160);
       }
     }
+    return () => {
+      if (focusTimer !== null) window.clearTimeout(focusTimer);
+    };
   }, [editor, resetKey, initialMarkdown, autoFocus]);
 
   return <EditorContent editor={editor} />;
@@ -101,21 +131,22 @@ export function MobileFormatBar({
   compact = false,
   onDismissKeyboard
 }: MobileFormatBarProps) {
+  const liveEditor = isLiveEditor(editor) ? editor : null;
   const [, setTick] = useState(0);
   const [tray, setTray] = useState<'none' | 'link' | 'tag'>('none');
   const [query, setQuery] = useState('');
   const [newTag, setNewTag] = useState('');
 
   useEffect(() => {
-    if (!editor) return;
+    if (!liveEditor) return;
     const refresh = () => setTick((t) => t + 1);
-    editor.on('selectionUpdate', refresh);
-    editor.on('transaction', refresh);
+    liveEditor.on('selectionUpdate', refresh);
+    liveEditor.on('transaction', refresh);
     return () => {
-      editor.off('selectionUpdate', refresh);
-      editor.off('transaction', refresh);
+      liveEditor.off('selectionUpdate', refresh);
+      liveEditor.off('transaction', refresh);
     };
-  }, [editor]);
+  }, [liveEditor]);
 
   const linkCandidates = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -128,14 +159,15 @@ export function MobileFormatBar({
   const existingTags = useMemo(() => {
     const counts = new Map<string, number>();
     for (const l of leaves) {
-      for (const t of l.tags) {
+      if (l.deletedAtHlc !== null) continue;
+      for (const t of getMergedLeafTags(l)) {
         counts.set(t, (counts.get(t) ?? 0) + 1);
       }
     }
     return [...counts.entries()]
       .sort((a, b) => b[1] - a[1])
       .map(([tag]) => tag)
-      .slice(0, 16);
+      .slice(0, 18);
   }, [leaves]);
 
   const keepFocus = (e: React.MouseEvent | React.PointerEvent) => {
@@ -143,9 +175,9 @@ export function MobileFormatBar({
   };
 
   const runCmd = (fn: (ed: Editor) => void) => {
-    if (!editor) return;
+    if (!liveEditor) return;
     haptic(6);
-    fn(editor);
+    fn(liveEditor);
   };
 
   const cycleHeading = (ed: Editor) => {
@@ -159,141 +191,57 @@ export function MobileFormatBar({
   };
 
   const insertWikilink = (title: string) => {
-    if (!editor) return;
+    if (!liveEditor) return;
     haptic(8);
-    editor.chain().focus().insertContent(`[[${title}]] `).run();
+    liveEditor.chain().focus().insertContent(`[[${title}]] `).run();
     setTray('none');
     setQuery('');
   };
 
   const insertTag = (raw: string) => {
     const clean = raw.replace(/^#+/, '').trim();
-    if (!editor || !clean) return;
+    if (!liveEditor || !clean) return;
     haptic(8);
-    editor.chain().focus().insertContent(`#${clean} `).run();
+    liveEditor.chain().focus().insertContent(`#${clean} `).run();
     setNewTag('');
     setTray('none');
   };
 
-  const isH2 = editor?.isActive('heading', { level: 2 }) ?? false;
-  const isH3 = editor?.isActive('heading', { level: 3 }) ?? false;
-  const isHeading = isH2 || isH3 || (editor?.isActive('heading', { level: 1 }) ?? false);
-  const isBold = editor?.isActive('bold') ?? false;
-  const isHighlight = editor?.isActive('highlight') ?? false;
-  const isTask = editor?.isActive('taskList') ?? false;
-  const isBullet = editor?.isActive('bulletList') ?? false;
-  const isOrdered = editor?.isActive('orderedList') ?? false;
-  const isQuote = editor?.isActive('blockquote') ?? false;
-  const isCode = editor?.isActive('code') ?? false;
-  const canUndo = editor?.can().undo() ?? false;
-  const canRedo = editor?.can().redo() ?? false;
+  const isH2 = liveEditor?.isActive('heading', { level: 2 }) ?? false;
+  const isH3 = liveEditor?.isActive('heading', { level: 3 }) ?? false;
+  const isHeading = isH2 || isH3 || (liveEditor?.isActive('heading', { level: 1 }) ?? false);
+  const isBold = liveEditor?.isActive('bold') ?? false;
+  const isHighlight = liveEditor?.isActive('highlight') ?? false;
+  const isTask = liveEditor?.isActive('taskList') ?? false;
+  const isBullet = liveEditor?.isActive('bulletList') ?? false;
+  const isOrdered = liveEditor?.isActive('orderedList') ?? false;
+  const isQuote = liveEditor?.isActive('blockquote') ?? false;
+  const isCode = liveEditor?.isActive('code') ?? false;
+  const canUndo = liveEditor?.can().undo() ?? false;
+  const canRedo = liveEditor?.can().redo() ?? false;
 
+  const baseButtons = [
+    { id: 'heading', label: isH3 ? '小标题' : '标题', icon: isH3 ? Heading3 : Heading2, active: isHeading, run: cycleHeading },
+    { id: 'bold', label: '加粗', icon: Bold, active: isBold, run: (ed: Editor) => ed.chain().focus().toggleBold().run() },
+    { id: 'highlight', label: '高亮', icon: Highlighter, active: isHighlight, run: (ed: Editor) => ed.chain().focus().toggleHighlight().run() },
+    { id: 'task', label: '待办', icon: CheckSquare, active: isTask, run: (ed: Editor) => ed.chain().focus().toggleTaskList().run() },
+    { id: 'bullet', label: '列表', icon: List, active: isBullet, run: (ed: Editor) => ed.chain().focus().toggleBulletList().run() }
+  ];
   const buttons = compact
     ? [
-        {
-          id: 'heading',
-          label: isH3 ? '小标题' : '标题',
-          icon: isH3 ? Heading3 : Heading2,
-          active: isHeading,
-          run: cycleHeading
-        },
-        {
-          id: 'bold',
-          label: '加粗',
-          icon: Bold,
-          active: isBold,
-          run: (ed: Editor) => ed.chain().focus().toggleBold().run()
-        },
-        {
-          id: 'highlight',
-          label: '高亮',
-          icon: Highlighter,
-          active: isHighlight,
-          run: (ed: Editor) => ed.chain().focus().toggleHighlight().run()
-        },
-        {
-          id: 'task',
-          label: '待办',
-          icon: CheckSquare,
-          active: isTask,
-          run: (ed: Editor) => ed.chain().focus().toggleTaskList().run()
-        },
-        {
-          id: 'bullet',
-          label: '列表',
-          icon: List,
-          active: isBullet,
-          run: (ed: Editor) => ed.chain().focus().toggleBulletList().run()
-        },
-        {
-          id: 'quote',
-          label: '引用',
-          icon: Quote,
-          active: isQuote,
-          run: (ed: Editor) => ed.chain().focus().toggleBlockquote().run()
-        }
+        ...baseButtons,
+        { id: 'quote', label: '引用', icon: Quote, active: isQuote, run: (ed: Editor) => ed.chain().focus().toggleBlockquote().run() }
       ]
     : [
-        {
-          id: 'heading',
-          label: isH3 ? '小标题' : '标题',
-          icon: isH3 ? Heading3 : Heading2,
-          active: isHeading,
-          run: cycleHeading
-        },
-        {
-          id: 'bold',
-          label: '加粗',
-          icon: Bold,
-          active: isBold,
-          run: (ed: Editor) => ed.chain().focus().toggleBold().run()
-        },
-        {
-          id: 'highlight',
-          label: '高亮',
-          icon: Highlighter,
-          active: isHighlight,
-          run: (ed: Editor) => ed.chain().focus().toggleHighlight().run()
-        },
-        {
-          id: 'task',
-          label: '待办',
-          icon: CheckSquare,
-          active: isTask,
-          run: (ed: Editor) => ed.chain().focus().toggleTaskList().run()
-        },
-        {
-          id: 'bullet',
-          label: '列表',
-          icon: List,
-          active: isBullet,
-          run: (ed: Editor) => ed.chain().focus().toggleBulletList().run()
-        },
-        {
-          id: 'ordered',
-          label: '编号',
-          icon: ListOrdered,
-          active: isOrdered,
-          run: (ed: Editor) => ed.chain().focus().toggleOrderedList().run()
-        },
-        {
-          id: 'quote',
-          label: '引用',
-          icon: Quote,
-          active: isQuote,
-          run: (ed: Editor) => ed.chain().focus().toggleBlockquote().run()
-        },
-        {
-          id: 'code',
-          label: '代码',
-          icon: Code,
-          active: isCode,
-          run: (ed: Editor) => ed.chain().focus().toggleCode().run()
-        }
+        ...baseButtons,
+        { id: 'ordered', label: '编号', icon: ListOrdered, active: isOrdered, run: (ed: Editor) => ed.chain().focus().toggleOrderedList().run() },
+        { id: 'quote', label: '引用', icon: Quote, active: isQuote, run: (ed: Editor) => ed.chain().focus().toggleBlockquote().run() },
+        { id: 'code', label: '代码', icon: Code, active: isCode, run: (ed: Editor) => ed.chain().focus().toggleCode().run() }
       ];
 
   return (
     <div style={{ backgroundColor: 'var(--surface-shell)' }} className="border-t border-[var(--hairline)]">
+      <MobileInlineAutocomplete editor={editor} leaves={leaves} currentLeafId={currentLeafId} />
       {/* Expandable inline picker tray above keyboard — zero symbol typing for [[links]] & #tags */}
       <AnimatePresence>
         {tray !== 'none' && (
@@ -478,7 +426,7 @@ export function MobileFormatBar({
             type="button"
             aria-label="收起键盘"
             onClick={() => {
-              editor?.commands.blur();
+              liveEditor?.commands.blur();
               onDismissKeyboard();
             }}
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border-l border-[var(--hairline)] pl-1 text-ink-muted"

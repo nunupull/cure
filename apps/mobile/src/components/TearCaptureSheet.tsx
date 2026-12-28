@@ -19,6 +19,7 @@ import { haptic } from '../utils/haptic';
 import { isNativeMobileRuntime } from '../utils/mobileHttp';
 import { formatVoiceDuration, useVoiceMemoRecorder } from '../utils/useVoiceMemoRecorder';
 import { htmlToMarkdown } from '../editor/markdownCodec';
+import { MobileInlineAutocomplete } from '../editor/MobileInlineAutocomplete';
 import { MobileFormatBar, RichMobileEditor } from '../editor/RichMobileEditor';
 
 interface SpeechRecognitionLike {
@@ -95,7 +96,7 @@ export function TearCaptureSheet() {
     : null;
 
   const getLatestMarkdown = (): string => {
-    if (editor) return htmlToMarkdown(editor.getHTML()).trim();
+    if (editor && !editor.isDestroyed) return htmlToMarkdown(editor.getHTML()).trim();
     return text.trim();
   };
 
@@ -196,14 +197,14 @@ export function TearCaptureSheet() {
       rec.lang = 'zh-CN';
       rec.continuous = true;
       rec.interimResults = true;
-      voicePrefixRef.current = editor ? editor.getHTML() : '';
+      voicePrefixRef.current = editor && !editor.isDestroyed ? editor.getHTML() : '';
       rec.onresult = (ev) => {
         let spoken = '';
         for (let i = 0; i < ev.results.length; i++) {
           spoken += ev.results[i]?.[0]?.transcript ?? '';
         }
         const cleanSpoken = spoken.trim();
-        if (editor) {
+        if (editor && !editor.isDestroyed) {
           const escaped = cleanSpoken
             .replaceAll('&', '&amp;')
             .replaceAll('<', '&lt;')
@@ -246,7 +247,7 @@ export function TearCaptureSheet() {
     try {
       const clip = (await navigator.clipboard.readText()).trim();
       if (clip) {
-        if (editor) editor.chain().focus().insertContent(clip).run();
+        if (editor && !editor.isDestroyed) editor.chain().focus().insertContent(clip).run();
         else setText((prev) => (prev ? `${prev}\n${clip}` : clip));
       }
     } catch {
@@ -367,6 +368,10 @@ export function TearCaptureSheet() {
                 </div>
               )}
             </div>
+
+            {!showFormat && (
+              <MobileInlineAutocomplete editor={editor} leaves={leaves} />
+            )}
 
             <AnimatePresence>
               {showFormat && (

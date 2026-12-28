@@ -1,13 +1,16 @@
 /**
- * Deterministic HLC field-level LWW + staged cross-page entity materializer
- * and referenced CAS blob collector for Cure Mobile sync engines.
+ * Deterministic HLC field-level LWW + staged cross-page entity materializer,
+ * pre-overwrite `'sync-conflict'` revision detector, and referenced CAS blob collector
+ * (including PDF `annotation` `pdf_area` figure crops & inline `cure-blob://` images).
  */
 
 import {
   classifyFile,
   extractTitleFromMarkdown,
   markdownToPlainText,
+  type Annotation,
   type Folio,
+  type Leaf,
   type Placement,
   type Thread
 } from '@cure/core';
@@ -16,7 +19,7 @@ import {
   bytesToBase64,
   type SequencedOp
 } from '@cure/sync-protocol';
-import type { CachedVaultRecord } from './offlineVaultCache';
+import { offlineVaultCache, type CachedVaultRecord } from './offlineVaultCache';
 import {
   buildBase64YjsUpdateFromMarkdown,
   reconcileBase64YjsToMarkdown
@@ -52,6 +55,7 @@ export function createEmptyCachedVault(syncTargetKey: string | null = null): Cac
     threads: [],
     leaves: [],
     sources: [],
+    annotations: [],
     blobs: [],
     fieldClocks: {},
     stagedFields: {},
@@ -62,13 +66,18 @@ export function createEmptyCachedVault(syncTargetKey: string | null = null): Cac
   };
 }
 
-function toRecordMap<T extends { id: string }>(arr: T[]): Map<string, T> {
-  return new Map(arr.map((x) => [x.id, { ...x }]));
+function toRecordMap<T extends { id: string }>(arr: T[] | undefined): Map<string, T> {
+  return new Map((arr ?? []).map((x) => [x.id, { ...x }]));
+}
+
+export interface MaterializeSyncOpsOptions {
+  isLocalOutbox?: boolean;
 }
 
 export function materializeSyncOps(
   base: CachedVaultRecord,
-  ops: ReadonlyArray<SequencedOp>
+  ops: ReadonlyArray<SequencedOp>,
+  options?: MaterializeSyncOpsOptions
 ): CachedVaultRecord {
   for (const op of ops) {
     if (op.encryptionMode !== 'none') {
@@ -76,12 +85,16 @@ export function materializeSyncOps(
     }
   }
 
+  const priorLeaves = new Map<string, Leaf>(base.leaves.map((l) => [l.id, l]));
+  const touchedRemoteLeaves = new Set<string>();
+
   const desks = toRecordMap(base.desks);
   const folios = toRecordMap(base.folios);
   const placements = toRecordMap(base.placements);
   const threads = toRecordMap(base.threads);
   const leaves = toRecordMap(base.leaves);
   const sources = toRecordMap(base.sources);
+  const annotations = toRecordMap(base.annotations);
   const blobs = toRecordMap(base.blobs);
 
   const fieldClocks: Record<string, string> = { ...(base.fieldClocks ?? {}) };
@@ -106,6 +119,7 @@ export function materializeSyncOps(
         list.push(op.payload);
         yjsByLeaf[op.entityId] = list;
         touchedYjsLeaves.add(op.entityId);
+        touchedRemoteLeaves.add(op.entityId);
       }
       continue;
     }
@@ -163,6 +177,7 @@ export function materializeSyncOps(
         cur.plainText = markdownToPlainText(cur.contentMd);
       }
       leaves.set(op.entityId, cur);
+      touchedRemoteLeaves.add(op.entityId);
       delete staged[stageKey];
     } else if (op.entityType === 'folio') {
       const existing = folios.get(op.entityId);
@@ -260,6 +275,41 @@ export function materializeSyncOps(
       Object.assign(cur, bag);
       sources.set(op.entityId, cur);
       delete staged[stageKey];
+    } else if (op.entityType === 'annotation') {
+      const existing = annotations.get(op.entityId);
+      if (existing) {
+        Object.assign(existing, bag);
+        delete staged[stageKey];
+      } else if (typeof bag.sourceId === 'string' && bag.sourceId) {
+        const rawRot = Number(bag.rotation ?? 0);
+        const rotation: 0 | 90 | 180 | 270 =
+          rawRot === 90 || rawRot === 180 || rawRot === 270 ? rawRot : 0;
+        const kind: Annotation['kind'] =
+          bag.kind === 'pdf_area' || bag.kind === 'web_text' ? bag.kind : 'pdf_text';
+        const next: Annotation = {
+          id: op.entityId,
+          sourceId: String(bag.sourceId),
+          kind,
+          page: Math.max(0, Math.floor(Number(bag.page ?? 1) || 1)),
+          rotation,
+          rects: Array.isArray(bag.rects) ? (bag.rects as Annotation['rects']) : [],
+          quote: String(bag.quote ?? ''),
+          note: String(bag.note ?? ''),
+          color: (bag.color as Annotation['color']) ?? 'amber',
+          anchorPrefix: String(bag.anchorPrefix ?? ''),
+          anchorSuffix: String(bag.anchorSuffix ?? ''),
+          sortKey: String(bag.sortKey ?? `${String(bag.page ?? 1).padStart(6, '0')}:00000:00000`),
+          leafId: typeof bag.leafId === 'string' ? bag.leafId : null,
+          createdAt: Number(bag.createdAt ?? now),
+          updatedAt: Number(bag.updatedAt ?? now),
+          deletedAtHlc: (bag.deletedAtHlc as string | null) ?? null
+        };
+        annotations.set(op.entityId, next);
+        delete staged[stageKey];
+      }
+    } else {
+      // Clear non-mobile entity types (e.g. `ink_stroke`) immediately so `stagedFields` never leaks
+      delete staged[stageKey];
     }
   }
 
@@ -275,13 +325,40 @@ export function materializeSyncOps(
     }
   }
 
+  // Record non-destructive `'sync-conflict'` snapshots before inbound remote ops overwrite local prose
+  if (!options?.isLocalOutbox) {
+    for (const leafId of touchedRemoteLeaves) {
+      const prior = priorLeaves.get(leafId);
+      const after = leaves.get(leafId);
+      if (!prior || !after || !prior.contentMd.trim()) continue;
+      const priorNorm = prior.contentMd.replace(/\r\n?/g, '\n');
+      const afterNorm = after.contentMd.replace(/\r\n?/g, '\n');
+      if (priorNorm !== afterNorm) {
+        void offlineVaultCache
+          .recordRevision({
+            leafId: prior.id,
+            title: prior.title,
+            contentMd: priorNorm,
+            source: 'sync-conflict',
+            deviceId: 'local-pre-sync'
+          })
+          .catch(() => {});
+      }
+    }
+  }
+
   return {
     desks: [...desks.values()].filter((d) => !d.deletedAtHlc),
     folios: [...folios.values()].filter((f) => !f.deletedAtHlc),
     placements: [...placements.values()].filter((p) => !p.deletedAtHlc),
     threads: [...threads.values()].filter((t) => !t.deletedAtHlc),
     leaves: [...leaves.values()].filter((l) => !l.deletedAtHlc),
-    sources: [...sources.values()],
+    sources: [...sources.values()].filter(
+      (s) => !(s as { deletedAtHlc?: string | null }).deletedAtHlc
+    ),
+    annotations: [...annotations.values()]
+      .filter((a) => !a.deletedAtHlc)
+      .sort((a, b) => a.sortKey.localeCompare(b.sortKey) || a.createdAt - b.createdAt),
     blobs: [...blobs.values()],
     fieldClocks,
     stagedFields: staged,
@@ -296,15 +373,35 @@ export function materializeSyncOps(
 
 const INLINE_CURE_BLOB_RE = /cure-blob:\/\/vault\/([a-f0-9]{64})/gi;
 
+function scanTextForInlineBlobs(
+  text: string | undefined,
+  needed: Map<string, { filename: string; mime: string }>
+): void {
+  if (!text || !text.includes('cure-blob://vault/')) return;
+  INLINE_CURE_BLOB_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = INLINE_CURE_BLOB_RE.exec(text)) !== null) {
+    const inlineId = m[1]!.toLowerCase();
+    if (!needed.has(inlineId)) {
+      needed.set(inlineId, {
+        filename: `${inlineId.slice(0, 12)}.png`,
+        mime: 'image/png'
+      });
+    }
+  }
+}
+
 export function collectVaultReferencedBlobs(
-  vault: Pick<CachedVaultRecord, 'sources' | 'leaves' | 'blobs'>
+  vault: Pick<CachedVaultRecord, 'sources' | 'leaves' | 'blobs'> &
+    Partial<Pick<CachedVaultRecord, 'annotations'>>
 ): Map<string, { filename: string; mime: string }> {
   const needed = new Map<string, { filename: string; mime: string }>();
   for (const src of vault.sources) {
     if (!src.blobId) continue;
     const bid = src.blobId.toLowerCase();
     if (!needed.has(bid)) {
-      const fallbackName = src.kind === 'pdf' ? `${src.title || 'document'}.pdf` : src.title || 'document';
+      const fallbackName =
+        src.kind === 'pdf' ? `${src.title || 'document'}.pdf` : src.title || 'document';
       const info = classifyFile(fallbackName);
       needed.set(bid, {
         filename: fallbackName,
@@ -314,21 +411,10 @@ export function collectVaultReferencedBlobs(
   }
   for (const leaf of vault.leaves) {
     if (leaf.deletedAtHlc) continue;
-    if (leaf.contentMd && leaf.contentMd.includes('cure-blob://vault/')) {
-      INLINE_CURE_BLOB_RE.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = INLINE_CURE_BLOB_RE.exec(leaf.contentMd)) !== null) {
-        const inlineId = m[1]!.toLowerCase();
-        if (!needed.has(inlineId)) {
-          needed.set(inlineId, {
-            filename: `${inlineId.slice(0, 12)}.png`,
-            mime: 'image/png'
-          });
-        }
-      }
-    }
+    scanTextForInlineBlobs(leaf.contentMd, needed);
     if (leaf.kind !== 'asset') continue;
-    const bid = typeof leaf.widgetData?.blobId === 'string' ? leaf.widgetData.blobId.toLowerCase() : null;
+    const bid =
+      typeof leaf.widgetData?.blobId === 'string' ? leaf.widgetData.blobId.toLowerCase() : null;
     if (!bid || needed.has(bid)) continue;
     const fname =
       typeof leaf.widgetData?.filename === 'string'
@@ -339,6 +425,11 @@ export function collectVaultReferencedBlobs(
         ? leaf.widgetData.mime
         : classifyFile(fname).mime;
     needed.set(bid, { filename: fname, mime });
+  }
+  for (const ann of vault.annotations ?? []) {
+    if (ann.deletedAtHlc) continue;
+    scanTextForInlineBlobs(ann.quote, needed);
+    scanTextForInlineBlobs(ann.note, needed);
   }
   for (const b of vault.blobs) {
     const bid = b.id.toLowerCase();
