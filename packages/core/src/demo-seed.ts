@@ -275,14 +275,15 @@ export function createWelcomeSeed(now = Date.now()): SeedData {
 
   const leaf1 = makeLeaf(
     'leaf-welcome-1',
-    `## 一张画布，四种视角
+    `## 一张画布，五种视角
 
 > 在白板上理清结构，切到笔记直接成稿——同一批卡片实时同步，无需复制或二次整理。
 
-- **白板** \`Ctrl+1\` · 无限画布自由排布、分组与连线
+- **白板** \`Ctrl+1\` · 无限画布自由排布、分组折叠与子白板嵌套
 - **分屏** \`Ctrl+2\` · 左白板右笔记，同卡编辑互不干扰
-- **笔记** \`Ctrl+3\` · 自动汇总为连续文稿、大纲与旁注
-- **脑图** \`Ctrl+4\` · 一键展开横向结构树与分支折叠
+- **笔记** \`Ctrl+3\` · 自动汇总为连续文稿、大纲与右侧旁注
+- **脑图** \`Ctrl+4\` · 一键展开横向结构树、拖拽改层级与分支折叠
+- **图谱** \`Ctrl+5\` · 全局双链、文献引用、层级标签与子白板关系网
 
 排序与连线规则 → [[连线、分组与大纲锁定]]`,
     { tags: ['入门', '视图'], status: 'done' }
@@ -331,7 +332,7 @@ export function createWelcomeSeed(now = Date.now()): SeedData {
 - **画布导航**：拖空白处 / 滚轮平移 · **按住滚轮上下拖动**（或 \`Ctrl+滚轮\`）缩放 · \`Shift+1\` 居中
 - **常用工具**：\`V\` 选择 · \`N\` 卡片 · \`F\` 分组 · \`S\` 顺序线 · \`C\` 参考线 · \`I\` 手绘 · \`Ctrl+K\` 搜索
 - **完整工作区**：左侧内置 **日记** \`Ctrl+D\` · **表格** \`Ctrl+L\` · **卡片库** · **书摘** · \`Ctrl+J\` AI 助手
-- **本地与同步**：默认明文存本机，支持导出 Markdown / \`.canvas\`、文件夹镜像与自建同步服务器`,
+- **导出与同步**：默认明文存本机，支持导出 Word / PDF / Markdown / BibTeX / \`.canvas\`，以及手机扫码、WebDAV、S3 与自托管同步`,
     { tags: ['快捷键', '指南'], status: 'note' }
   );
 
@@ -356,7 +357,7 @@ export function createWelcomeSeed(now = Date.now()): SeedData {
       id: folio1Id,
       deskId,
       parentFolioId: null,
-      title: '01 · 空间思考，笔记成稿',
+      title: '空间思考，笔记成稿',
       tint: 'walnut',
       x: 40,
       y: 28,
@@ -371,7 +372,7 @@ export function createWelcomeSeed(now = Date.now()): SeedData {
       id: folio2Id,
       deskId,
       parentFolioId: null,
-      title: '02 · 秩序、工作区与上手体验',
+      title: '秩序、工作区与上手体验',
       tint: 'celadon',
       x: 40,
       y: 422,

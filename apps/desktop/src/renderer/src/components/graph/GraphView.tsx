@@ -122,6 +122,19 @@ export function GraphView({ deskId }: { deskId: string }) {
   }, [fitGraph, scope, splitDesk]);
 
   useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onEscape = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setExportMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onEscape, true);
+    return () => window.removeEventListener('keydown', onEscape, true);
+  }, [exportMenuOpen]);
+
+  useEffect(() => {
     const el = hostRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent): void => {

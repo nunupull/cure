@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   createColumnHelper,
   flexRender,
@@ -18,6 +18,7 @@ import {
 import { SectorStateRing } from '../ui/SectorStateRing';
 
 const columnHelper = createColumnHelper<LedgerRow>();
+const TABLE_PAGE_CHUNK = 120;
 
 export interface LedgerTableViewProps {
   rows: LedgerRow[];
@@ -55,6 +56,11 @@ export function LedgerTableView({
   const [sorting, setSorting] = useState<SortingState>([{ id: 'updatedAt', desc: true }]);
   const [addingTagLeafId, setAddingTagLeafId] = useState<string | null>(null);
   const [tagDraft, setTagDraft] = useState('');
+  const [visibleCount, setVisibleCount] = useState(TABLE_PAGE_CHUNK);
+
+  useEffect(() => {
+    setVisibleCount(TABLE_PAGE_CHUNK);
+  }, [rows.length, tagFilter, sorting]);
 
   const commitAddTag = (leaf: Leaf): void => {
     const clean = tagDraft.trim();
@@ -351,8 +357,20 @@ export function LedgerTableView({
     getSortedRowModel: getSortedRowModel()
   });
 
+  const allSortedRows = table.getRowModel().rows;
+  const visibleRows = allSortedRows.slice(0, visibleCount);
+
   return (
-    <div className="flex-1 overflow-auto px-5 py-4">
+    <div
+      className="flex-1 overflow-auto px-5 py-4"
+      onScroll={(e) => {
+        if (visibleCount >= allSortedRows.length) return;
+        const el = e.currentTarget;
+        if (el.scrollTop + el.clientHeight >= el.scrollHeight - 280) {
+          setVisibleCount((cur) => Math.min(allSortedRows.length, cur + TABLE_PAGE_CHUNK));
+        }
+      }}
+    >
       <table className="w-full min-w-[860px] border-collapse text-left text-[13px]">
         <thead>
           {table.getHeaderGroups().map((hg) => (
@@ -380,7 +398,7 @@ export function LedgerTableView({
           ))}
         </thead>
         <tbody>
-          {table.getRowModel().rows.map((row) => (
+          {visibleRows.map((row) => (
             <tr
               key={row.id}
               className="border-b border-[var(--hairline)] transition-colors hover:bg-[var(--wash-subtle)]"
@@ -392,7 +410,7 @@ export function LedgerTableView({
               ))}
             </tr>
           ))}
-          {table.getRowModel().rows.length === 0 && (
+          {allSortedRows.length === 0 && (
             <tr>
               <td
                 colSpan={columns.length}
@@ -404,6 +422,19 @@ export function LedgerTableView({
           )}
         </tbody>
       </table>
+      {visibleCount < allSortedRows.length && (
+        <div className="mt-4 flex justify-center pb-2">
+          <button
+            type="button"
+            onClick={() =>
+              setVisibleCount((cur) => Math.min(allSortedRows.length, cur + TABLE_PAGE_CHUNK))
+            }
+            className="cure-wash cure-tabular rounded-[8px] border border-[var(--hairline-strong)] bg-paper px-4 py-1.5 text-[12.5px] font-medium text-ink-secondary hover:text-ink"
+          >
+            加载更多（已显示 {visibleRows.length} / {allSortedRows.length} 张）
+          </button>
+        </div>
+      )}
     </div>
   );
 }

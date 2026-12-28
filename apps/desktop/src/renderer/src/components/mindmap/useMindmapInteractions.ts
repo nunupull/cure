@@ -18,7 +18,7 @@ import {
   type Thread
 } from '@cure/core';
 import { useUiStore } from '../../store/uiStore';
-import { undoStack, useVaultStore } from '../../store/vaultStore';
+import { useVaultStore } from '../../store/vaultStore';
 import { ydocHub } from '../../store/ydocHub';
 
 export interface MindmapDragState {
@@ -328,7 +328,7 @@ export function useMindmapInteractions({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
-      if (editingId || e.isComposing || e.key === 'Process') return;
+      if (e.defaultPrevented || editingId || e.isComposing || e.key === 'Process') return;
       const ui = useUiStore.getState();
       if (ui.settingsOpen || ui.commandPaletteOpen || ui.assistantOpen) return;
       const target = e.target as HTMLElement | null;
@@ -343,12 +343,6 @@ export function useMindmapInteractions({
       }
 
       const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) undoStack.redo();
-        else undoStack.undo();
-        return;
-      }
       if (!selectedNode) return;
       if (mod && e.key === 'Enter' && selectedNode.leafId) {
         e.preventDefault();

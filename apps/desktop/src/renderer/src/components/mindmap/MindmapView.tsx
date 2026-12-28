@@ -5,6 +5,7 @@ import {
   FileText,
   Folder,
   GitBranchPlus,
+  Layers,
   Link2,
   Maximize,
   Minus,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import {
   estimateThreadLabelWidth,
+  extractSubDeskTargetId,
   projectDeskToMindmap,
   type Folio,
   type MindmapLayoutNode,
@@ -21,6 +23,7 @@ import {
 } from '@cure/core';
 import { useVaultStore } from '../../store/vaultStore';
 import { useUiStore } from '../../store/uiStore';
+import { openSubDeskFromPortal } from '../desk/subDeskActions';
 import { openThreadLabelEditor, ThreadLabelPopover } from '../desk/ThreadLabelPopover';
 import { MindmapProsePanel } from './MindmapProsePanel';
 import { useMindmapInteractions } from './useMindmapInteractions';
@@ -117,6 +120,10 @@ export function MindmapView({ deskId }: { deskId: string }) {
   }, [projection]);
 
   const selectedNode = nodeMap.get(selectedId) ?? nodeMap.get(`desk:${deskId}`) ?? null;
+  const selectedPortalTargetDeskId =
+    selectedNode?.kind === 'placement' && selectedNode.leafId
+      ? extractSubDeskTargetId(leaves.get(selectedNode.leafId))
+      : null;
 
   const {
     editingId,
@@ -390,7 +397,22 @@ export function MindmapView({ deskId }: { deskId: string }) {
         </button>
         {selectedNode?.kind === 'placement' && (
           <>
-            {selectedNode.leafId && (
+            {selectedPortalTargetDeskId && (
+              <button
+                type="button"
+                title="进入该子白板"
+                onClick={() => {
+                  if (openSubDeskFromPortal(deskId, selectedPortalTargetDeskId)) {
+                    setViewMode('desk');
+                  }
+                }}
+                className="cure-wash inline-flex items-center gap-1 rounded-[8px] px-2 py-1 text-[var(--accent-indigo)]"
+              >
+                <Layers size={13} strokeWidth={1.65} />
+                <span>进入子白板</span>
+              </button>
+            )}
+            {selectedNode.leafId && !selectedPortalTargetDeskId && (
               <>
                 <button
                   type="button"

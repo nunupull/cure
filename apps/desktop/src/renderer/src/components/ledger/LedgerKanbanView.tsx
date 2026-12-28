@@ -15,6 +15,7 @@ const NEXT_ROLE: Record<FlowRole, FlowRole> = {
   aside: 'excluded',
   excluded: 'body'
 };
+const KANBAN_COL_CHUNK = 80;
 
 export interface LedgerKanbanViewProps {
   columns: KanbanColumnSpec[];
@@ -47,6 +48,7 @@ export function LedgerKanbanView({
 }: LedgerKanbanViewProps) {
   const [draggingLeafId, setDraggingLeafId] = useState<string | null>(null);
   const [dragOverColId, setDragOverColId] = useState<string | null>(null);
+  const [colLimits, setColLimits] = useState<Record<string, number>>({});
 
   return (
     <div className="flex flex-1 gap-4 overflow-x-auto bg-canvas/55 p-5">
@@ -55,6 +57,8 @@ export function LedgerKanbanView({
         const canCreate =
           col.targetValue !== '__unplaced__' &&
           col.targetValue !== '__untagged__';
+        const colLimit = colLimits[col.id] ?? KANBAN_COL_CHUNK;
+        const visibleColRows = col.rows.slice(0, colLimit);
 
         return (
           <div
@@ -110,8 +114,20 @@ export function LedgerKanbanView({
               )}
             </div>
 
-            <div className="flex flex-1 flex-col gap-2 overflow-y-auto pr-0.5">
-              {col.rows.map((row) => {
+            <div
+              className="flex flex-1 flex-col gap-2 overflow-y-auto pr-0.5"
+              onScroll={(e) => {
+                if (colLimit >= col.rows.length) return;
+                const el = e.currentTarget;
+                if (el.scrollTop + el.clientHeight >= el.scrollHeight - 220) {
+                  setColLimits((prev) => ({
+                    ...prev,
+                    [col.id]: Math.min(col.rows.length, colLimit + KANBAN_COL_CHUNK)
+                  }));
+                }
+              }}
+            >
+              {visibleColRows.map((row) => {
                 const roleMeta = ROLE_META[row.effectiveRole];
                 return (
                   <div
@@ -270,6 +286,21 @@ export function LedgerKanbanView({
                   </div>
                 );
               })}
+
+              {col.rows.length > colLimit && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setColLimits((prev) => ({
+                      ...prev,
+                      [col.id]: Math.min(col.rows.length, colLimit + KANBAN_COL_CHUNK)
+                    }))
+                  }
+                  className="cure-wash cure-tabular rounded-[8px] border border-[var(--hairline-strong)] bg-paper py-1.5 text-center text-[12px] font-medium text-ink-secondary hover:text-ink"
+                >
+                  加载更多（剩余 {col.rows.length - colLimit} 张）
+                </button>
+              )}
 
               {col.rows.length === 0 && (
                 <div className="rounded-[var(--radius-sm)] border border-dashed border-[var(--hairline)] py-8 text-center text-[12px] text-ink-faint">

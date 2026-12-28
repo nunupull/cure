@@ -60,7 +60,7 @@ export function useGlobalShortcuts(): void {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
-      if (e.isComposing || e.key === 'Process') return;
+      if (e.defaultPrevented || e.isComposing || e.key === 'Process') return;
       const mod = e.metaKey || e.ctrlKey;
       const ui = useUiStore.getState();
       const editable = isEditableTarget(e.target);
@@ -136,6 +136,11 @@ export function useGlobalShortcuts(): void {
           e.preventDefault();
           if (e.shiftKey) undoStack.redo();
           else undoStack.undo();
+          return;
+        }
+        if (mod && !e.shiftKey && e.key.toLowerCase() === 'y') {
+          e.preventDefault();
+          undoStack.redo();
           return;
         }
       }

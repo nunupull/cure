@@ -71,18 +71,6 @@ export function SubDeskPortalCard({
     if (targetDeskId && targetDesk) void ensureDeskLoaded(targetDeskId);
   }, [targetDeskId, targetDesk, ensureDeskLoaded]);
 
-  useEffect(() => {
-    if (!targetDesk || targetDesk.deletedAtHlc !== null) return;
-    if (targetDesk.title && targetDesk.title !== leaf.title) {
-      const cap = asset?.caption ?? '';
-      updateAssetLeaf(leaf.id, {
-        title: targetDesk.title,
-        contentMd: buildSubDeskPortalMarkdown(targetDesk.title, cap),
-        plainText: buildSubDeskPortalPlainText(targetDesk.title, cap)
-      });
-    }
-  }, [targetDesk?.title, targetDesk?.deletedAtHlc, leaf.id, leaf.title, asset?.caption, updateAssetLeaf]);
-
   const constellation = useMemo(() => {
     const folios: Folio[] = [];
     for (const fid of folioIds ?? []) {

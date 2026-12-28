@@ -5,10 +5,15 @@
 
 import {
   CURE_CONSTANTS,
+  buildSubDeskPortalMarkdown,
+  buildSubDeskPortalPlainText,
+  extractSubDeskTargetId,
+  parseLeafAssetData,
   projectDeskToManuscript,
   snapshotSpatialOrderKeys,
   type Desk,
   type Folio,
+  type Leaf,
   type Placement,
   type Rect,
   type Thread
@@ -81,13 +86,46 @@ export function createDeskActions(
     renameDesk: (deskId, title) => {
       const prev = get().desks.get(deskId);
       if (!prev || prev.title === title) return;
-      const next: Desk = { ...prev, title, updatedAt: Date.now() };
+      const now = Date.now();
+      const next: Desk = { ...prev, title, updatedAt: now };
+      const entities: UpsertEntityPayload[] = [{ desk: next }];
+      const fieldOps: FieldMutation[] = [...makeFieldOps('desk', deskId, { title, updatedAt: now })];
+
+      const syncedPortalLeaves: Leaf[] = [];
+      for (const l of get().leaves.values()) {
+        if (l.deletedAtHlc !== null || extractSubDeskTargetId(l) !== deskId) continue;
+        if (l.title === title) continue;
+        const caption = parseLeafAssetData(l.widgetData)?.caption ?? '';
+        const nextMd = buildSubDeskPortalMarkdown(title, caption);
+        const nextPlain = buildSubDeskPortalPlainText(title, caption);
+        const updatedLeaf: Leaf = {
+          ...l,
+          title,
+          contentMd: nextMd,
+          plainText: nextPlain,
+          updatedAt: now
+        };
+        syncedPortalLeaves.push(updatedLeaf);
+        entities.push({ leaf: updatedLeaf });
+        fieldOps.push(
+          ...makeFieldOps('leaf', updatedLeaf.id, {
+            title,
+            contentMd: nextMd,
+            plainText: nextPlain,
+            updatedAt: now
+          })
+        );
+      }
+
       set((s) => {
         const desks = new Map(s.desks);
         desks.set(deskId, next);
-        return { desks };
+        if (syncedPortalLeaves.length === 0) return { desks };
+        const leaves = new Map(s.leaves);
+        for (const pl of syncedPortalLeaves) leaves.set(pl.id, pl);
+        return { desks, leaves };
       });
-      persist([{ desk: next }], makeFieldOps('desk', deskId, { title }));
+      persist(entities, fieldOps);
     },
 
     setDeskFlowMode: (deskId, mode, resnapSpatial = false) => {

@@ -14,7 +14,8 @@ import {
 } from '@cure/core';
 import { cameraStore } from '../../store/dragStore';
 import { useUiStore } from '../../store/uiStore';
-import { useVaultStore } from '../../store/vaultStore';
+import { makeFieldOps, persist, vaultRuntime } from '../../store/vault/vaultRuntime';
+import { undoStack, useVaultStore } from '../../store/vaultStore';
 
 const TRAIL_STORAGE_KEY = 'cure:subdesk-trail';
 const SUBDESK_CARD_WIDTH = 312;
@@ -169,7 +170,6 @@ export function createSubDeskAndPlacePortal(params: {
 
   const cleanTitle = (params.title ?? '').trim() || '新子白板';
   const cleanCaption = (params.caption ?? '').trim();
-  const subDesk = vs.createDesk(cleanTitle);
 
   const fallback = getActiveDeskViewportAnchor(params.hostDeskId);
   const pos = computeSmartPlacementPosition({
@@ -178,21 +178,60 @@ export function createSubDeskAndPlacePortal(params: {
     anchorY: params.y ?? fallback.y
   });
 
-  const created = vs.createLeafOnDesk(params.hostDeskId, {
-    x: pos.x,
-    y: pos.y,
-    width: SUBDESK_CARD_WIDTH,
-    title: subDesk.title,
-    initialMd: buildSubDeskPortalMarkdown(subDesk.title, cleanCaption),
-    plainText: buildSubDeskPortalPlainText(subDesk.title, cleanCaption),
-    kind: 'asset',
-    flowRole: 'excluded',
-    tags: ['子白板'],
-    widgetData: buildSubDeskPortalWidgetData({
-      targetDeskId: subDesk.id,
-      caption: cleanCaption
-    }),
-    focus: false
+  const { subDesk, created } = undoStack.record(`新建子白板「${cleanTitle}」`, (add) => {
+    const newSubDesk = vs.createDesk(cleanTitle);
+    const removeSubDesk = (): void => {
+      const cur = useVaultStore.getState().desks.get(newSubDesk.id);
+      if (!cur) return;
+      const hlc = vaultRuntime.clock.tick();
+      const deleted: Desk = { ...cur, deletedAtHlc: hlc };
+      useVaultStore.setState((state) => {
+        const desks = new Map(state.desks);
+        desks.delete(newSubDesk.id);
+        return { desks };
+      });
+      persist([{ desk: deleted }], makeFieldOps('desk', newSubDesk.id, { deletedAtHlc: hlc }));
+      const ui = useUiStore.getState();
+      if (ui.activeDeskId === newSubDesk.id) {
+        ui.openDesk(params.hostDeskId);
+      }
+      ui.closeTab(newSubDesk.id, true);
+    };
+    const restoreSubDesk = (): void => {
+      const restored: Desk = { ...newSubDesk, deletedAtHlc: null, updatedAt: Date.now() };
+      useVaultStore.setState((state) => {
+        const desks = new Map(state.desks);
+        desks.set(newSubDesk.id, restored);
+        return { desks };
+      });
+      vaultRuntime.loadedDeskIds.add(newSubDesk.id);
+      persist(
+        [{ desk: restored }],
+        makeFieldOps('desk', newSubDesk.id, {
+          deletedAtHlc: null,
+          updatedAt: restored.updatedAt
+        })
+      );
+    };
+    add({ undo: removeSubDesk, redo: restoreSubDesk });
+
+    const portalCreated = vs.createLeafOnDesk(params.hostDeskId, {
+      x: pos.x,
+      y: pos.y,
+      width: SUBDESK_CARD_WIDTH,
+      title: newSubDesk.title,
+      initialMd: buildSubDeskPortalMarkdown(newSubDesk.title, cleanCaption),
+      plainText: buildSubDeskPortalPlainText(newSubDesk.title, cleanCaption),
+      kind: 'asset',
+      flowRole: 'excluded',
+      tags: ['子白板'],
+      widgetData: buildSubDeskPortalWidgetData({
+        targetDeskId: newSubDesk.id,
+        caption: cleanCaption
+      }),
+      focus: false
+    });
+    return { subDesk: newSubDesk, created: portalCreated };
   });
 
   useUiStore.getState().selectSinglePlacement(created.placement.id);

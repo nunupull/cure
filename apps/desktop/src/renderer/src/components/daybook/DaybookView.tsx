@@ -12,15 +12,17 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
+  extractSubDeskTargetId,
   formatDaybookDate,
-  getMergedLeafTags,
   getMonthCalendarGrid,
   parseDaybookDate,
   type Leaf
 } from '@cure/core';
-import { useVaultStore } from '../../store/vaultStore';
 import { useUiStore } from '../../store/uiStore';
+import { getSyncedVaultRelationIndex } from '../../store/vault/vaultRuntime';
+import { useVaultStore } from '../../store/vaultStore';
 import { CureEditor } from '../../editor/CureEditor';
+import { embedExistingSubDeskPortal } from '../desk/subDeskActions';
 import { CURE_DRAG_LEAF_MIME } from '../desk/useDeskMediaDrop';
 import { DaybookExtractBar } from './DaybookExtractBar';
 import { placeExistingLeafSmartlyOnDesk } from './daybookExtractUtils';
@@ -29,6 +31,8 @@ const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
 
 export function DaybookView() {
   const leaves = useVaultStore((s) => s.leaves);
+  const placements = useVaultStore((s) => s.placements);
+  const placementIdsByLeaf = useVaultStore((s) => s.placementIdsByLeaf);
   const allLeavesLoaded = useVaultStore((s) => s.allLeavesLoaded);
   const getOrCreateDaybookLeaf = useVaultStore((s) => s.getOrCreateDaybookLeaf);
   const jumpToLeafLocation = useVaultStore((s) => s.jumpToLeafLocation);
@@ -46,17 +50,23 @@ export function DaybookView() {
   const [sourceMode, setSourceMode] = useState(false);
   const editorWrapRef = useRef<HTMLDivElement | null>(null);
 
+  const relationIndex = getSyncedVaultRelationIndex(leaves);
+
   const daybookByDate = useMemo(() => {
+    const rel = getSyncedVaultRelationIndex(leaves);
     const map = new Map<string, Leaf>();
     for (const l of leaves.values()) {
+      if (l.deletedAtHlc !== null || l.id.startsWith('bench-leaf-') || rel.isPortalLeaf(l)) continue;
       if (l.daybookDate) map.set(l.daybookDate, l);
     }
     return map;
   }, [leaves]);
 
   const activityDates = useMemo(() => {
+    const rel = getSyncedVaultRelationIndex(leaves);
     const set = new Set<string>();
     for (const l of leaves.values()) {
+      if (l.deletedAtHlc !== null || l.id.startsWith('bench-leaf-') || rel.isPortalLeaf(l)) continue;
       if (l.daybookDate) {
         if (l.plainText.trim().length > 0) set.add(l.daybookDate);
         continue;
@@ -70,8 +80,10 @@ export function DaybookView() {
   const currentEntry = daybookByDate.get(selectedIso) ?? null;
 
   const dailyActivityLeaves = useMemo(() => {
+    const rel = getSyncedVaultRelationIndex(leaves);
     const out: Leaf[] = [];
     for (const l of leaves.values()) {
+      if (l.deletedAtHlc !== null || l.id.startsWith('bench-leaf-') || rel.isPortalLeaf(l)) continue;
       if (l.daybookDate) continue;
       if (
         formatDaybookDate(l.updatedAt) === selectedIso ||
@@ -121,6 +133,31 @@ export function DaybookView() {
 
   const handlePlaceLeafOnDesk = (leafId: string, label: string): void => {
     if (!activeDeskId) return;
+    const ui = useUiStore.getState();
+    for (const pid of placementIdsByLeaf.get(leafId) ?? []) {
+      const existing = placements.get(pid);
+      if (existing && existing.deletedAtHlc === null && existing.deskId === activeDeskId) {
+        ui.openDesk(activeDeskId);
+        ui.selectSinglePlacement(existing.id);
+        ui.requestScrollToPlacement(existing.id);
+        return;
+      }
+    }
+    const targetLeaf = leaves.get(leafId);
+    const portalTargetDeskId = extractSubDeskTargetId(targetLeaf);
+    if (portalTargetDeskId) {
+      void embedExistingSubDeskPortal({
+        hostDeskId: activeDeskId,
+        targetDeskId: portalTargetDeskId
+      }).then((placed) => {
+        if (placed) {
+          ui.openDesk(activeDeskId);
+          ui.selectSinglePlacement(placed.id);
+          ui.requestScrollToPlacement(placed.id);
+        }
+      });
+      return;
+    }
     const placed = placeExistingLeafSmartlyOnDesk(activeDeskId, leafId);
     if (placed) {
       toast.success(`已将「${label}」放入当前白板`, {
@@ -370,7 +407,7 @@ export function DaybookView() {
             ) : (
               <div className="flex flex-col gap-2">
                 {dailyActivityLeaves.map((leaf) => {
-                  const tags = getMergedLeafTags(leaf);
+                  const tags = relationIndex.getLeafTags(leaf);
                   const timeStr = new Date(leaf.updatedAt).toLocaleTimeString('zh-CN', {
                     hour: '2-digit',
                     minute: '2-digit'

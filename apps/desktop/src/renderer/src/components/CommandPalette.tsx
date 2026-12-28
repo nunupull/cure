@@ -169,6 +169,13 @@ function OpenCommandPalette() {
   }, [facets, scope, activeDeskId, leaves, sources, placements, placementIdsByLeaf, ensureAllLeavesLoaded]);
 
   const savedTemplates = useMemo(() => loadSavedUserDeskTemplates(), [desks.size]);
+  const liveDesks = useMemo(
+    () =>
+      [...desks.values()].filter(
+        (d) => d.deletedAtHlc === null && !d.id.startsWith('bench-desk-')
+      ),
+    [desks]
+  );
 
   const recentLeaves = useMemo<Leaf[]>(() => {
     const rel = getSyncedVaultRelationIndex(leaves);
@@ -383,7 +390,7 @@ function OpenCommandPalette() {
                 )}
 
                 <Command.Group heading="白板">
-                  {[...desks.values()].map((d) => (
+                  {liveDesks.map((d) => (
                     <Command.Item key={d.id} value={d.id} onSelect={() => { openDesk(d.id); close(); }}>
                       <span className="flex items-center gap-2.5">
                         <LayoutDashboard size={14.5} strokeWidth={1.65} className="text-ink-muted" />
