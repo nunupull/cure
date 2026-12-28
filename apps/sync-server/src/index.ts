@@ -102,6 +102,11 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     if (shuttingDown) return;
     shuttingDown = true;
-    void server.close().finally(() => process.exit(0));
+    const forceTimer = setTimeout(() => process.exit(0), 4000);
+    forceTimer.unref?.();
+    void server.close().finally(() => {
+      clearTimeout(forceTimer);
+      process.exit(0);
+    });
   });
 }

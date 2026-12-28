@@ -23,6 +23,8 @@ services:
       CURE_ALLOW_SIGNUP: "${CURE_ALLOW_SIGNUP:-true}"
       # 若通过公开 HTTPS 域名提供服务，可限制允许的跨域来源（留空默认自适应放行）
       CURE_CORS_ORIGIN: "${CURE_CORS_ORIGIN:-}"
+      # 若置于本机 Caddy / Nginx 反向代理之后，建议设为 loopback 以按真实客户端 IP 限流
+      CURE_TRUST_PROXY: "${CURE_TRUST_PROXY:-false}"
       # 单个 PDF / 媒体附件最大字节数（默认 256 MiB = 268435456）
       CURE_MAX_BLOB_BYTES: "${CURE_MAX_BLOB_BYTES:-268435456}"
       # 可选：S3 兼容对象存储冷分层直传（Cloudflare R2 / MinIO / AWS S3 / Backblaze B2）

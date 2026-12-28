@@ -15,10 +15,10 @@ import {
   generateKeyBetween,
   markdownToPlainText,
   normalizeTag,
-  tokenizeForFts,
   type LeafAssetData
 } from '@cure/core';
 import type { SqlitePool } from './db/pool';
+import { buildUpsertSearchFtsStmts } from './db/searchFtsHelper';
 import { recordLeafRevision, resolveLeafHistoryPath } from './leafHistory';
 import {
   computeMobileTidyPosition,
@@ -178,10 +178,7 @@ export function createMobileBridgeStore(deps: MobileStoreDeps) {
               VALUES (?, ?, 'leaf', ?, 'yjs_update', 'none', ?, ?)`,
         params: [yjsOpId, yjsHlc, leafId, Buffer.from(yjsDelta), now]
       },
-      {
-        sql: 'INSERT INTO search_fts(leaf_id, title, body) VALUES (?, ?, ?)',
-        params: [leafId, tokenizeForFts(title), tokenizeForFts(plainText)]
-      },
+      ...buildUpsertSearchFtsStmts(leafId, title, plainText),
       ...(await emitFieldOps('leaf', leafId, {
         title,
         plainText,
@@ -337,10 +334,7 @@ export function createMobileBridgeStore(deps: MobileStoreDeps) {
               VALUES (?, ?, ?, ?, '[]', 'note', NULL, NULL, NULL, NULL, 'user', 'asset', '', ?, ?, ?, NULL)`,
         params: [leafId, title, plainText, contentMd, JSON.stringify(widgetData), now, now]
       },
-      {
-        sql: 'INSERT INTO search_fts(leaf_id, title, body) VALUES (?, ?, ?)',
-        params: [leafId, tokenizeForFts(title), tokenizeForFts(plainText)]
-      },
+      ...buildUpsertSearchFtsStmts(leafId, title, plainText),
       ...(await emitFieldOps('leaf', leafId, {
         title,
         plainText,
@@ -451,11 +445,7 @@ export function createMobileBridgeStore(deps: MobileStoreDeps) {
               VALUES (?, ?, 'leaf', ?, 'yjs_update', 'none', ?, ?)`,
         params: [yjsOpId, yjsHlc, leafId, Buffer.from(yjsDelta), updatedAt]
       },
-      { sql: 'DELETE FROM search_fts WHERE leaf_id = ?', params: [leafId] },
-      {
-        sql: 'INSERT INTO search_fts(leaf_id, title, body) VALUES (?, ?, ?)',
-        params: [leafId, tokenizeForFts(title), tokenizeForFts(plainText)]
-      },
+      ...buildUpsertSearchFtsStmts(leafId, title, plainText),
       ...(await emitFieldOps('leaf', leafId, { title, plainText, contentMd, tags, updatedAt }))
     ]);
     try {

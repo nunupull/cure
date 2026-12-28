@@ -17,12 +17,14 @@ import {
   extractTitleFromMarkdown,
   markdownToPlainText,
   sanitizeFilename,
-  tokenizeForFts,
   type Leaf,
   type VaultSnapshot
 } from '@cure/core';
 import { resolveSafeChild } from './config';
 import type { SqlitePool } from './db/pool';
+import { buildUpsertSearchFtsStmts } from './db/searchFtsHelper';
+import { loadLeafYjsChunksInDb } from './syncRepository';
+import { buildMarkdownYjsUpdate } from './yjsReconcile';
 
 export interface VaultMirrorStatus {
   enabled: boolean;
@@ -553,25 +555,6 @@ export class VaultMirrorManager {
       const plainText = markdownToPlainText(body);
       const updatedAt = Date.now();
 
-      const stmts: Array<{ sql: string; params: unknown[] }> = [
-        {
-          sql: 'UPDATE leaves SET title = ?, plain_text = ?, content_md = ?, updated_at = ? WHERE id = ? AND deleted_at_hlc IS NULL',
-          params: [title, plainText, body, updatedAt, cureId]
-        },
-        {
-          sql: 'DELETE FROM yjs_updates WHERE leaf_id = ?',
-          params: [cureId]
-        },
-        {
-          sql: 'DELETE FROM search_fts WHERE leaf_id = ?',
-          params: [cureId]
-        },
-        {
-          sql: 'INSERT INTO search_fts(leaf_id, title, body) VALUES (?, ?, ?)',
-          params: [cureId, tokenizeForFts(title), tokenizeForFts(plainText)]
-        }
-      ];
-
       const nextHlc = async (): Promise<string> => {
         if (this.deps.tickHlc) return this.deps.tickHlc();
         if (!this.fallbackClock) {
@@ -586,6 +569,28 @@ export class VaultMirrorManager {
         if (maxRows[0]?.max_hlc) this.fallbackClock.receive(maxRows[0].max_hlc);
         return this.fallbackClock.tick();
       };
+
+      const { snapshot, updates } = await loadLeafYjsChunksInDb(pool, cureId);
+      const yjsDelta = Buffer.from(buildMarkdownYjsUpdate(updates, body, { snapshot }));
+      const yjsOpId = crypto.randomUUID();
+      const yjsHlc = await nextHlc();
+
+      const stmts: Array<{ sql: string; params: unknown[] }> = [
+        {
+          sql: 'UPDATE leaves SET title = ?, plain_text = ?, content_md = ?, updated_at = ? WHERE id = ? AND deleted_at_hlc IS NULL',
+          params: [title, plainText, body, updatedAt, cureId]
+        },
+        {
+          sql: 'INSERT OR IGNORE INTO yjs_updates(leaf_id, update_blob, client_op_id, created_at) VALUES (?, ?, ?, ?)',
+          params: [cureId, yjsDelta, yjsOpId, updatedAt]
+        },
+        {
+          sql: `INSERT OR IGNORE INTO sync_outbox(client_op_id, hlc, entity_type, entity_id, kind, encryption_mode, payload, created_at)
+                VALUES (?, ?, 'leaf', ?, 'yjs_update', 'none', ?, ?)`,
+          params: [yjsOpId, yjsHlc, cureId, yjsDelta, updatedAt]
+        },
+        ...buildUpsertSearchFtsStmts(cureId, title, plainText)
+      ];
 
       const fields: ReadonlyArray<[string, unknown]> = [
         ['title', title],

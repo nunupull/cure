@@ -6,7 +6,6 @@
  * - Supports optional AES-256-GCM E2EE ops & HMAC-indexed CAS blobs and strict SHA-256 verification.
  */
 
-import { z } from 'zod';
 import type { SequencedOp, SyncPushOp } from './contracts';
 import { normalizeVaultKeyring, type DerivedVaultKeys, type VaultKeyringInput } from './e2ee';
 import {
@@ -18,6 +17,7 @@ import {
   type VaultCheckpointFile
 } from './vaultCheckpoints';
 import {
+  S3VaultManifestSchema,
   buildSignedS3HttpRequest,
   normalizeS3Endpoint,
   parseS3ListObjectsV2Xml,
@@ -25,7 +25,8 @@ import {
   type S3ConnectionConfig,
   type S3HttpMethod,
   type S3HttpResponse,
-  type S3HttpTransport
+  type S3HttpTransport,
+  type S3VaultManifest
 } from './s3SigV4';
 import {
   dedupeAndSequenceInboundOps,
@@ -56,12 +57,7 @@ import {
   type WebDavDeviceCursorMap
 } from './webdavXml';
 
-export const S3VaultManifestSchema = z.object({
-  format: z.enum(['cure-s3-v1', 'cure-webdav-v1']),
-  vaultId: z.string().min(1).max(128),
-  createdAt: z.number().int().nonnegative()
-});
-export type S3VaultManifest = z.infer<typeof S3VaultManifestSchema>;
+export { S3VaultManifestSchema, type S3VaultManifest };
 
 export type S3LocalSyncStore = WebDavLocalSyncStore;
 

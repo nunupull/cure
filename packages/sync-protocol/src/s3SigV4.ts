@@ -4,8 +4,16 @@
  * (compatible with Cloudflare R2, MinIO, Aliyun OSS, Backblaze B2, and AWS S3).
  */
 
+import { z } from 'zod';
 import { computeSha256Hex } from './webdavTypes';
 import { WEBDAV_VAULT_DIR_NAME } from './webdavXml';
+
+export const S3VaultManifestSchema = z.object({
+  format: z.enum(['cure-s3-v1', 'cure-webdav-v1']),
+  vaultId: z.string().min(1).max(128),
+  createdAt: z.number().int().nonnegative()
+});
+export type S3VaultManifest = z.infer<typeof S3VaultManifestSchema>;
 
 export type S3HttpMethod = 'GET' | 'PUT' | 'HEAD';
 

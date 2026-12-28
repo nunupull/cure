@@ -18,6 +18,7 @@ import {
   buildSubDeskPortalWidgetData, classifyFile, extractTitleFromMarkdown, generateKeyBetween,
   markdownToPlainText, normalizeTag, parseWikiLinkTarget, tokenizeForFts
 } from '@cure/core';
+import { buildUpsertSearchFtsStmts } from './db/searchFtsHelper';
 import { buildMarkdownYjsUpdate } from './yjsReconcile';
 
 const CHUNK_BYTES = 64 * 1024;
@@ -303,10 +304,13 @@ export async function importMarkdownFolderToVault(options: ImportMarkdownFolderO
         const widgetData = buildSubDeskPortalWidgetData({ targetDeskId: childDeskId });
         const portalMd = buildSubDeskPortalMarkdown(portalTitle);
         const portalPlain = buildSubDeskPortalPlainText(portalTitle);
-        stmts.push({
-          sql: `INSERT INTO leaves(id, title, plain_text, content_md, tags_json, status, source_id, source_page, source_annotation_id, daybook_date, created_by, kind, widget_code, widget_data_json, created_at, updated_at, deleted_at_hlc) VALUES (?, ?, ?, ?, '[]', 'note', NULL, NULL, NULL, NULL, 'user', 'asset', '', ?, ?, ?, NULL)`,
-          params: [portalLeafId, portalTitle, portalPlain, portalMd, JSON.stringify(widgetData), now, now]
-        });
+        stmts.push(
+          {
+            sql: `INSERT INTO leaves(id, title, plain_text, content_md, tags_json, status, source_id, source_page, source_annotation_id, daybook_date, created_by, kind, widget_code, widget_data_json, created_at, updated_at, deleted_at_hlc) VALUES (?, ?, ?, ?, '[]', 'note', NULL, NULL, NULL, NULL, 'user', 'asset', '', ?, ?, ?, NULL)`,
+            params: [portalLeafId, portalTitle, portalPlain, portalMd, JSON.stringify(widgetData), now, now]
+          },
+          ...buildUpsertSearchFtsStmts(portalLeafId, portalTitle, portalPlain)
+        );
         emitFieldMutations('leaf', portalLeafId, { title: portalTitle, plainText: portalPlain, contentMd: portalMd, tags: [], status: 'note', createdBy: 'user', kind: 'asset', widgetCode: '', widgetData, createdAt: now, updatedAt: now });
         placementsByDesk.get(parentDeskId)!.push({ id: `place-${crypto.randomUUID()}`, leafId: portalLeafId, folioId: null, width: 300, height: 180 });
       }
@@ -422,7 +426,7 @@ export async function importMarkdownFolderToVault(options: ImportMarkdownFolderO
 
     stmts.push(
       { sql: `INSERT INTO leaves(id, title, plain_text, content_md, tags_json, status, source_id, source_page, source_annotation_id, daybook_date, created_by, kind, widget_code, widget_data_json, created_at, updated_at, deleted_at_hlc) VALUES (?, ?, ?, ?, ?, 'note', ?, NULL, NULL, NULL, 'user', 'note', '', '{}', ?, ?, NULL)`, params: [leafId, title, plainText, contentMd, JSON.stringify(mergedTags), linkedPdfSourceId, now, now] },
-      { sql: 'INSERT INTO search_fts(leaf_id, title, body) VALUES (?, ?, ?)', params: [leafId, tokenizeForFts(title), tokenizeForFts(plainText)] },
+      ...buildUpsertSearchFtsStmts(leafId, title, plainText),
       { sql: 'INSERT INTO yjs_updates(leaf_id, update_blob, client_op_id, created_at) VALUES (?, ?, ?, ?)', params: [leafId, yjsBytes, yjsOpId, now] },
       { sql: `INSERT OR IGNORE INTO sync_outbox(client_op_id, hlc, entity_type, entity_id, kind, encryption_mode, payload, created_at) VALUES (?, ?, 'leaf', ?, 'yjs_update', 'none', ?, ?)`, params: [yjsOpId, yjsHlc, leafId, yjsBytes, now] }
     );

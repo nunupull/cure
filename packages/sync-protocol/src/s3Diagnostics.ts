@@ -4,8 +4,8 @@
  */
 
 import type { SyncEndpointDiagnostic } from './diagnostics';
-import { S3VaultManifestSchema } from './s3Client';
 import {
+  S3VaultManifestSchema,
   buildSignedS3HttpRequest,
   normalizeS3Endpoint,
   type S3ConnectionConfig,

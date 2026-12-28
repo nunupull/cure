@@ -441,7 +441,7 @@ describe('VaultMirrorManager', () => {
     const yjsCount = db.prepare('SELECT COUNT(*) AS cnt FROM yjs_updates WHERE leaf_id = ?').get(leaf.id) as {
       cnt: number;
     };
-    expect(yjsCount.cnt).toBe(0);
+    expect(yjsCount.cnt).toBe(2);
 
     const ftsQuery = buildFtsMatchQuery('量子');
     expect(ftsQuery).not.toBeNull();
@@ -449,6 +449,10 @@ describe('VaultMirrorManager', () => {
       leaf_id: string;
     }>;
     expect(ftsHits.map((h) => h.leaf_id)).toEqual([leaf.id]);
+    const ftsMapCnt = db.prepare('SELECT COUNT(*) AS cnt FROM search_fts_map WHERE leaf_id = ?').get(leaf.id) as {
+      cnt: number;
+    };
+    expect(ftsMapCnt.cnt).toBe(1);
 
     const clocks = db
       .prepare('SELECT field, hlc FROM field_clocks WHERE entity_type = ? AND entity_id = ? ORDER BY field')
@@ -467,8 +471,11 @@ describe('VaultMirrorManager', () => {
       entity_id: string;
       payload: Uint8Array;
     }>;
-    expect(outbox).toHaveLength(4);
-    const decoded = outbox.map((entry) => {
+    expect(outbox).toHaveLength(5);
+    expect(outbox[0]?.kind).toBe('yjs_update');
+    expect(outbox[0]?.entity_type).toBe('leaf');
+    expect(outbox[0]?.entity_id).toBe(leaf.id);
+    const decoded = outbox.slice(1).map((entry) => {
       expect(entry.kind).toBe('field');
       expect(entry.encryption_mode).toBe('none');
       expect(entry.entity_type).toBe('leaf');
@@ -486,7 +493,7 @@ describe('VaultMirrorManager', () => {
     await manager.handleExternalFileChange(fileName);
     expect(onExternalChange).toHaveBeenCalledTimes(1);
     const outboxCount = db.prepare('SELECT COUNT(*) AS cnt FROM sync_outbox').get() as { cnt: number };
-    expect(outboxCount.cnt).toBe(4);
+    expect(outboxCount.cnt).toBe(5);
   });
 
   it('watches live filesystem edits, handles stop(), and reports errors cleanly', async () => {

@@ -4,14 +4,16 @@
  */
 
 import {
-  WEBDAV_PROPFIND_XML_BODY,
   WebDavVaultManifestSchema,
   buildBasicAuthHeader,
-  isValidMultistatusXml,
-  normalizeWebDavEndpoint,
   type WebDavConnectionConfig,
   type WebDavHttpTransport
-} from './webdav';
+} from './webdavTypes';
+import {
+  WEBDAV_PROPFIND_XML_BODY,
+  isValidMultistatusXml,
+  normalizeWebDavEndpoint
+} from './webdavXml';
 
 export * from './pairing';
 export * from './s3Diagnostics';

@@ -51,31 +51,86 @@ import { candidateUserDataDirs, discoverLiveBridge, loadDeskBundleFromSqlite } f
 
 export type CliExportFormat = 'md' | 'html' | 'docx' | 'canvas' | 'zip';
 
+export function maxSupportedSqliteVersion(): number {
+  return DB_MIGRATIONS.reduce((mx, m) => Math.max(mx, m.version), 0);
+}
+
+export function assertSupportedSqliteVersion(db: DatabaseSync, label = 'CLI'): number {
+  const verRow = db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
+  const currentVer = Number(verRow?.user_version ?? 0);
+  const maxSupported = maxSupportedSqliteVersion();
+  if (currentVer > maxSupported) {
+    try { db.close(); } catch {}
+    throw new Error(`数据库版本 (v${currentVer}) 高于当前 ${label} 支持版本 (v${maxSupported})，为保护本地数据未执行操作，请升级 Cure`);
+  }
+  return currentVer;
+}
+
+function reconcileCliFtsMapIfDrifted(db: DatabaseSync): void {
+  const hasMap = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'search_fts_map'").get();
+  const hasFts = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'search_fts'").get();
+  if (!hasMap || !hasFts) return;
+  const ftsCnt = Number(((db.prepare('SELECT COUNT(*) AS c FROM search_fts').get() as { c?: number }) ?? {}).c ?? 0);
+  const mapCnt = Number(((db.prepare('SELECT COUNT(*) AS c FROM search_fts_map').get() as { c?: number }) ?? {}).c ?? 0);
+  if (ftsCnt === mapCnt) return;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`
+      DELETE FROM search_fts
+        WHERE leaf_id IS NULL
+           OR CAST(leaf_id AS TEXT) = ''
+           OR CAST(leaf_id AS TEXT) NOT IN (SELECT id FROM leaves WHERE deleted_at_hlc IS NULL)
+           OR rowid NOT IN (SELECT MAX(rowid) FROM search_fts GROUP BY leaf_id);
+      DELETE FROM search_fts_map;
+      INSERT OR REPLACE INTO search_fts_map(leaf_id, fts_rowid)
+        SELECT CAST(leaf_id AS TEXT), rowid FROM search_fts;
+    `);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
 export function ensureCliSqliteSchema(dbPath: string): DatabaseSync {
   const resolved = path.resolve(dbPath);
   fs.mkdirSync(path.dirname(resolved), { recursive: true });
+  const existedBefore = fs.existsSync(resolved);
   const db = new DatabaseSync(resolved);
   db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
-  const verRow = db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
-  const currentVer = Number(verRow?.user_version ?? 0);
-  const maxSupported = DB_MIGRATIONS.reduce((mx, m) => Math.max(mx, m.version), 0);
-  if (currentVer > maxSupported) {
-    db.close();
-    throw new Error(`数据库版本 (v${currentVer}) 高于当前 CLI 支持版本 (v${maxSupported})`);
-  }
-  for (const mig of DB_MIGRATIONS) {
-    if (mig.version <= currentVer) continue;
-    db.exec('BEGIN IMMEDIATE');
+  const currentVer = assertSupportedSqliteVersion(db, 'CLI');
+  const pending = DB_MIGRATIONS.filter((m) => m.version > currentVer);
+  if (pending.length > 0) {
+    const backupPath = `${resolved}.${Date.now()}.bak`;
+    if (existedBefore && currentVer > 0) {
+      if (fs.existsSync(backupPath)) fs.rmSync(backupPath, { force: true });
+      db.prepare('VACUUM INTO ?').run(backupPath);
+    }
     try {
-      for (const stmt of mig.statements) db.exec(stmt);
-      db.exec(`PRAGMA user_version = ${mig.version}`);
-      db.exec('COMMIT');
+      for (const mig of pending) {
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          for (const stmt of mig.statements) db.exec(stmt);
+          db.exec(`PRAGMA user_version = ${mig.version}`);
+          db.exec('COMMIT');
+        } catch (inner) {
+          db.exec('ROLLBACK');
+          throw inner;
+        }
+      }
+      if (fs.existsSync(backupPath)) fs.rmSync(backupPath, { force: true });
     } catch (err) {
-      db.exec('ROLLBACK');
-      db.close();
+      try { db.close(); } catch {}
+      if (fs.existsSync(backupPath)) {
+        fs.rmSync(`${resolved}-wal`, { force: true });
+        fs.rmSync(`${resolved}-shm`, { force: true });
+        fs.copyFileSync(backupPath, resolved);
+        fs.rmSync(backupPath, { force: true });
+      }
       throw err;
     }
   }
+  reconcileCliFtsMapIfDrifted(db);
   return db;
 }
 
@@ -97,6 +152,7 @@ export async function runCliBackup(params: {
 
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA busy_timeout = 5000;');
+  assertSupportedSqliteVersion(db, 'CLI');
   try {
     const { archiveBytes, manifest, encrypted } = await exportVaultBackupFile({
       db: {
@@ -244,13 +300,15 @@ export async function runCliExportDesk(params: {
 
   const db = new DatabaseSync(dbPath, { readOnly: true });
   db.exec('PRAGMA busy_timeout = 5000;');
+  assertSupportedSqliteVersion(db, 'CLI');
+  const hasTable = (name: string) =>
+    Boolean(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
   try {
     const bundle = loadDeskBundleFromSqlite(db, params.deskIdOrTitle);
     const proj = projectDeskToManuscript(bundle);
 
-    const sources: Source[] = (
-      db.prepare('SELECT * FROM sources WHERE deleted_at_hlc IS NULL').all() as Record<string, unknown>[]
-    ).map((r) => ({
+    const sources: Source[] = hasTable('sources')
+      ? (db.prepare('SELECT * FROM sources WHERE deleted_at_hlc IS NULL').all() as Record<string, unknown>[]).map((r) => ({
       id: String(r.id),
       kind: (r.kind === 'pdf' || r.kind === 'web' || r.kind === 'markdown' ? r.kind : 'markdown') as Source['kind'],
       title: String(r.title),
@@ -265,11 +323,11 @@ export async function runCliExportDesk(params: {
       createdAt: Number(r.created_at ?? 0),
       updatedAt: Number(r.updated_at ?? 0),
       deletedAtHlc: null
-    }));
+    }))
+      : [];
 
-    const annotations: Annotation[] = (
-      db.prepare('SELECT * FROM annotations WHERE deleted_at_hlc IS NULL').all() as Record<string, unknown>[]
-    ).map((r) => {
+    const annotations: Annotation[] = hasTable('annotations')
+      ? (db.prepare('SELECT * FROM annotations WHERE deleted_at_hlc IS NULL').all() as Record<string, unknown>[]).map((r) => {
       const rot = Number(r.rotation ?? 0);
       return {
         id: String(r.id),
@@ -289,7 +347,8 @@ export async function runCliExportDesk(params: {
         updatedAt: Number(r.updated_at ?? 0),
         deletedAtHlc: null
       };
-    });
+    })
+      : [];
 
     const blobs: BlobMeta[] = (
       db.prepare('SELECT * FROM blobs').all() as Record<string, unknown>[]
@@ -389,6 +448,7 @@ export async function runCliGarbageCollectBlobs(params: {
   const historyDir = path.join(vaultDir, 'history');
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA busy_timeout = 5000;');
+  assertSupportedSqliteVersion(db, 'CLI');
   try {
     const res = await runOrphanBlobGc({
       db: createDirectSqliteGcExecutor(db),

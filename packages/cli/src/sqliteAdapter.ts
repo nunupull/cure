@@ -24,6 +24,7 @@ import {
   type Thread
 } from '@cure/core';
 import { upsertSearchFtsRow } from '../../../apps/desktop/src/main/db/searchFtsHelper.ts';
+import { ensureCliSqliteSchema } from './maintenanceCommands.ts';
 
 const academicYjs = createAcademicYjsCodec(Y);
 
@@ -220,7 +221,7 @@ export function loadDeskBundleFromSqlite(db: DatabaseSync, deskIdOrTitle: string
 }
 
 export function createHeadlessSqliteAdapter(dbPath: string): { adapter: OperationAdapter; close: () => void } {
-  const db = new DatabaseSync(dbPath);
+  const db = ensureCliSqliteSchema(dbPath);
   db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
   const devRow = db
     .prepare("SELECT value FROM vault_meta WHERE key = 'device_id' LIMIT 1")
@@ -325,12 +326,24 @@ export function createHeadlessSqliteAdapter(dbPath: string): { adapter: Operatio
     searchLeaves: async (query, limit) => {
       const match = buildFtsMatchQuery(query);
       if (!match) return [];
+      const safeLim = Math.max(1, Math.min(100, Math.floor(Number(limit) || 12)));
       return (db.prepare(
-        `SELECT l.id AS leaf_id, l.title, replace(snippet(search_fts, 2, '[[', ']]', '…', 20), 'ㅤ', '') AS snip
-           FROM search_fts JOIN leaves l ON l.id = search_fts.leaf_id
-          WHERE search_fts MATCH ? AND l.deleted_at_hlc IS NULL
-          ORDER BY bm25(search_fts, 6.0, 1.0) ASC LIMIT ?`
-      ).all(match, limit) as Array<{ leaf_id: string; title: string; snip: string }>).map((r) => ({
+        `WITH top_fts AS (
+           SELECT leaf_id,
+                  replace(snippet(search_fts, 2, '[[', ']]', '…', 20), 'ㅤ', '') AS snip,
+                  bm25(search_fts, 0.0, 6.0, 1.0) AS rank
+             FROM search_fts
+            WHERE search_fts MATCH ?
+            ORDER BY rank ASC
+            LIMIT ?
+         )
+         SELECT l.id AS leaf_id, l.title, top_fts.snip AS snip
+           FROM top_fts
+           JOIN leaves l ON l.id = top_fts.leaf_id
+          WHERE l.deleted_at_hlc IS NULL
+          ORDER BY top_fts.rank ASC
+          LIMIT ?`
+      ).all(match, safeLim + 12, safeLim) as Array<{ leaf_id: string; title: string; snip: string }>).map((r) => ({
         leafId: r.leaf_id, title: r.title, snippet: restoreFtsText(r.snip ?? '')
       }));
     },

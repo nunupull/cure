@@ -118,8 +118,21 @@ export async function createSyncServer(cfg: ServerConfig) {
     bodyLimit: 16 * 1024 * 1024 // 16 MiB per push batch
   });
 
-  app.addHook('onClose', async () => {
-    checkpointAndClose();
+  app.addHook('onClose', async () => { checkpointAndClose(); });
+
+  // Live WS wakeup subscribers per vaultId (declared before @fastify/websocket so preClose sends 1001 first)
+  interface SubscriberEntry {
+    socket: WsLike;
+    userId: string;
+    deviceId: string;
+  }
+  const subscribers = new Map<string, Set<SubscriberEntry>>();
+  app.addHook('preClose', async () => {
+    for (const set of subscribers.values()) {
+      for (const entry of set) { try { entry.socket.close(1001, 'server_shutting_down'); } catch {} }
+      set.clear();
+    }
+    subscribers.clear();
   });
 
   await app.register(helmet, { contentSecurityPolicy: false });
@@ -148,13 +161,6 @@ export async function createSyncServer(cfg: ServerConfig) {
     done(null, payload);
   });
 
-  // Live WS wakeup subscribers per vaultId
-  interface SubscriberEntry {
-    socket: WsLike;
-    userId: string;
-    deviceId: string;
-  }
-  const subscribers = new Map<string, Set<SubscriberEntry>>();
   const broadcastSeq = (vaultId: string, latestSeq: number): void => {
     const set = subscribers.get(vaultId);
     if (!set || set.size === 0) return;
