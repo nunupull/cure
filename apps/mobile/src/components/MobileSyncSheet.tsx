@@ -88,7 +88,7 @@ export function MobileSyncSheet() {
             transition={{ type: 'spring', stiffness: 360, damping: 34 }}
             onClick={(e) => e.stopPropagation()}
             style={{ backgroundColor: 'var(--surface-elevated)' }}
-            className="cure-safe-bottom flex max-h-[90vh] flex-col rounded-t-[24px] border-t border-[var(--hairline-strong)] px-4 pt-4 pb-6 shadow-[var(--shadow-modal)]"
+            className="cure-safe-bottom flex max-h-[90vh] w-full flex-col rounded-t-[24px] border-t border-[var(--hairline-strong)] px-4 pt-4 pb-6 shadow-[var(--shadow-modal)] md:mx-auto md:max-w-[560px]"
           >
             {/* Header */}
             <div className="flex shrink-0 items-center justify-between pb-3">

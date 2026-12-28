@@ -6,13 +6,13 @@
 
 import {
   S3VaultClient,
-  deriveVaultKeys,
   diagnoseS3Endpoint,
   type S3HttpRequest,
   type S3HttpResponse,
   type S3HttpTransport,
   type SyncEndpointDiagnostic
 } from '@cure/sync-protocol';
+import { deriveMobileSessionKeyring } from './mobileKeyring';
 import {
   collectVaultReferencedBlobs,
   createEmptyCachedVault,
@@ -82,10 +82,7 @@ async function createConfiguredS3Client(
   session: S3SyncSession,
   transport: WebDavHttpTransport
 ): Promise<S3VaultClient> {
-  const keys =
-    session.e2ee?.enabled && session.e2ee.passphrase && session.e2ee.salt
-      ? await deriveVaultKeys(session.e2ee.passphrase, session.e2ee.salt)
-      : null;
+  const keyring = await deriveMobileSessionKeyring(session.e2ee);
   return new S3VaultClient({
     endpoint: session.endpoint,
     region: session.region || 'auto',
@@ -95,8 +92,8 @@ async function createConfiguredS3Client(
     secretAccessKey: session.secretAccessKey,
     forcePathStyle: session.forcePathStyle,
     transport: adaptToS3HttpTransport(transport),
-    keys,
-    opaqueE2eeBlobIds: Boolean(keys)
+    keys: keyring,
+    opaqueE2eeBlobIds: Boolean(keyring)
   });
 }
 

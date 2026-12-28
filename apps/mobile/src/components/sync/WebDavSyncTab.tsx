@@ -4,6 +4,7 @@ import { generateSaltBase64 } from '@cure/sync-protocol';
 import { useMobileStore } from '../../store/mobileStore';
 import type { ParsedMobilePairing } from '../../sync/pairingCodec';
 import { OfflineCacheManager } from './OfflineCacheManager';
+import { SyncSecurityAndDiagnosticsPanel } from './SyncSecurityAndDiagnosticsPanel';
 
 const WEBDAV_PRESETS: Array<{ label: string; url: string }> = [
   { label: '坚果云', url: 'https://dav.jianguoyun.com/dav' },
@@ -93,7 +94,10 @@ export function WebDavSyncTab({
           ? {
               enabled: true,
               passphrase: e2eePassphrase.trim(),
-              salt: e2eeSalt.trim() || generateSaltBase64()
+              salt: e2eeSalt.trim() || generateSaltBase64(),
+              ...(prefill?.ok && prefill.profile === 'webdav' && prefill.e2ee?.previousEpochs
+                ? { previousEpochs: prefill.e2ee.previousEpochs }
+                : {})
             }
           : undefined
       });
@@ -189,6 +193,8 @@ export function WebDavSyncTab({
             断开 WebDAV
           </button>
         </div>
+
+        <SyncSecurityAndDiagnosticsPanel />
 
         <OfflineCacheManager activeTargetKey={webdavSession.syncTargetKey} />
       </div>

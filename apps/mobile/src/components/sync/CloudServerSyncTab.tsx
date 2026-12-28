@@ -14,6 +14,7 @@ import { formatFileSize } from '@cure/core';
 import { useMobileStore } from '../../store/mobileStore';
 import type { ParsedMobilePairing } from '../../sync/pairingCodec';
 import { OfflineCacheManager } from './OfflineCacheManager';
+import { SyncSecurityAndDiagnosticsPanel } from './SyncSecurityAndDiagnosticsPanel';
 
 export function CloudServerSyncTab({
   prefill
@@ -41,6 +42,9 @@ export function CloudServerSyncTab({
   const [e2eeEnabled, setE2eeEnabled] = useState(false);
   const [e2eePassphrase, setE2eePassphrase] = useState('');
   const [e2eeSalt, setE2eeSalt] = useState('');
+  const [prevPassphrase, setPrevPassphrase] = useState('');
+  const [prevSalt, setPrevSalt] = useState('');
+  const [showPrevKey, setShowPrevKey] = useState(false);
 
   const [testing, setTesting] = useState(false);
   const [testMsg, setTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -114,7 +118,13 @@ export function CloudServerSyncTab({
           ? {
               enabled: true,
               passphrase: e2eePassphrase.trim(),
-              salt: e2eeSalt.trim() || undefined
+              salt: e2eeSalt.trim() || undefined,
+              ...(prevPassphrase.trim() && prevSalt.trim()
+                ? { previousPassphrase: prevPassphrase.trim(), previousSalt: prevSalt.trim() }
+                : {}),
+              ...(prefill?.ok && prefill.profile === 'cure-server' && prefill.e2ee?.previousEpochs
+                ? { previousEpochs: prefill.e2ee.previousEpochs }
+                : {})
             }
           : undefined
       });
@@ -152,7 +162,12 @@ export function CloudServerSyncTab({
                   }}
                 >
                   <Lock size={11.5} />
-                  <span>端到端加密 · {cloudSession.e2ee.keyId.slice(0, 8)}</span>
+                  <span>
+                    端到端加密 · {cloudSession.e2ee.keyId.slice(0, 8)}
+                    {cloudSession.e2ee.previousEpochs?.length
+                      ? ` (+${cloudSession.e2ee.previousEpochs.length} 代旧密钥)`
+                      : ''}
+                  </span>
                 </div>
               )}
             </div>
@@ -240,6 +255,8 @@ export function CloudServerSyncTab({
             {cachingBlobs ? '缓存中…' : '离线缓存附件'}
           </button>
         </div>
+
+        <SyncSecurityAndDiagnosticsPanel allowPasswordChange />
 
         <OfflineCacheManager activeTargetKey={cloudSession.syncTargetKey} />
 
@@ -382,6 +399,31 @@ export function CloudServerSyncTab({
                 {e2eeSalt ? '复制' : '生成'}
               </button>
             </div>
+            <button
+              type="button"
+              onClick={() => setShowPrevKey((v) => !v)}
+              className="min-h-[36px] text-[12px] font-medium text-[var(--accent-indigo)]"
+            >
+              {showPrevKey ? '收起旧加密口令' : '曾轮换过口令？补充旧密钥'}
+            </button>
+            {showPrevKey && (
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="password"
+                  value={prevPassphrase}
+                  onChange={(e) => setPrevPassphrase(e.target.value)}
+                  placeholder="旧加密口令"
+                  className="min-h-[42px] min-w-0 rounded-[10px] border border-[var(--hairline-strong)] bg-sunken/60 px-3 text-[12.5px] text-ink placeholder:text-ink-faint focus:outline-none"
+                />
+                <input
+                  value={prevSalt}
+                  onChange={(e) => setPrevSalt(e.target.value)}
+                  placeholder="旧盐值"
+                  autoCapitalize="none"
+                  className="min-h-[42px] min-w-0 rounded-[10px] border border-[var(--hairline-strong)] bg-sunken/60 px-3 font-mono text-[12px] text-ink placeholder:text-ink-faint focus:outline-none"
+                />
+              </div>
+            )}
           </div>
         )}
       </div>

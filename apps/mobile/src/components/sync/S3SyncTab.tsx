@@ -4,6 +4,7 @@ import { generateSaltBase64 } from '@cure/sync-protocol';
 import { useMobileStore } from '../../store/mobileStore';
 import type { ParsedMobilePairing } from '../../sync/pairingCodec';
 import { OfflineCacheManager } from './OfflineCacheManager';
+import { SyncSecurityAndDiagnosticsPanel } from './SyncSecurityAndDiagnosticsPanel';
 
 const S3_PRESETS: Array<{ label: string; endpoint: string; region: string }> = [
   { label: 'Cloudflare R2', endpoint: '', region: 'auto' },
@@ -116,7 +117,10 @@ export function S3SyncTab({
           ? {
               enabled: true,
               passphrase: e2eePassphrase.trim(),
-              salt: e2eeSalt.trim() || generateSaltBase64()
+              salt: e2eeSalt.trim() || generateSaltBase64(),
+              ...(prefill?.ok && prefill.profile === 's3' && prefill.e2ee?.previousEpochs
+                ? { previousEpochs: prefill.e2ee.previousEpochs }
+                : {})
             }
           : undefined
       });
@@ -212,6 +216,8 @@ export function S3SyncTab({
             断开 S3
           </button>
         </div>
+
+        <SyncSecurityAndDiagnosticsPanel />
 
         <OfflineCacheManager activeTargetKey={s3Session.syncTargetKey} />
       </div>

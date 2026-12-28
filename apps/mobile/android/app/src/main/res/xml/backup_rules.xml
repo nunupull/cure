@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Exclude WebView IndexedDB/LocalStorage (JWTs, WebDAV/S3 tokens, E2EE passphrases) from cloud Auto Backup -->
+    <exclude domain="root" path="app_webview" />
+    <exclude domain="sharedpref" path="." />
+</full-backup-content>

@@ -6,6 +6,7 @@ import { useMobileStore } from '../store/mobileStore';
 import { htmlToMarkdown } from '../editor/markdownCodec';
 import { MobileFormatBar, RichMobileEditor } from '../editor/RichMobileEditor';
 import { todayIsoDate } from '../sync/mobileMutations';
+import { registerPendingEditorFlush } from '../utils/editorLifecycleFlush';
 import { haptic } from '../utils/haptic';
 
 function shiftIsoDate(iso: string, deltaDays: number): string {
@@ -78,6 +79,17 @@ export function JournalSheet() {
     activeLeafIdRef.current = leaf?.id ?? null;
     setSaveState('idle');
   }, [leaf?.id]);
+
+  useEffect(() => {
+    if (!open) return;
+    return registerPendingEditorFlush(() => {
+      if (editor && !editor.isDestroyed && activeLeafIdRef.current) {
+        const latest = htmlToMarkdown(editor.getHTML());
+        if (dirtyMdRef.current !== null) dirtyMdRef.current = latest;
+      }
+      void flushSave();
+    });
+  }, [open, editor]);
 
   useEffect(() => {
     if (!open) {

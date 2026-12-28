@@ -11,11 +11,18 @@ import type { SyncOpEnvelope } from '@cure/sync-protocol';
 import type { MobileBlob, MobileSource } from '../store/mobileTransport';
 import { safeRandomUUID, safeSha256Hex } from '../utils/ids';
 
+export interface MobileE2eeEpoch {
+  passphrase?: string;
+  salt: string;
+  keyId: string;
+}
+
 export interface MobileE2eeSessionConfig {
   enabled: boolean;
   passphrase: string;
   salt: string;
   keyId: string;
+  previousEpochs?: MobileE2eeEpoch[];
 }
 
 export interface CloudSyncSession {

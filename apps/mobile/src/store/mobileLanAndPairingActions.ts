@@ -8,6 +8,7 @@ import {
   buildMobileE2eeConfig,
   buildMobileSyncTargetKey
 } from '../sync/cloudSyncEngine';
+import { extractJwtSubjectUserId } from '../sync/mobileKeyring';
 import { offlineVaultCache, type CloudSyncSession } from '../sync/offlineVaultCache';
 import { parseMobilePairingInput } from '../sync/pairingCodec';
 import {
@@ -227,16 +228,17 @@ export function createMobileLanAndPairingActions(
       if (parsed.accessToken && parsed.refreshToken && parsed.vaultId && parsed.username) {
         bumpSessionGen();
         const e2eeConfig = await buildMobileE2eeConfig(parsed.e2ee);
+        const resolvedUserId = extractJwtSubjectUserId(parsed.accessToken) ?? parsed.username;
         const syncTargetKey = buildMobileSyncTargetKey(
           parsed.serverUrl,
           parsed.vaultId,
-          parsed.username
+          resolvedUserId
         );
         await resetForTargetKeyIfChanged(syncTargetKey);
         const session: CloudSyncSession = {
           serverUrl: parsed.serverUrl,
           username: parsed.username,
-          userId: parsed.username,
+          userId: resolvedUserId,
           vaultId: parsed.vaultId,
           deviceId: getOrCreateDeviceId(),
           accessToken: parsed.accessToken,
@@ -258,7 +260,17 @@ export function createMobileLanAndPairingActions(
           walletOpen: false
         });
         await runCloudSync();
-        cloudClient.connectStream(get().cloudSession ?? session, () => void runCloudSync());
+        cloudClient.connectStream(
+          get().cloudSession ?? session,
+          () => void runCloudSync(),
+          {
+            getAccessToken: () => get().cloudSession?.accessToken ?? session.accessToken,
+            onSessionUpdated: (next) => {
+              set({ cloudSession: next });
+              void offlineVaultCache.saveCloudSession(next);
+            }
+          }
+        );
         get().showBanner({ message: `已通过配置码连接同步服务 · ${session.username}` });
         return { ok: true, connected: true, tab: 'cloud', prefill: parsed };
       }

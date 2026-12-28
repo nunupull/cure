@@ -8,14 +8,25 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  ListTree,
   Loader2,
   Minus,
   Plus
 } from 'lucide-react';
 import type { Annotation } from '@cure/core';
-import { clampMobilePdfDpr, MobilePdfPageSlot } from './MobilePdfPageSlot';
+import { registerMobileNestedBackHandler } from '../utils/useAndroidBackButton';
+import {
+  MobilePdfOutlineDrawer,
+  resolveMobilePdfOutline,
+  type MobilePdfOutlineItem
+} from './MobilePdfOutlineDrawer';
+import {
+  clampMobilePdfDpr,
+  MobilePdfPageSlot,
+  type MobilePdfSelectedQuote
+} from './MobilePdfPageSlot';
 
-export { clampMobilePdfDpr };
+export { clampMobilePdfDpr, type MobilePdfSelectedQuote };
 
 let workerConfigured = false;
 function ensurePdfWorkerConfigured(): void {
@@ -54,7 +65,7 @@ export interface MobilePdfViewerProps {
   offlineCached?: boolean;
   annotations?: Annotation[];
   jumpRequest?: { page: number; annotationId?: string; nonce: number } | null;
-  onQuoteSelected: (quote: { text: string; page: number } | null) => void;
+  onQuoteSelected: (quote: MobilePdfSelectedQuote | null) => void;
   onQuickExcerptPage: (page: number) => void;
 }
 
@@ -73,31 +84,60 @@ export default function MobilePdfViewer({
   const pinchStateRef = useRef<{ startDist: number; baseZoom: number } | null>(null);
   const pinchCommitTimerRef = useRef<number | null>(null);
   const pendingZoomRef = useRef<number | null>(null);
+  const currentPageRef = useRef<number>(Math.max(1, initialPage));
 
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState(0);
   const [currentPage, setCurrentPage] = useState(Math.max(1, initialPage));
+  currentPageRef.current = currentPage;
+
+  const [outlineItems, setOutlineItems] = useState<MobilePdfOutlineItem[]>([]);
+  const [outlineOpen, setOutlineOpen] = useState(false);
   const [scrubPage, setScrubPage] = useState<number | null>(null);
   const [zoomFactor, setZoomFactor] = useState(1);
   const [livePinchScale, setLivePinchScale] = useState(1);
   const [flashedAnnId, setFlashedAnnId] = useState<string | null>(null);
   const [baseFitWidth, setBaseFitWidth] = useState(() =>
-    typeof window !== 'undefined' ? Math.max(280, Math.min(680, window.innerWidth - 24)) : 360
+    typeof window !== 'undefined' ? Math.max(280, Math.min(760, window.innerWidth - 24)) : 360
   );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!outlineOpen) return;
+    return registerMobileNestedBackHandler(() => {
+      setOutlineOpen(false);
+      return true;
+    });
+  }, [outlineOpen]);
+
+  useEffect(() => {
     ensurePdfWorkerConfigured();
-    const updateWidth = () => {
+    let lastMeasuredWidth = 0;
+    const updateWidthAndReanchor = () => {
       const el = scrollRef.current;
       const w = el?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 384);
-      setBaseFitWidth(Math.max(260, Math.min(720, w - 24)));
+      const nextFit = Math.max(260, Math.min(760, w - 24));
+      const changedSignificantly = lastMeasuredWidth > 0 && Math.abs(nextFit - lastMeasuredWidth) >= 20;
+      lastMeasuredWidth = nextFit;
+      setBaseFitWidth(nextFit);
+      if (changedSignificantly) {
+        const anchorPage = currentPageRef.current;
+        window.requestAnimationFrame(() => {
+          pageRefs.current.get(anchorPage)?.scrollIntoView({ behavior: 'auto', block: 'start' });
+        });
+      }
     };
-    updateWidth();
-    window.addEventListener('resize', updateWidth);
+    updateWidthAndReanchor();
+    window.addEventListener('resize', updateWidthAndReanchor);
+    const ro =
+      typeof ResizeObserver !== 'undefined' && scrollRef.current
+        ? new ResizeObserver(updateWidthAndReanchor)
+        : null;
+    if (ro && scrollRef.current) ro.observe(scrollRef.current);
     return () => {
-      window.removeEventListener('resize', updateWidth);
+      window.removeEventListener('resize', updateWidthAndReanchor);
+      ro?.disconnect();
       if (pinchCommitTimerRef.current !== null) window.clearTimeout(pinchCommitTimerRef.current);
     };
   }, []);
@@ -108,6 +148,8 @@ export default function MobilePdfViewer({
     setLoading(true);
     setError(null);
     setPdfDoc(null);
+    setOutlineItems([]);
+    setOutlineOpen(false);
 
     (async () => {
       try {
@@ -123,6 +165,9 @@ export default function MobilePdfViewer({
         setNumPages(doc.numPages);
         setCurrentPage(startPage);
         setLoading(false);
+        void resolveMobilePdfOutline(doc).then((items) => {
+          if (!cancelled) setOutlineItems(items);
+        });
         if (startPage > 1) {
           window.setTimeout(() => {
             pageRefs.current.get(startPage)?.scrollIntoView({ behavior: 'auto', block: 'start' });
@@ -251,6 +296,17 @@ export default function MobilePdfViewer({
         className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--hairline)] px-3 py-1.5"
       >
         <div className="flex items-center gap-1">
+          {outlineItems.length > 0 && (
+            <button
+              type="button"
+              aria-label="打开章节目录"
+              onClick={() => setOutlineOpen(true)}
+              className="inline-flex h-11 items-center gap-1 rounded-[12px] bg-paper px-2.5 text-[12.5px] font-medium text-ink-secondary ring-1 ring-[var(--hairline)] active:bg-sunken"
+            >
+              <ListTree size={16} style={{ color: 'var(--accent-indigo)' }} />
+              <span>目录</span>
+            </button>
+          )}
           <button
             type="button"
             aria-label="上一页"
@@ -260,7 +316,7 @@ export default function MobilePdfViewer({
           >
             <ChevronLeft size={18} />
           </button>
-          <div className="cure-tabular min-w-[74px] px-1.5 text-center text-[13px] font-semibold text-ink">
+          <div className="cure-tabular min-w-[68px] px-1 text-center text-[13px] font-semibold text-ink">
             {scrubPage ?? currentPage} / {numPages || '—'}
           </div>
           <button
@@ -416,6 +472,14 @@ export default function MobilePdfViewer({
           </div>
         )}
       </div>
+
+      <MobilePdfOutlineDrawer
+        open={outlineOpen}
+        items={outlineItems}
+        currentPage={currentPage}
+        onClose={() => setOutlineOpen(false)}
+        onSelectPage={(pg) => jumpToPage(pg, true)}
+      />
     </div>
   );
 }

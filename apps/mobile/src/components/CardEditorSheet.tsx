@@ -8,6 +8,7 @@ import { getOrCreateDeviceId } from '../store/mobileTransport';
 import { htmlToMarkdown, markdownToHtml } from '../editor/markdownCodec';
 import { MobileFormatBar, RichMobileEditor } from '../editor/RichMobileEditor';
 import { registerPendingEditorFlush } from '../utils/editorLifecycleFlush';
+import { useViewportProfile } from '../utils/useViewportProfile';
 
 export const EDITOR_REVISION_CHECKPOINT_INTERVAL_MS = 60_000;
 
@@ -18,6 +19,7 @@ export function CardEditorSheet() {
   const updateLeaf = useMobileStore((s) => s.updateLeaf);
   const showBanner = useMobileStore((s) => s.showBanner);
 
+  const { isCompactLandscape } = useViewportProfile();
   const leaf = editingLeafId ? leaves.find((l) => l.id === editingLeafId) ?? null : null;
   const [draft, setDraft] = useState('');
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
@@ -200,7 +202,11 @@ export function CardEditorSheet() {
           }}
           className="cure-safe-top cure-safe-bottom fixed inset-x-0 top-0 bottom-0 z-50 flex flex-col"
         >
-          <div className="flex shrink-0 items-center justify-between border-b border-[var(--hairline)] px-4 py-3">
+          <div
+            className={`flex shrink-0 items-center justify-between border-b border-[var(--hairline)] px-4 ${
+              isCompactLandscape ? 'py-1.5' : 'py-3'
+            }`}
+          >
             <button
               type="button"
               aria-label="关闭编辑"

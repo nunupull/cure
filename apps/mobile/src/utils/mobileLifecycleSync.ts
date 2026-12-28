@@ -9,7 +9,10 @@
 
 import { App as CapacitorApp } from '@capacitor/app';
 import type { MobileState } from '../store/mobileTransport';
-import { flushPendingMobileEditorDraft } from './editorLifecycleFlush';
+import {
+  flushPendingMobileEditorDraft,
+  requestPersistentMobileStorage
+} from './editorLifecycleFlush';
 import { isNativeMobileRuntime } from './mobileHttp';
 
 export const RESUME_SYNC_THROTTLE_MS = 10_000;
@@ -37,6 +40,7 @@ let lifecycleBound = false;
 export function bindMobileLifecycleSync(hooks: MobileLifecycleSyncHooks): void {
   if (lifecycleBound || typeof window === 'undefined') return;
   lifecycleBound = true;
+  void requestPersistentMobileStorage();
 
   let lastSyncTriggerAt = 0;
 

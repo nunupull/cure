@@ -39,13 +39,15 @@ const LazyMobileHistorySheet = lazy(loadMobileHistorySheet);
 
 export function MobileLazyOverlays({
   deskFolios,
-  asideDrawerData
+  asideDrawerData,
+  suppressInlineReader = false
 }: {
   deskFolios: Folio[];
   asideDrawerData: {
     anchorTitle: string;
     asides: Array<{ placement: Placement; leaf: Leaf }>;
   } | null;
+  suppressInlineReader?: boolean;
 }) {
   const walletOpen = useMobileStore((s) => s.walletOpen);
   const journalOpen = useMobileStore((s) => s.journalOpen);
@@ -138,7 +140,7 @@ export function MobileLazyOverlays({
       {(walletOpen || mounted.wallet) && <LazyWalletDeck />}
       {(journalOpen || mounted.journal) && <LazyJournalSheet />}
       {(syncSettingsOpen || mounted.sync) && <LazyMobileSyncSheet />}
-      {(readingLeafId !== null || readingSourceTarget !== null || mounted.reader) && (
+      {!suppressInlineReader && (readingLeafId !== null || readingSourceTarget !== null || mounted.reader) && (
         <LazyDocumentReaderSheet />
       )}
       {(lightboxImage !== null || mounted.lightbox) && <LazyImageLightbox />}

@@ -5,7 +5,6 @@ import type { Editor } from '@tiptap/react';
 import {
   ArrowUp,
   Camera,
-  Check,
   Link2,
   Mic,
   MicOff,
@@ -18,9 +17,14 @@ import { useMobileStore } from '../store/mobileStore';
 import { haptic } from '../utils/haptic';
 import { isNativeMobileRuntime } from '../utils/mobileHttp';
 import { formatVoiceDuration, useVoiceMemoRecorder } from '../utils/useVoiceMemoRecorder';
-import { htmlToMarkdown } from '../editor/markdownCodec';
+import { useViewportProfile } from '../utils/useViewportProfile';
+import { htmlToMarkdown, markdownToHtml } from '../editor/markdownCodec';
 import { MobileInlineAutocomplete } from '../editor/MobileInlineAutocomplete';
 import { MobileFormatBar, RichMobileEditor } from '../editor/RichMobileEditor';
+import {
+  TearCaptureTemplateStrip,
+  TearCaptureVoiceBanners
+} from './TearCaptureVoiceAndTemplates';
 
 interface SpeechRecognitionLike {
   lang: string;
@@ -43,6 +47,7 @@ export function TearCaptureSheet() {
   const uploadBinaryCard = useMobileStore((s) => s.uploadBinaryCard);
   const placements = useMobileStore((s) => s.placements);
   const leaves = useMobileStore((s) => s.leaves);
+  const { isCompactLandscape } = useViewportProfile();
 
   const [text, setText] = useState('');
   const [editor, setEditor] = useState<Editor | null>(null);
@@ -222,14 +227,28 @@ export function TearCaptureSheet() {
   };
 
   const handleFileChange = async (files: FileList | null): Promise<void> => {
-    const file = files?.[0];
-    if (!file || uploading) return;
+    const list = files ? Array.from(files) : [];
+    if (list.length === 0 || uploading) return;
     setUploading(true);
     try {
-      const ok = await uploadFileCard(file, getLatestMarkdown());
-      if (ok) closeCapture();
+      const caption = getLatestMarkdown();
+      let anySaved = false;
+      for (let i = 0; i < list.length; i++) {
+        const ok = await uploadFileCard(list[i]!, i === 0 ? caption : '');
+        if (ok) anySaved = true;
+      }
+      if (anySaved) closeCapture();
     } finally {
       setUploading(false);
+    }
+  };
+
+  const applyTemplate = (markdown: string): void => {
+    haptic(8);
+    setText(markdown);
+    if (editor && !editor.isDestroyed) {
+      editor.commands.setContent(markdownToHtml(markdown), { emitUpdate: true });
+      editor.commands.focus('end');
     }
   };
 
@@ -263,12 +282,14 @@ export function TearCaptureSheet() {
             transition={{ type: 'spring', stiffness: 360, damping: 32 }}
             onClick={(e) => e.stopPropagation()}
             style={{ backgroundColor: 'var(--surface-paper)' }}
-            className="cure-safe-bottom cure-paper-card mx-2.5 mb-2.5 flex flex-col overflow-hidden rounded-[22px]"
+            className="cure-safe-bottom cure-paper-card mx-2.5 mb-2.5 flex flex-col overflow-hidden rounded-[22px] md:mx-auto md:w-full md:max-w-[560px]"
           >
             <div
               {...bindFlick()}
               style={{ touchAction: 'none' }}
-              className="flex items-center justify-between border-b border-dashed border-[var(--hairline-strong)] px-4 py-3"
+              className={`flex items-center justify-between border-b border-dashed border-[var(--hairline-strong)] px-4 ${
+                isCompactLandscape ? 'py-1.5' : 'py-3'
+              }`}
             >
               <div className="flex min-w-0 items-center gap-2">
                 <span
@@ -289,7 +310,11 @@ export function TearCaptureSheet() {
               </button>
             </div>
 
-            <div className="cure-no-scrollbar relative max-h-[240px] overflow-y-auto px-4 pt-3 pb-2">
+            <div
+              className={`cure-no-scrollbar relative overflow-y-auto px-4 pt-2.5 pb-2 ${
+                isCompactLandscape ? 'max-h-[145px]' : 'max-h-[240px]'
+              }`}
+            >
               <RichMobileEditor
                 initialMarkdown={initialMarkdown}
                 resetKey={`capture-${sessionId}`}
@@ -304,60 +329,28 @@ export function TearCaptureSheet() {
                 onEditorReady={setEditor}
               />
 
-              {recordingMemo && (
-                <div className="mt-2 mb-1 flex items-center justify-between gap-2 rounded-[12px] bg-[var(--accent-seal-soft)] px-3 py-2 text-[12.5px] font-medium text-[var(--accent-seal)]">
-                  <div className="flex items-center gap-2">
-                    <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--accent-seal)]" />
-                    <span className="cure-tabular font-semibold">
-                      录音中 {formatVoiceDuration(elapsedSec)}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={cancelVoiceMemo}
-                      className="min-h-[34px] rounded-full bg-paper px-2.5 text-[12px] font-medium text-ink-secondary"
-                    >
-                      取消
-                    </button>
-                    <button
-                      type="button"
-                      disabled={uploading}
-                      onClick={() => void handleSaveVoiceMemo()}
-                      className="inline-flex min-h-[34px] items-center gap-1 rounded-full bg-[var(--accent-seal)] px-3 text-[12px] font-semibold text-[var(--ink-on-seal)]"
-                    >
-                      <Check size={13} />
-                      <span>保存语音卡</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {listening && !recordingMemo && (
-                <div className="mt-2 mb-1 flex items-center justify-between gap-2 rounded-full bg-[var(--accent-seal-soft)] px-3 py-1.5 text-[12px] font-medium text-[var(--accent-seal)]">
-                  <span>正在听写… 点击话筒结束</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      try {
-                        recRef.current?.stop();
-                      } catch {}
-                      setListening(false);
-                      void beginOfflineVoiceMemo();
-                    }}
-                    className="rounded-full bg-paper px-2.5 py-0.5 text-[12px] font-semibold text-[var(--accent-seal)]"
-                  >
-                    改录原声卡
-                  </button>
-                </div>
-              )}
-
-              {voiceNotice && (
-                <div className="mt-2 mb-1 rounded-[10px] bg-sunken px-3 py-1.5 text-[12px] text-ink-muted">
-                  {voiceNotice}
-                </div>
-              )}
+              <TearCaptureVoiceBanners
+                recordingMemo={recordingMemo}
+                elapsedSec={elapsedSec}
+                uploading={uploading}
+                listening={listening}
+                voiceNotice={voiceNotice}
+                onCancelMemo={cancelVoiceMemo}
+                onSaveMemo={() => void handleSaveVoiceMemo()}
+                onSwitchToRawMemo={() => {
+                  try {
+                    recRef.current?.stop();
+                  } catch {}
+                  setListening(false);
+                  void beginOfflineVoiceMemo();
+                }}
+              />
             </div>
+
+            <TearCaptureTemplateStrip
+              visible={!text.trim() && !recordingMemo && !listening && !isCompactLandscape}
+              onSelectTemplate={applyTemplate}
+            />
 
             {!showFormat && (
               <MobileInlineAutocomplete editor={editor} leaves={leaves} />
@@ -379,7 +372,9 @@ export function TearCaptureSheet() {
 
             <div
               style={{ backgroundColor: 'var(--surface-shell)' }}
-              className="flex items-center justify-between border-t border-[var(--hairline)] px-3 py-2.5"
+              className={`flex items-center justify-between border-t border-[var(--hairline)] px-3 ${
+                isCompactLandscape ? 'py-1.5' : 'py-2.5'
+              }`}
             >
               <div className="flex items-center gap-1">
                 <button
@@ -475,6 +470,7 @@ export function TearCaptureSheet() {
             <input
               ref={fileInputRef}
               type="file"
+              multiple
               className="hidden"
               onChange={(e) => {
                 void handleFileChange(e.target.files);

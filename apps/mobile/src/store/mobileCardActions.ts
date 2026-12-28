@@ -6,6 +6,7 @@
 import { generateKeyBetween, type Placement } from '@cure/core';
 import { bytesToBase64, type SyncOpEnvelope } from '@cure/sync-protocol';
 import type { MobileCloudSyncClient } from '../sync/cloudSyncEngine';
+import { compactBase64YjsUpdatesIfNeeded } from '../sync/mobileYjsCodec';
 import {
   buildBinaryAssetCardMutation,
   buildCaptureCardMutation,
@@ -16,6 +17,7 @@ import {
 import { offlineVaultCache, type QueuedLanRequest } from '../sync/offlineVaultCache';
 import { safeRandomUUID, safeSha256Hex } from '../utils/ids';
 import { resolveLanEndpointUrl } from '../utils/mobileHttp';
+import { createMobileAnnotationActions } from './mobileAnnotationActions';
 import { createMobileDeskAndSearchActions } from './mobileDeskAndSearchActions';
 import {
   enqueueS3OutboxOps,
@@ -58,6 +60,9 @@ export function createMobileCardActions(
   | 'reorderCard'
   | 'updatePlacement'
   | 'deletePlacement'
+  | 'createPdfAnnotation'
+  | 'updatePdfAnnotation'
+  | 'deletePdfAnnotation'
   | 'searchVault'
   | 'resolveBlobUrl'
 > {
@@ -104,8 +109,17 @@ export function createMobileCardActions(
     enqueueLanMutation
   });
 
+  const annotationActions = createMobileAnnotationActions({
+    get,
+    set,
+    cloudClient,
+    persistCurrentVault,
+    enqueueRemoteOps
+  });
+
   return {
     ...deskAndSearch,
+    ...annotationActions,
 
     ensureDailyJournal: async (dateIso = todayIsoDate()) => {
       const existing = get().leaves.find((l) => l.daybookDate === dateIso);
@@ -364,7 +378,10 @@ export function createMobileCardActions(
         meta.yjsByLeaf[leafId] ?? [],
         contentMd
       );
-      meta.yjsByLeaf[leafId] = [...(meta.yjsByLeaf[leafId] ?? []), built.yjsB64];
+      meta.yjsByLeaf[leafId] = compactBase64YjsUpdatesIfNeeded([
+        ...(meta.yjsByLeaf[leafId] ?? []),
+        built.yjsB64
+      ]);
       set((s) => ({
         leaves: s.leaves.map((l) => (l.id === leafId ? built.leaf : l))
       }));

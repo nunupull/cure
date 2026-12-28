@@ -25,6 +25,7 @@ import {
   resolveLanEndpointUrl
 } from '../utils/mobileHttp';
 import { createMobileLanAndPairingActions } from './mobileLanAndPairingActions';
+import { createMobileSyncSecurityActions } from './mobileSyncSecurityActions';
 import {
   buildMobileS3TargetKey,
   buildMobileWebDavTargetKey,
@@ -58,6 +59,9 @@ export function createMobileSyncActions(
   | 'disconnectLanBridge'
   | 'testCloudServer'
   | 'connectCloudSync'
+  | 'changeCloudPassword'
+  | 'rotateActiveE2eePassphrase'
+  | 'getSyncDiagnostics'
   | 'disconnectCloudSync'
   | 'testWebDavServer'
   | 'connectWebDavSync'
@@ -426,8 +430,17 @@ export function createMobileSyncActions(
     disconnectLanLiveUpdates
   });
 
+  const securityActions = createMobileSyncSecurityActions({
+    get,
+    set,
+    cloudClient,
+    getCachedMeta,
+    runCloudSync
+  });
+
   return {
     ...lanAndPairing,
+    ...securityActions,
     runCloudSync,
     runWebDavSync,
     runS3Sync,
@@ -441,6 +454,8 @@ export function createMobileSyncActions(
       try {
         bumpSessionGen();
         const deviceId = getOrCreateDeviceId();
+        const priorE2ee = get().cloudSession?.e2ee;
+        const mergedE2ee = e2ee ? await buildMobileE2eeConfig(e2ee, priorE2ee) : undefined;
         const session = await cloudClient.authenticate({
           mode,
           serverUrl,
@@ -448,7 +463,7 @@ export function createMobileSyncActions(
           password,
           deviceId,
           deviceName: 'Cure 手机端',
-          e2ee
+          e2ee: mergedE2ee
         });
         await resetForTargetKeyIfChanged(session.syncTargetKey);
         await Promise.all([
@@ -515,7 +530,7 @@ export function createMobileSyncActions(
         cloudClient.disconnectStream();
         disconnectLanLiveUpdates();
 
-        const e2eeConfig = await buildMobileE2eeConfig(e2ee);
+        const e2eeConfig = await buildMobileE2eeConfig(e2ee, get().webdavSession?.e2ee);
         const normPath = `/${remotePath.trim().replace(/^\/+/, '').replace(/\/+$/, '') || 'CureSync'}`;
         const syncTargetKey = buildMobileWebDavTargetKey(serverUrl, normPath, username);
         await resetForTargetKeyIfChanged(syncTargetKey);
@@ -592,7 +607,7 @@ export function createMobileSyncActions(
         cloudClient.disconnectStream();
         disconnectLanLiveUpdates();
 
-        const e2eeConfig = await buildMobileE2eeConfig(e2ee);
+        const e2eeConfig = await buildMobileE2eeConfig(e2ee, get().s3Session?.e2ee);
         const cleanPrefix = (prefix ?? '').trim().replace(/^\/+|\/+$/g, '');
         const syncTargetKey = buildMobileS3TargetKey({
           endpoint,

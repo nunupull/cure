@@ -12,20 +12,26 @@ import {
   bytesToBase64,
   computeBlobLookupId,
   decryptPayload,
-  deriveVaultKeys,
+  decryptSyncOpBatch,
   encryptPayload,
-  generateSaltBase64,
-  type DerivedVaultKeys,
   type PullResponse,
   type PushResponse,
   type SequencedOp,
-  type SyncOpEnvelope
+  type SyncOpEnvelope,
+  type VaultKeyring
 } from '@cure/sync-protocol';
 import type {
   CachedVaultRecord,
   CloudSyncSession,
   MobileE2eeSessionConfig
 } from './offlineVaultCache';
+import {
+  buildKeyringCacheSignature,
+  buildMobileE2eeConfigWithRotation,
+  deriveMobileSessionKeyring,
+  resolveMobileBlobLookupEntries,
+  type BuildMobileE2eeInput
+} from './mobileKeyring';
 import {
   buildBase64YjsUpdateFromMarkdown,
   collectVaultReferencedBlobs,
@@ -62,30 +68,17 @@ export function buildMobileSyncTargetKey(serverUrl: string, vaultId: string, use
   return `${origin}|${vaultId}|${userId}`;
 }
 
-export async function buildMobileE2eeConfig(params?: {
-  enabled: boolean;
-  passphrase?: string;
-  salt?: string;
-}): Promise<MobileE2eeSessionConfig | undefined> {
-  if (!params?.enabled) return undefined;
-  const passphrase = (params.passphrase ?? '').trim();
-  if (passphrase.length < 8) {
-    throw new Error('端到端加密口令至少需要 8 个字符');
-  }
-  const salt = (params.salt ?? '').trim() || generateSaltBase64();
-  const keys = await deriveVaultKeys(passphrase, salt);
-  return {
-    enabled: true,
-    passphrase,
-    salt,
-    keyId: keys.keyId
-  };
+export async function buildMobileE2eeConfig(
+  params?: BuildMobileE2eeInput,
+  priorConfig?: MobileE2eeSessionConfig
+): Promise<MobileE2eeSessionConfig | undefined> {
+  return buildMobileE2eeConfigWithRotation(params, priorConfig);
 }
 
 export class MobileCloudSyncClient {
   private clock: HlcClock;
   private refreshPromise: Promise<CloudSyncSession | null> | null = null;
-  private cachedKeys: { cacheKey: string; keys: DerivedVaultKeys } | null = null;
+  private cachedKeyring: { cacheKey: string; keyring: VaultKeyring } | null = null;
   private streamClient: VaultStreamClient | null = null;
   private fetchImpl: typeof fetch;
 
@@ -98,16 +91,18 @@ export class MobileCloudSyncClient {
     return this.clock.tick();
   }
 
-  private async getSessionKeys(session: CloudSyncSession): Promise<DerivedVaultKeys | null> {
+  private async getSessionKeyring(session: CloudSyncSession): Promise<VaultKeyring | null> {
     const cfg = session.e2ee;
     if (!cfg?.enabled || !cfg.passphrase || !cfg.salt) return null;
-    const cacheKey = `${cfg.passphrase}\0${cfg.salt}`;
-    if (this.cachedKeys && this.cachedKeys.cacheKey === cacheKey) {
-      return this.cachedKeys.keys;
+    const cacheKey = buildKeyringCacheSignature(cfg);
+    if (this.cachedKeyring && this.cachedKeyring.cacheKey === cacheKey) {
+      return this.cachedKeyring.keyring;
     }
-    const keys = await deriveVaultKeys(cfg.passphrase, cfg.salt);
-    this.cachedKeys = { cacheKey, keys };
-    return keys;
+    const keyring = await deriveMobileSessionKeyring(cfg);
+    if (keyring) {
+      this.cachedKeyring = { cacheKey, keyring };
+    }
+    return keyring;
   }
 
   makeFieldOps(
@@ -178,7 +173,7 @@ export class MobileCloudSyncClient {
     password: string;
     deviceId: string;
     deviceName?: string;
-    e2ee?: { enabled: boolean; passphrase?: string; salt?: string };
+    e2ee?: BuildMobileE2eeInput;
   }): Promise<CloudSyncSession> {
     const base = normalizeServerUrl(params.serverUrl);
     const e2eeConfig = await buildMobileE2eeConfig(params.e2ee);
@@ -277,13 +272,49 @@ export class MobileCloudSyncClient {
     return { res, session };
   }
 
+  async changePassword(
+    session: CloudSyncSession,
+    currentPassword: string,
+    newPassword: string
+  ): Promise<CloudSyncSession> {
+    if (!currentPassword || newPassword.length < 8) {
+      throw new Error('新登录密码至少需要 8 个字符');
+    }
+    const { res, session: authed } = await this.authedFetch(session, '/v1/auth/password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentPassword, newPassword })
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      if (err.error === 'invalid_current_password' || res.status === 401) {
+        throw new Error('当前登录密码不正确');
+      }
+      throw new Error(err.error || `修改密码失败 (HTTP ${res.status})`);
+    }
+    const data = (await res.json()) as {
+      accessToken: string;
+      refreshToken: string;
+      user?: { id: string; username: string };
+      defaultVaultId?: string;
+    };
+    return {
+      ...authed,
+      accessToken: data.accessToken,
+      refreshToken: data.refreshToken,
+      ...(data.user ? { userId: data.user.id, username: data.user.username } : {}),
+      ...(data.defaultVaultId ? { vaultId: data.defaultVaultId } : {})
+    };
+  }
+
   async pushOps(
     session: CloudSyncSession,
     ops: SyncOpEnvelope[],
     onSessionUpdated?: (next: CloudSyncSession) => void
   ): Promise<{ pushedCount: number; latestSeq: number; session: CloudSyncSession }> {
     let activeSession = session;
-    const keys = await this.getSessionKeys(activeSession);
+    const keyring = await this.getSessionKeyring(activeSession);
+    const keys = keyring?.primary ?? null;
     let latestSeq = 0;
     let pushedCount = 0;
     for (let i = 0; i < ops.length; i += 100) {
@@ -330,36 +361,11 @@ export class MobileCloudSyncClient {
   ): Promise<SequencedOp[]> {
     const hasEncrypted = ops.some((o) => o.encryptionMode === 'e2ee');
     if (!hasEncrypted) return [...ops];
-    const keys = await this.getSessionKeys(session);
-    if (!keys) {
+    const keyring = await this.getSessionKeyring(session);
+    if (!keyring) {
       throw new Error('远端文库已开启端到端加密，请在同步设置中开启加密并填写一致的口令与盐值');
     }
-    const out: SequencedOp[] = [];
-    for (const op of ops) {
-      if (op.encryptionMode === 'e2ee') {
-        if (!op.nonce) {
-          throw new Error('远端加密记录缺少随机数参数，无法解密');
-        }
-        if (op.keyId && op.keyId !== keys.keyId) {
-          throw new Error(`加密盐值或口令不匹配（远端指纹 ${op.keyId}，本机 ${keys.keyId}）`);
-        }
-        try {
-          const plain = await decryptPayload(keys.encKey, op.nonce, op.payload);
-          out.push({
-            ...op,
-            encryptionMode: 'none',
-            keyId: null,
-            nonce: null,
-            payload: bytesToBase64(plain)
-          });
-        } catch {
-          throw new Error('端到端加密口令不正确，无法解密远端数据');
-        }
-      } else {
-        out.push(op);
-      }
-    }
-    return out;
+    return decryptSyncOpBatch(ops, keyring);
   }
 
   async pullAllIncremental(
@@ -423,7 +429,8 @@ export class MobileCloudSyncClient {
     onSessionUpdated?: (next: CloudSyncSession) => void
   ): Promise<{ blobId: string; session: CloudSyncSession }> {
     const plainBlobId = await safeSha256Hex(bytes);
-    const keys = await this.getSessionKeys(session);
+    const keyring = await this.getSessionKeyring(session);
+    const keys = keyring?.primary ?? null;
     const remoteBlobId = keys ? await computeBlobLookupId(keys.macKey, plainBlobId) : plainBlobId;
 
     const head = await this.authedFetch(
@@ -486,34 +493,53 @@ export class MobileCloudSyncClient {
     onSessionUpdated?: (next: CloudSyncSession) => void
   ): Promise<{ bytes: Uint8Array; mime: string; session: CloudSyncSession }> {
     const normalizedId = plainBlobId.trim().toLowerCase();
-    const keys = await this.getSessionKeys(session);
-    const remoteBlobId = keys ? await computeBlobLookupId(keys.macKey, normalizedId) : normalizedId;
+    const keyring = await this.getSessionKeyring(session);
+    const candidates = keyring
+      ? await resolveMobileBlobLookupEntries(keyring, normalizedId)
+      : [{ lookupId: normalizedId, keys: null }];
 
-    const getAttempt = await this.authedFetch(
-      session,
-      `/v1/vaults/${encodeURIComponent(session.vaultId)}/blobs/${encodeURIComponent(remoteBlobId)}`,
-      { method: 'GET', redirect: 'manual' },
-      onSessionUpdated
-    );
-    const active = getAttempt.session;
-    let res = getAttempt.res;
-    if (res.status === 307 || res.status === 308 || res.status === 302) {
-      const loc = res.headers.get('location');
-      if (!loc) throw new Error('附件下载重定向地址缺失');
-      res = await this.fetchImpl(loc, { method: 'GET' });
+    let active = session;
+    let res: Response | null = null;
+    let matchedKeys = candidates[0]?.keys ?? null;
+    let lastStatus = 404;
+
+    for (const candidate of candidates) {
+      const getAttempt = await this.authedFetch(
+        active,
+        `/v1/vaults/${encodeURIComponent(active.vaultId)}/blobs/${encodeURIComponent(candidate.lookupId)}`,
+        { method: 'GET', redirect: 'manual' },
+        onSessionUpdated
+      );
+      active = getAttempt.session;
+      let attemptRes = getAttempt.res;
+      if (attemptRes.status === 307 || attemptRes.status === 308 || attemptRes.status === 302) {
+        const loc = attemptRes.headers.get('location');
+        if (!loc) throw new Error('附件下载重定向地址缺失');
+        attemptRes = await this.fetchImpl(loc, { method: 'GET' });
+      }
+      lastStatus = attemptRes.status;
+      if (attemptRes.ok) {
+        res = attemptRes;
+        matchedKeys = candidate.keys;
+        break;
+      }
+      if (attemptRes.status !== 404) {
+        throw new Error(`附件下载失败 (HTTP ${attemptRes.status})`);
+      }
     }
-    if (!res.ok) {
-      throw new Error(`附件下载失败 (HTTP ${res.status})`);
+
+    if (!res || !res.ok) {
+      throw new Error(`附件下载失败 (HTTP ${lastStatus})`);
     }
 
     let bytes = new Uint8Array(await res.arrayBuffer());
-    if (keys) {
+    if (matchedKeys) {
       if (bytes.byteLength <= 12) {
         throw new Error('加密附件数据不完整');
       }
       const nonce = bytes.subarray(0, 12);
       const ct = bytes.subarray(12);
-      bytes = await decryptPayload(keys.encKey, bytesToBase64(nonce), bytesToBase64(ct));
+      bytes = await decryptPayload(matchedKeys.encKey, bytesToBase64(nonce), bytesToBase64(ct));
     }
 
     const actualSha = await safeSha256Hex(bytes);

@@ -8,7 +8,9 @@ import type {
   Desk,
   FlowRole,
   Folio,
+  HighlightColor,
   Leaf,
+  NormalizedRect,
   Placement,
   Source,
   SourceKind,
@@ -16,6 +18,7 @@ import type {
   Thread
 } from '@cure/core';
 import { buildS3SyncTargetKey, type SyncOpEnvelope } from '@cure/sync-protocol';
+import type { BuildMobileE2eeInput } from '../sync/mobileKeyring';
 import {
   offlineVaultCache,
   type CachedVaultRecord,
@@ -213,6 +216,24 @@ export function buildMobileWebDavTargetKey(
   return `webdav|${origin}|${normPath}|${username.trim().toLowerCase()}`;
 }
 
+export interface MobileSyncConflictSummaryItem {
+  leafId: string;
+  title: string;
+  conflictCount: number;
+  latestAt: number;
+}
+
+export interface MobileSyncDiagnostics {
+  connectionMode: ConnectionMode;
+  lastPulledSeq: number;
+  remoteCursor: string | null;
+  pendingOutboxCount: number;
+  e2eeEnabled: boolean;
+  e2eeKeyId: string | null;
+  e2eeEpochCount: number;
+  conflictLeaves: MobileSyncConflictSummaryItem[];
+}
+
 export interface MobilePairingApplyResult {
   ok: boolean;
   connected?: boolean;
@@ -285,8 +306,19 @@ export interface MobileState {
     serverUrl: string;
     username: string;
     password: string;
-    e2ee?: { enabled: boolean; passphrase?: string; salt?: string };
+    e2ee?: BuildMobileE2eeInput;
   }) => Promise<{ ok: boolean; error?: string }>;
+  changeCloudPassword: (params: {
+    currentPassword: string;
+    newPassword: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  rotateActiveE2eePassphrase: (params: {
+    newPassphrase: string;
+    newSalt?: string;
+    previousPassphrase?: string;
+    previousSalt?: string;
+  }) => Promise<{ ok: boolean; keyId?: string; epochCount?: number; error?: string }>;
+  getSyncDiagnostics: () => Promise<MobileSyncDiagnostics>;
   testCloudServer: (
     serverUrl: string
   ) => Promise<{ ok: boolean; latencyMs: number; serverVersion?: string; error?: string }>;
@@ -303,7 +335,7 @@ export interface MobileState {
     username: string;
     password: string;
     remotePath: string;
-    e2ee?: { enabled: boolean; passphrase?: string; salt?: string };
+    e2ee?: BuildMobileE2eeInput;
   }) => Promise<{ ok: boolean; error?: string }>;
   disconnectWebDavSync: () => Promise<void>;
 
@@ -324,7 +356,7 @@ export interface MobileState {
     accessKeyId: string;
     secretAccessKey: string;
     forcePathStyle?: boolean;
-    e2ee?: { enabled: boolean; passphrase?: string; salt?: string };
+    e2ee?: BuildMobileE2eeInput;
   }) => Promise<{ ok: boolean; error?: string }>;
   disconnectS3Sync: () => Promise<void>;
 
@@ -404,6 +436,23 @@ export interface MobileState {
     patch: { flowRole?: FlowRole; folioId?: string | null; tint?: string }
   ) => Promise<void>;
   deletePlacement: (placementId: string) => Promise<void>;
+  createPdfAnnotation: (params: {
+    sourceId: string;
+    page: number;
+    rotation?: 0 | 90 | 180 | 270;
+    rects: NormalizedRect[];
+    quote: string;
+    note?: string;
+    color?: HighlightColor;
+    anchorPrefix?: string;
+    anchorSuffix?: string;
+    sortKey?: string;
+  }) => Promise<Annotation | null>;
+  updatePdfAnnotation: (
+    annotationId: string,
+    patch: { color?: HighlightColor; note?: string }
+  ) => Promise<void>;
+  deletePdfAnnotation: (annotationId: string) => Promise<void>;
   searchVault: (query: string) => Promise<MobileSearchHit[]>;
   resolveBlobUrl: (blobId: string) => string;
 }

@@ -174,9 +174,9 @@ export function WalletDeck() {
             </div>
           </div>
 
-          {/* Apple Wallet overlapping folio covers */}
+          {/* Apple Wallet overlapping folio covers (2-column non-overlapping grid on >= 768px tablets) */}
           <div className="cure-no-scrollbar cure-safe-bottom flex-1 overflow-y-auto px-5 pt-2 pb-12">
-            <div className="mx-auto flex max-w-[440px] flex-col">
+            <div className="mx-auto flex max-w-[440px] flex-col md:max-w-[860px]">
               {/* Quick Today Journal entry card */}
               <button
                 type="button"
@@ -200,6 +200,7 @@ export function WalletDeck() {
                 </div>
               </button>
 
+              <div className="flex flex-col md:grid md:grid-cols-2 md:gap-4">
               {desks.map((desk: Desk, idx: number) => {
                 const dFolios = folios.filter((f) => f.deskId === desk.id);
                 const dPlaces = placements.filter((p) => p.deskId === desk.id);
@@ -221,7 +222,7 @@ export function WalletDeck() {
                     }}
                     whileTap={{ scale: 0.985 }}
                     onClick={() => setActiveDesk(desk.id)}
-                    className="cure-paper-card relative w-full overflow-hidden rounded-[20px] p-4 text-left transition-transform"
+                    className="cure-paper-card relative w-full overflow-hidden rounded-[20px] p-4 text-left transition-transform md:!mt-0"
                     style={{
                       marginTop: idx === 0 ? 0 : -14,
                       zIndex: idx + 1,
@@ -353,6 +354,7 @@ export function WalletDeck() {
                   </motion.button>
                 );
               })}
+              </div>
 
               {/* New Desk cover */}
               <motion.div

@@ -1,17 +1,39 @@
 import { useEffect, useRef, useState } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import { rotateNormalizedRect, type Annotation } from '@cure/core';
-import { extractSmartPdfQuoteFromPage } from '../utils/mobilePdfSelection';
+import { rotateNormalizedRect, type Annotation, type NormalizedRect } from '@cure/core';
+import { extractPdfSelectionAnchorFromPage } from '../utils/mobilePdfSelection';
 
 const HIGHLIGHT_FILL: Record<string, string> = {
   amber: 'rgba(234, 179, 8, 0.28)',
+  moss: 'rgba(16, 185, 129, 0.26)',
+  lake: 'rgba(14, 165, 233, 0.26)',
+  rose: 'rgba(244, 63, 94, 0.26)',
+  plum: 'rgba(139, 92, 246, 0.26)',
   emerald: 'rgba(16, 185, 129, 0.26)',
   sky: 'rgba(14, 165, 233, 0.26)',
-  rose: 'rgba(244, 63, 94, 0.26)',
   violet: 'rgba(139, 92, 246, 0.26)',
   vermilion: 'rgba(185, 58, 44, 0.26)'
 };
+
+export interface MobilePdfSelectedQuote {
+  text: string;
+  page: number;
+  rotation?: 0 | 90 | 180 | 270;
+  rects?: NormalizedRect[];
+  anchorPrefix?: string;
+  anchorSuffix?: string;
+  sortKey?: string;
+}
+
+export function computeAnnotationRotationDelta(
+  pageRotation: number,
+  annotationRotation = 0
+): 0 | 90 | 180 | 270 {
+  const delta = (((pageRotation - annotationRotation) % 360) + 360) % 360;
+  if (delta === 90 || delta === 180 || delta === 270) return delta;
+  return 0;
+}
 
 // Cap baseline DPR <= 2, escalating up to <= 3 when pinch-zoomed in for crisp academic formulas/figures.
 export function clampMobilePdfDpr(rawDpr: number, zoomFactor = 1): number {
@@ -42,11 +64,12 @@ export function MobilePdfPageSlot({
   shouldRender: boolean;
   pageAnnotations: Annotation[];
   flashedAnnId: string | null;
-  onQuoteSelected: (quote: { text: string; page: number } | null) => void;
+  onQuoteSelected: (quote: MobilePdfSelectedQuote | null) => void;
 }) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
+  const [pageRotation, setPageRotation] = useState<0 | 90 | 180 | 270>(0);
   const [boxSize, setBoxSize] = useState(() => ({
     width: targetWidth,
     height: Math.round(targetWidth * 1.414)
@@ -71,6 +94,9 @@ export function MobilePdfPageSlot({
         const page = await pdfDoc.getPage(pageNum);
         activePage = page;
         if (cancelled) return;
+
+        const normRot = computeAnnotationRotationDelta(page.rotate ?? 0, 0);
+        setPageRotation(normRot);
 
         const unscaled = page.getViewport({ scale: 1 });
         const scale = targetWidth / Math.max(1, unscaled.width);
@@ -136,13 +162,23 @@ export function MobilePdfPageSlot({
 
   const checkSelection = () => {
     const pageEl = wrapRef.current;
-    const smart = pageEl ? extractSmartPdfQuoteFromPage(pageEl) : null;
-    if (smart && smart.length >= 2) {
-      onQuoteSelected({ text: smart.slice(0, 1200), page: pageNum });
+    const anchor = pageEl ? extractPdfSelectionAnchorFromPage(pageEl, pageNum) : null;
+    if (anchor && anchor.text.length >= 2) {
+      onQuoteSelected({
+        text: anchor.text,
+        page: pageNum,
+        rotation: pageRotation,
+        rects: anchor.rects,
+        anchorPrefix: anchor.anchorPrefix,
+        anchorSuffix: anchor.anchorSuffix,
+        sortKey: anchor.sortKey
+      });
       return;
     }
     const raw = window.getSelection()?.toString().replace(/\s+/g, ' ').trim() ?? '';
-    if (raw.length >= 2) onQuoteSelected({ text: raw.slice(0, 1200), page: pageNum });
+    if (raw.length >= 2) {
+      onQuoteSelected({ text: raw.slice(0, 1200), page: pageNum, rotation: pageRotation });
+    }
   };
 
   return (
@@ -152,6 +188,7 @@ export function MobilePdfPageSlot({
         refCb(el);
       }}
       data-reader-page={pageNum}
+      data-reader-rotation={pageRotation}
       onMouseUp={checkSelection}
       onTouchEnd={() => window.setTimeout(checkSelection, 80)}
       style={{ width: boxSize.width, height: boxSize.height }}
@@ -162,9 +199,10 @@ export function MobilePdfPageSlot({
           <canvas ref={canvasRef} className="block" />
           {pageAnnotations.length > 0 && (
             <div className="pointer-events-none absolute inset-0" style={{ zIndex: 1 }}>
-              {pageAnnotations.flatMap((ann) =>
-                ann.rects.map((rawRect, idx) => {
-                  const r = rotateNormalizedRect(rawRect, 0);
+              {pageAnnotations.flatMap((ann) => {
+                const rotDelta = computeAnnotationRotationDelta(pageRotation, ann.rotation || 0);
+                return ann.rects.map((rawRect, idx) => {
+                  const r = rotateNormalizedRect(rawRect, rotDelta);
                   const flashed = ann.id === flashedAnnId;
                   return (
                     <div
@@ -180,8 +218,8 @@ export function MobilePdfPageSlot({
                       className="absolute rounded-[2px] transition-shadow"
                     />
                   );
-                })
-              )}
+                });
+              })}
             </div>
           )}
           <div ref={textLayerRef} className="textLayer absolute inset-0" style={{ zIndex: 2 }} />

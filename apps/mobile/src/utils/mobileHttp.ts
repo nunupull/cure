@@ -43,8 +43,14 @@ interface CureNativeHttpPlugin {
     status: number;
     headers: Record<string, string>;
     bodyBase64: string;
+    tempFileName?: string;
+    tempFilePath?: string;
+    bodyByteLength?: number;
   }>;
+  deleteTempBodyFile?(options: { tempFileName: string }): Promise<{ ok: boolean }>;
 }
+
+export const LARGE_NATIVE_BODY_THRESHOLD_BYTES = 2 * 1024 * 1024;
 
 const CureNativeHttp = registerPlugin<CureNativeHttpPlugin>('CureNativeHttp');
 const utf8Encoder = new TextEncoder();
@@ -111,6 +117,24 @@ async function executeNativeRawRequest(params: {
     const normalizedHeaders: Record<string, string> = {};
     for (const [k, v] of Object.entries(res.headers ?? {})) {
       normalizedHeaders[k.toLowerCase()] = String(v);
+    }
+    if (res.tempFilePath && typeof Capacitor.convertFileSrc === 'function') {
+      try {
+        const localAssetUrl = Capacitor.convertFileSrc(res.tempFilePath);
+        const fileRes = await fetch(localAssetUrl);
+        if (!fileRes.ok) {
+          throw new Error(`无法读取本地流式缓存响应 (${fileRes.status})`);
+        }
+        return {
+          status: res.status,
+          headers: normalizedHeaders,
+          bytes: new Uint8Array(await fileRes.arrayBuffer())
+        };
+      } finally {
+        if (res.tempFileName && typeof CureNativeHttp.deleteTempBodyFile === 'function') {
+          void CureNativeHttp.deleteTempBodyFile({ tempFileName: res.tempFileName }).catch(() => {});
+        }
+      }
     }
     return {
       status: res.status,

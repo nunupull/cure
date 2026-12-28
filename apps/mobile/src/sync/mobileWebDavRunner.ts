@@ -6,9 +6,9 @@
 
 import {
   WebDavVaultClient,
-  deriveVaultKeys,
   type WebDavHttpTransport
 } from '@cure/sync-protocol';
+import { deriveMobileSessionKeyring } from './mobileKeyring';
 import {
   collectVaultReferencedBlobs,
   createEmptyCachedVault,
@@ -28,18 +28,15 @@ async function createConfiguredWebDavClient(
   session: WebDavSyncSession,
   transport: WebDavHttpTransport
 ): Promise<WebDavVaultClient> {
-  const keys =
-    session.e2ee?.enabled && session.e2ee.passphrase && session.e2ee.salt
-      ? await deriveVaultKeys(session.e2ee.passphrase, session.e2ee.salt)
-      : null;
+  const keyring = await deriveMobileSessionKeyring(session.e2ee);
   return new WebDavVaultClient({
     url: session.serverUrl,
     remotePath: session.remotePath,
     username: session.username,
     password: session.password,
     transport: transport as unknown as WebDavHttpTransport,
-    keys,
-    opaqueE2eeBlobIds: Boolean(keys)
+    keys: keyring,
+    opaqueE2eeBlobIds: Boolean(keyring)
   });
 }
 

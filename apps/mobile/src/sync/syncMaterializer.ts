@@ -23,6 +23,7 @@ import { normalizeMobileSource } from '../store/mobileTransport';
 import { offlineVaultCache, type CachedVaultRecord } from './offlineVaultCache';
 import {
   buildBase64YjsUpdateFromMarkdown,
+  compactBase64YjsUpdatesIfNeeded,
   reconcileBase64YjsToMarkdown
 } from './mobileYjsCodec';
 
@@ -311,15 +312,36 @@ export function materializeSyncOps(
   }
 
   for (const leafId of touchedYjsLeaves) {
-    const leaf = leaves.get(leafId);
     const list = yjsByLeaf[leafId];
-    if (!leaf || !list?.length) continue;
-    const reconciled = reconcileBase64YjsToMarkdown(list);
-    if (reconciled) {
-      leaf.contentMd = reconciled;
-      leaf.plainText = markdownToPlainText(reconciled);
-      leaf.title = extractTitleFromMarkdown(reconciled, leaf.title);
-    }
+    if (!list?.length) continue;
+    const compactedList = compactBase64YjsUpdatesIfNeeded(list);
+    yjsByLeaf[leafId] = compactedList;
+    const reconciled = reconcileBase64YjsToMarkdown(compactedList);
+    if (!reconciled) continue;
+    const now = Date.now();
+    const leaf = leaves.get(leafId) ?? {
+      id: leafId,
+      title: extractTitleFromMarkdown(reconciled, '未命名卡片'),
+      plainText: markdownToPlainText(reconciled),
+      contentMd: reconciled,
+      tags: [],
+      status: 'note' as const,
+      sourceId: null,
+      sourcePage: null,
+      sourceAnnotationId: null,
+      daybookDate: null,
+      createdBy: 'user' as const,
+      kind: 'note' as const,
+      widgetCode: '',
+      widgetData: {},
+      createdAt: now,
+      updatedAt: now,
+      deletedAtHlc: null
+    };
+    leaf.contentMd = reconciled;
+    leaf.plainText = markdownToPlainText(reconciled);
+    leaf.title = extractTitleFromMarkdown(reconciled, leaf.title);
+    leaves.set(leafId, leaf);
   }
 
   // Record non-destructive `'sync-conflict'` snapshots before inbound remote ops overwrite local prose

@@ -6,11 +6,13 @@
  */
 
 import { base64ToBytes, bytesToBase64, decodeSyncPairingBundle } from '@cure/sync-protocol';
+import type { MobileE2eeEpoch } from './offlineVaultCache';
 
 export interface ParsedE2eeBundle {
   enabled: boolean;
   passphrase?: string;
   salt?: string;
+  previousEpochs?: MobileE2eeEpoch[];
 }
 
 export type ParsedMobilePairing =
@@ -79,6 +81,21 @@ function cleanHttpUrl(raw: string): string {
   return raw.trim().replace(/\/+$/, '');
 }
 
+function parsePreviousEpochs(raw: unknown): MobileE2eeEpoch[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: MobileE2eeEpoch[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const salt = typeof rec.salt === 'string' ? rec.salt.trim() : '';
+    const keyId = typeof rec.keyId === 'string' ? rec.keyId.trim() : '';
+    const passphrase = typeof rec.passphrase === 'string' ? rec.passphrase : undefined;
+    if (!salt || (!keyId && !passphrase)) continue;
+    out.push({ ...(passphrase ? { passphrase } : {}), salt, keyId });
+  }
+  return out.length > 0 ? out.slice(0, 8) : undefined;
+}
+
 function extractE2ee(obj: Record<string, unknown>): ParsedE2eeBundle | undefined {
   const sub =
     typeof obj.e2ee === 'object' && obj.e2ee !== null
@@ -87,10 +104,12 @@ function extractE2ee(obj: Record<string, unknown>): ParsedE2eeBundle | undefined
   if (sub) {
     const enabled = Boolean(sub.enabled ?? (sub.passphrase || sub.salt));
     if (!enabled) return { enabled: false };
+    const previousEpochs = parsePreviousEpochs(sub.previousEpochs);
     return {
       enabled: true,
       passphrase: typeof sub.passphrase === 'string' ? sub.passphrase : undefined,
-      salt: typeof sub.salt === 'string' ? sub.salt : undefined
+      salt: typeof sub.salt === 'string' ? sub.salt : undefined,
+      ...(previousEpochs ? { previousEpochs } : {})
     };
   }
   if (obj.encryptionMode === 'e2ee' || typeof obj.e2eePassphrase === 'string') {
@@ -149,6 +168,7 @@ export function parseMobilePairingInput(rawInput: string): ParsedMobilePairing {
       }
       if (p.kind === 'webdav') {
         const remoteRaw = (p.remotePath ?? '/CureSync').trim() || '/CureSync';
+        const prevEpochs = parsePreviousEpochs((p.e2ee as Record<string, unknown> | undefined)?.previousEpochs);
         return {
           ok: true,
           profile: 'webdav',
@@ -157,11 +177,17 @@ export function parseMobilePairingInput(rawInput: string): ParsedMobilePairing {
           password: p.password,
           remotePath: remoteRaw.startsWith('/') ? remoteRaw : `/${remoteRaw}`,
           e2ee: p.e2ee
-            ? { enabled: p.e2ee.enabled, passphrase: p.e2ee.passphrase, salt: p.e2ee.salt }
+            ? {
+                enabled: p.e2ee.enabled,
+                passphrase: p.e2ee.passphrase,
+                salt: p.e2ee.salt,
+                ...(prevEpochs ? { previousEpochs: prevEpochs } : {})
+              }
             : undefined
         };
       }
       if (p.kind === 's3') {
+        const prevEpochs = parsePreviousEpochs((p.e2ee as Record<string, unknown> | undefined)?.previousEpochs);
         return {
           ok: true,
           profile: 's3',
@@ -173,10 +199,16 @@ export function parseMobilePairingInput(rawInput: string): ParsedMobilePairing {
           keyPrefix: (p.keyPrefix ?? '').trim(),
           forcePathStyle: p.forcePathStyle,
           e2ee: p.e2ee
-            ? { enabled: p.e2ee.enabled, passphrase: p.e2ee.passphrase, salt: p.e2ee.salt }
+            ? {
+                enabled: p.e2ee.enabled,
+                passphrase: p.e2ee.passphrase,
+                salt: p.e2ee.salt,
+                ...(prevEpochs ? { previousEpochs: prevEpochs } : {})
+              }
             : undefined
         };
       }
+      const prevEpochs = parsePreviousEpochs((p.e2ee as Record<string, unknown> | undefined)?.previousEpochs);
       return {
         ok: true,
         profile: 'cure-server',
@@ -187,7 +219,12 @@ export function parseMobilePairingInput(rawInput: string): ParsedMobilePairing {
         refreshToken: p.refreshToken,
         vaultId: p.vaultId,
         e2ee: p.e2ee
-          ? { enabled: p.e2ee.enabled, passphrase: p.e2ee.passphrase, salt: p.e2ee.salt }
+          ? {
+              enabled: p.e2ee.enabled,
+              passphrase: p.e2ee.passphrase,
+              salt: p.e2ee.salt,
+              ...(prevEpochs ? { previousEpochs: prevEpochs } : {})
+            }
           : undefined
       };
     } catch {
