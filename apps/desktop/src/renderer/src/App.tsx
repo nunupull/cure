@@ -20,10 +20,12 @@ import {
 import { formatDaybookDate, type ViewMode } from '@cure/core';
 import { applyThemeToDom, useUiStore } from './store/uiStore';
 import { syncController } from './store/syncClient';
-import { undoStack, useVaultStore } from './store/vaultStore';
+import { useVaultStore } from './store/vaultStore';
 import { desktopApi } from './store/api';
 import { CureLogo } from './components/CureLogo';
 import { DeskCanvas } from './components/desk/DeskCanvas';
+import { WikiLinkPeekPopover } from './components/desk/WikiLinkPeekPopover';
+import { useGlobalShortcuts } from './hooks/useGlobalShortcuts';
 
 // Lazy-load every secondary view, drawer, and modal so initial startup only executes DeskCanvas
 const ManuscriptView = lazy(() =>
@@ -90,10 +92,6 @@ export function App() {
   const sourceCount = useVaultStore((s) => s.sources.size);
   const outboxCount = useVaultStore((s) => s.outboxCount);
   const createDesk = useVaultStore((s) => s.createDesk);
-  const removePlacements = useVaultStore((s) => s.removePlacements);
-  const removeFolios = useVaultStore((s) => s.removeFolios);
-  const removeThread = useVaultStore((s) => s.removeThread);
-  const wrapPlacementsInFolio = useVaultStore((s) => s.wrapPlacementsInFolio);
 
   const page = useUiStore((s) => s.page);
   const setPage = useUiStore((s) => s.setPage);
@@ -108,7 +106,6 @@ export function App() {
   const theme = useUiStore((s) => s.theme);
   const commandPaletteOpen = useUiStore((s) => s.commandPaletteOpen);
   const openCommandPalette = useUiStore((s) => s.openCommandPalette);
-  const closeCommandPalette = useUiStore((s) => s.closeCommandPalette);
   const settingsOpen = useUiStore((s) => s.settingsOpen);
   const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
   const inspectorLeafId = useUiStore((s) => s.inspectorLeafId);
@@ -125,6 +122,8 @@ export function App() {
   const [mobilePairOpen, setMobilePairOpen] = useState(false);
   const syncState = useSyncExternalStore(syncController.subscribe, syncController.getState);
   const syncSession = useSyncExternalStore(syncController.subscribe, syncController.getSession);
+
+  useGlobalShortcuts();
 
   if (viewMode === 'desk' || viewMode === 'manuscript') {
     lastSingleModeRef.current = viewMode;
@@ -146,7 +145,10 @@ export function App() {
     document.body.style.userSelect = 'none';
 
     const onMove = (ev: PointerEvent): void => {
-      latest = Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, Math.round(startWidth + (ev.clientX - startX))));
+      latest = Math.max(
+        SIDEBAR_MIN,
+        Math.min(SIDEBAR_MAX, Math.round(startWidth + (ev.clientX - startX)))
+      );
       setSidebarWidth(latest);
     };
     const onUp = (): void => {
@@ -169,17 +171,15 @@ export function App() {
 
   useEffect(() => {
     void bootstrap().then(() => syncController.hydrate());
-    return desktopApi.onVaultExternalChange((opts) => (opts?.fullReset && syncController.resetLocalSyncRuntime(), void bootstrap(opts)));
+    return desktopApi.onVaultExternalChange(
+      (opts) => (opts?.fullReset && syncController.resetLocalSyncRuntime(), void bootstrap(opts))
+    );
   }, [bootstrap]);
 
-  // Lazily load entities for the active desk only when opened
   useEffect(() => {
-    if (ready && activeDeskId) {
-      void ensureDeskLoaded(activeDeskId);
-    }
+    if (ready && activeDeskId) void ensureDeskLoaded(activeDeskId);
   }, [ready, activeDeskId, ensureDeskLoaded]);
 
-  // Lazily load off-desk leaves only when opening vault-wide views or the backlink inspector
   useEffect(() => {
     if (!ready) return;
     if (page === 'library' || page === 'ledger' || page === 'daybook' || inspectorLeafId) {
@@ -187,14 +187,12 @@ export function App() {
     }
   }, [ready, page, inspectorLeafId, ensureAllLeavesLoaded]);
 
-  // Auto-push local outbox changes 2s after edits when signed in to a sync server
   useEffect(() => {
     if (outboxCount <= 0 || !syncController.getSession()) return;
     const t = window.setTimeout(() => void syncController.syncNow(), 2000);
     return () => window.clearTimeout(t);
   }, [outboxCount]);
 
-  // Follow OS theme changes when set to `system`
   useLayoutEffect(() => {
     applyThemeToDom(theme);
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
@@ -205,7 +203,6 @@ export function App() {
     return () => mq.removeEventListener('change', onChange);
   }, [theme]);
 
-  // Exit typing focus mode smoothly when mouse moves > 6px
   useEffect(() => {
     const onMove = (e: PointerEvent): void => {
       if (!useUiStore.getState().typingFocus) {
@@ -221,189 +218,6 @@ export function App() {
     window.addEventListener('pointermove', onMove, { passive: true });
     return () => window.removeEventListener('pointermove', onMove);
   }, []);
-
-  // Global keyboard shortcuts (IME-safe and input-safe)
-  useEffect(() => {
-    const isEditableTarget = (el: EventTarget | null): boolean => {
-      if (!(el instanceof HTMLElement)) return false;
-      const tag = el.tagName;
-      return tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable;
-    };
-
-    const onKeyDown = (e: KeyboardEvent): void => {
-      if (e.isComposing || e.key === 'Process') return;
-      const mod = e.metaKey || e.ctrlKey;
-      const ui = useUiStore.getState();
-
-      if (e.key === 'Escape') {
-        if (ui.commandPaletteOpen) {
-          closeCommandPalette();
-          return;
-        }
-        if (ui.settingsOpen) {
-          setSettingsOpen(false);
-          return;
-        }
-        if (ui.focusingPlacementId) {
-          ui.setFocusingPlacement(null);
-          return;
-        }
-        if (ui.tool !== 'select') {
-          ui.setTool('select');
-          return;
-        }
-        ui.clearSelection();
-        return;
-      }
-
-      if (mod && (e.key.toLowerCase() === 'o' || e.key.toLowerCase() === 'k')) {
-        e.preventDefault();
-        openCommandPalette('global');
-        return;
-      }
-      if (mod && e.key.toLowerCase() === 'p') {
-        e.preventDefault();
-        openCommandPalette('desk');
-        return;
-      }
-      if (mod && e.key === '\\') {
-        e.preventDefault();
-        toggleSidebar();
-        return;
-      }
-      if (mod && e.key === '1') {
-        e.preventDefault();
-        setViewMode('desk');
-        return;
-      }
-      if (mod && e.key === '2') {
-        e.preventDefault();
-        setViewMode('split');
-        return;
-      }
-      if (mod && e.key === '3') {
-        e.preventDefault();
-        setViewMode('manuscript');
-        return;
-      }
-      if (mod && e.key === '4') {
-        e.preventDefault();
-        setViewMode('mindmap');
-        return;
-      }
-      if (mod && e.key.toLowerCase() === 'd') {
-        e.preventDefault();
-        setDaybookDate(formatDaybookDate(new Date()));
-        setPage('daybook');
-        return;
-      }
-      if (mod && e.key.toLowerCase() === 'l') {
-        e.preventDefault();
-        setPage('ledger');
-        return;
-      }
-      if (mod && e.key.toLowerCase() === 'j') {
-        e.preventDefault();
-        const next = !ui.assistantOpen;
-        setAssistantOpen(next);
-        if (next) setInspectorLeafId(null);
-        return;
-      }
-      if (mod && e.key.toLowerCase() === 'w' && !e.shiftKey && ui.activeDeskId) {
-        e.preventDefault();
-        const closing = ui.activeDeskId;
-        closeTab(closing);
-        discardEphemeralDesk(closing);
-        return;
-      }
-
-      if (isEditableTarget(e.target)) return;
-
-      const onCanvasView =
-        ui.page === 'desk' &&
-        (ui.viewMode === 'desk' || ui.viewMode === 'split') &&
-        !ui.settingsOpen &&
-        !ui.commandPaletteOpen;
-      if (!onCanvasView) return;
-
-      if (mod && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) undoStack.redo();
-        else undoStack.undo();
-        return;
-      }
-      if (mod && e.key.toLowerCase() === 'g' && ui.activeDeskId && ui.selectedPlacementIds.size > 0) {
-        e.preventDefault();
-        wrapPlacementsInFolio(ui.activeDeskId, [...ui.selectedPlacementIds]);
-        return;
-      }
-      if (e.shiftKey && e.key === '!') {
-        e.preventDefault();
-        ui.requestFitView();
-        return;
-      }
-      if (e.key === ' ' && !e.repeat) {
-        const tgt = e.target as HTMLElement | null;
-        if (tgt && (tgt.tagName === 'BUTTON' || tgt.tagName === 'SELECT' || tgt.tagName === 'A' || tgt.closest('button, a, select, [role="button"]'))) {
-          return;
-        }
-        e.preventDefault();
-        ui.pushTempGrab();
-        return;
-      }
-      if ((e.key === 'Delete' || e.key === 'Backspace') && !mod) {
-        if (ui.selectedThreadId) {
-          removeThread(ui.selectedThreadId);
-          ui.clearSelection();
-          return;
-        }
-        if (ui.selectedPlacementIds.size > 0 || ui.selectedFolioIds.size > 0) {
-          removePlacements([...ui.selectedPlacementIds]);
-          removeFolios([...ui.selectedFolioIds]);
-          ui.clearSelection();
-        }
-        return;
-      }
-      if (!mod && !e.altKey && !e.shiftKey) {
-        const k = e.key.toLowerCase();
-        if (k === 'v') ui.setTool('select');
-        else if (k === 'h') ui.setTool('grab');
-        else if (k === 'n') ui.setTool('leaf');
-        else if (k === 'w') ui.setTool('widget');
-        else if (k === 'f') ui.setTool('folio');
-        else if (k === 's') ui.setTool('thread-spine');
-        else if (k === 'c') ui.setTool('thread-ref');
-        else if (k === 'i') ui.setTool('ink');
-      }
-    };
-
-    const onKeyUp = (e: KeyboardEvent): void => {
-      if (e.key === ' ') useUiStore.getState().popTempGrab();
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-    };
-  }, [
-    closeCommandPalette,
-    closeTab,
-    discardEphemeralDesk,
-    openCommandPalette,
-    removeFolios,
-    removePlacements,
-    removeThread,
-    setAssistantOpen,
-    setDaybookDate,
-    setInspectorLeafId,
-    setPage,
-    setSettingsOpen,
-    setViewMode,
-    toggleSidebar,
-    wrapPlacementsInFolio
-  ]);
 
   if (!ready) {
     return <div className="h-full w-full bg-shell" />;
@@ -421,7 +235,11 @@ export function App() {
     primaryModes.push({ id: 'mindmap', label: '脑图', icon: Network, hint: 'Ctrl+4' });
   }
 
-  const secondaryNav: Array<{ id: 'reading' | 'library' | 'daybook' | 'ledger'; label: string; icon: typeof BookMarked }> = [];
+  const secondaryNav: Array<{
+    id: 'reading' | 'library' | 'daybook' | 'ledger';
+    label: string;
+    icon: typeof BookMarked;
+  }> = [];
   if (modules.reading || sourceCount > 0 || page === 'reading') {
     secondaryNav.push({ id: 'reading', label: '书摘', icon: BookMarked });
   }
@@ -435,12 +253,10 @@ export function App() {
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-shell text-ink">
-      {/* Minimal top chrome bar */}
       <header
         className="cure-no-print cure-focus-fade flex h-[var(--topbar-height)] shrink-0 items-center justify-between gap-3 border-b border-[var(--hairline)] bg-shell px-2.5 select-none"
         style={{ zIndex: 'var(--z-chrome)' }}
       >
-        {/* Left: sidebar toggle + brand + open desk tabs */}
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <button
             type="button"
@@ -511,7 +327,6 @@ export function App() {
           </div>
         </div>
 
-        {/* Center: quiet 白板 | 笔记 toggle + subtle split icon */}
         {page === 'desk' && (
           <div className="flex shrink-0 items-center gap-1">
             <div
@@ -563,7 +378,6 @@ export function App() {
           </div>
         )}
 
-        {/* Right: 3 quiet controls — Search, AI, Settings (with sync status dot) */}
         <div className="flex flex-1 items-center justify-end gap-1">
           <button
             type="button"
@@ -654,7 +468,6 @@ export function App() {
         </div>
       </header>
 
-      {/* Workspace body */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {sidebarOpen && (
           <aside
@@ -753,9 +566,7 @@ export function App() {
             >
               <div
                 className="mx-auto h-full w-[2px] transition-colors group-hover:bg-[var(--hairline-strong)]"
-                style={{
-                  backgroundColor: resizingSidebar ? 'var(--accent-seal)' : undefined
-                }}
+                style={{ backgroundColor: resizingSidebar ? 'var(--accent-seal)' : undefined }}
               />
             </div>
           </aside>
@@ -799,6 +610,8 @@ export function App() {
           )}
         </main>
       </div>
+
+      <WikiLinkPeekPopover />
 
       {commandPaletteOpen && (
         <Suspense fallback={null}>

@@ -1,38 +1,9 @@
-import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useMemo, useRef } from 'react';
 import { Layers, Maximize, Minus, Plus, Upload } from 'lucide-react';
-import {
-  CURE_CONSTANTS,
-  collapsedFolioWidth,
-  computeDotGrid,
-  computeSnap,
-  rectContains,
-  rectsIntersect,
-  signedViewportDistance,
-  unionRects,
-  type Folio,
-  type InkPoint,
-  type InkStroke,
-  type Placement,
-  type Rect,
-  type Thread,
-  type Viewport
-} from '@cure/core';
-import {
-  beginDragSession,
-  cameraStore,
-  dragMetaStore,
-  endDragSession,
-  interactionClock,
-  setCameraImmediate,
-  updateDragDelta
-} from '../../store/dragStore';
+import type { Folio, InkStroke, Placement, Thread } from '@cure/core';
+import { cameraStore, dragMetaStore } from '../../store/dragStore';
 import { useUiStore } from '../../store/uiStore';
-import {
-  effectiveFolioHeight,
-  effectivePlacementHeight,
-  getDeskSpatialIndex,
-  useVaultStore
-} from '../../store/vaultStore';
+import { effectivePlacementHeight, useVaultStore } from '../../store/vaultStore';
 import { PlacementCard } from './PlacementCard';
 import { FolioGroup } from './FolioGroup';
 import { ThreadLayer } from './ThreadLayer';
@@ -41,34 +12,19 @@ import { SelectionBar } from './SelectionBar';
 import { Minimap } from './Minimap';
 import { MacroCanvasLayer } from './MacroCanvasLayer';
 import { DeskBreadcrumbBar } from './DeskBreadcrumbBar';
-import { DeskContextMenu, type DeskContextMenuTarget } from './DeskContextMenu';
+import { DeskContextMenu } from './DeskContextMenu';
 import { InkFloatingBar } from './InkFloatingBar';
+import { updateCanvasPointerWorld } from './deskClipboard';
+import { useDeskCameraAndCulling } from './useDeskCameraAndCulling';
 import { useDeskMediaDrop } from './useDeskMediaDrop';
+import { useDeskPointerInteractions } from './useDeskPointerInteractions';
 
 const InkLayer = lazy(() => import('./InkLayer').then((m) => ({ default: m.InkLayer })));
 
-interface DeskCanvasProps {
-  deskId: string;
-}
-
-export function DeskCanvas({ deskId }: DeskCanvasProps) {
+export function DeskCanvas({ deskId }: { deskId: string }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const worldRef = useRef<HTMLDivElement | null>(null);
   const patternRef = useRef<SVGPatternElement | null>(null);
-  const [containerSize, setContainerSize] = useState({ width: 1000, height: 700 });
-  const [zoomUi, setZoomUi] = useState(() => cameraStore.getState().zoom);
-  const [marquee, setMarquee] = useState<Rect | null>(null);
-  const [draftInk, setDraftInk] = useState<InkPoint[] | null>(null);
-  const draftInkRef = useRef<InkPoint[] | null>(null);
-  const [contextMenu, setContextMenu] = useState<DeskContextMenuTarget | null>(null);
-  const [isPanning, setIsPanning] = useState(false);
-  const [hydratedIds, setHydratedIds] = useState<ReadonlySet<string>>(() => new Set());
-  const wheelCommitTimerRef = useRef<number | null>(null);
-  const [cullTick, setCullTick] = useState(0);
-  const macroModeRef = useRef(false);
-  const [macroMode, setMacroMode] = useState(false);
-  const lruRef = useRef<string[]>([]);
-  const hydrateTimerRef = useRef<number | null>(null);
 
   const placementIdSet = useVaultStore((s) => s.placementIdsByDesk.get(deskId));
   const folioIdSet = useVaultStore((s) => s.folioIdsByDesk.get(deskId));
@@ -78,41 +34,20 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
   const allFolios = useVaultStore((s) => s.folios);
   const allThreads = useVaultStore((s) => s.threads);
   const allInkStrokes = useVaultStore((s) => s.inkStrokes);
-  const selectedPlacementIds = useUiStore((s) => s.selectedPlacementIds);
-  const selectedFolioIds = useUiStore((s) => s.selectedFolioIds);
-  const focusingPlacementId = useUiStore((s) => s.focusingPlacementId);
-  const requestFitView = useUiStore((s) => s.requestFitView);
-  const saveDeskViewport = useVaultStore((s) => s.saveDeskViewport);
   const createLeafOnDesk = useVaultStore((s) => s.createLeafOnDesk);
-  const createInteractiveLeaf = useVaultStore((s) => s.createInteractiveLeaf);
-  const addInkStroke = useVaultStore((s) => s.addInkStroke);
   const removeInkStroke = useVaultStore((s) => s.removeInkStroke);
-  const createFolio = useVaultStore((s) => s.createFolio);
-  const createThread = useVaultStore((s) => s.createThread);
-  const batchMoveObjects = useVaultStore((s) => s.batchMoveObjects);
-  const updatePlacement = useVaultStore((s) => s.updatePlacement);
-  const updateFolio = useVaultStore((s) => s.updateFolio);
 
   const tool = useUiStore((s) => s.tool);
-  const setTool = useUiStore((s) => s.setTool);
   const inkColor = useUiStore((s) => s.inkColor);
   const inkSize = useUiStore((s) => s.inkSize);
   const showDotGrid = useUiStore((s) => s.showDotGrid);
   const showMinimap = useUiStore((s) => s.showMinimap);
-  const smartGuides = useUiStore((s) => s.smartGuides);
-  const gridSnap = useUiStore((s) => s.gridSnap);
-  const fitViewNonce = useUiStore((s) => s.fitViewNonce);
-  const scrollReq = useUiStore((s) => s.scrollToPlacementRequest);
-  const clearSelection = useUiStore((s) => s.clearSelection);
-  const setSelection = useUiStore((s) => s.setSelection);
-  const selectSinglePlacement = useUiStore((s) => s.selectSinglePlacement);
-  const selectSingleFolio = useUiStore((s) => s.selectSingleFolio);
+  const requestFitView = useUiStore((s) => s.requestFitView);
   const guides = dragMetaStore((s) => s.guides);
 
   const inkStrokes = useMemo(() => {
-    if (!inkIdSet) return [] as InkStroke[];
     const out: InkStroke[] = [];
-    for (const id of inkIdSet) {
+    for (const id of inkIdSet ?? []) {
       const k = allInkStrokes.get(id);
       if (k) out.push(k);
     }
@@ -120,9 +55,8 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
   }, [inkIdSet, allInkStrokes]);
 
   const folios = useMemo(() => {
-    if (!folioIdSet) return [] as Folio[];
     const out: Folio[] = [];
-    for (const id of folioIdSet) {
+    for (const id of folioIdSet ?? []) {
       const f = allFolios.get(id);
       if (f) out.push(f);
     }
@@ -136,9 +70,8 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
   }, [folios]);
 
   const placements = useMemo(() => {
-    if (!placementIdSet) return [] as Placement[];
     const out: Placement[] = [];
-    for (const id of placementIdSet) {
+    for (const id of placementIdSet ?? []) {
       const p = allPlacements.get(id);
       if (p) out.push(p);
     }
@@ -152,13 +85,10 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
 
   const childCountByFolio = useMemo(() => {
     const m = new Map<string, number>();
-    for (const p of placements) {
-      if (p.folioId) m.set(p.folioId, (m.get(p.folioId) ?? 0) + 1);
-    }
+    for (const p of placements) if (p.folioId) m.set(p.folioId, (m.get(p.folioId) ?? 0) + 1);
     return m;
   }, [placements]);
 
-  // Auto-breathing minimum bounds so cards inside a group never awkwardly poke out the bottom/right edge
   const folioAutoBounds = useMemo(() => {
     const m = new Map<string, { minWidth: number; minHeight: number }>();
     for (const p of visiblePlacements) {
@@ -168,9 +98,8 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
       const reqW = p.x + p.width - f.x + 28;
       const reqH = p.y + effectivePlacementHeight(p) - f.y + 28;
       const cur = m.get(p.folioId);
-      if (!cur) {
-        m.set(p.folioId, { minWidth: reqW, minHeight: reqH });
-      } else {
+      if (!cur) m.set(p.folioId, { minWidth: reqW, minHeight: reqH });
+      else {
         if (reqW > cur.minWidth) cur.minWidth = reqW;
         if (reqH > cur.minHeight) cur.minHeight = reqH;
       }
@@ -179,1154 +108,70 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
   }, [visiblePlacements, allFolios]);
 
   const threads = useMemo(() => {
-    if (!threadIdSet) return [] as Thread[];
     const out: Thread[] = [];
-    for (const id of threadIdSet) {
+    for (const id of threadIdSet ?? []) {
       const t = allThreads.get(id);
       if (t) out.push(t);
     }
     return out;
   }, [threadIdSet, allThreads]);
 
-  // Restore saved viewport when switching desks
-  useEffect(() => {
-    const desk = useVaultStore.getState().desks.get(deskId);
-    if (desk) {
-      setCameraImmediate(desk.viewport);
-      setZoomUi(desk.viewport.zoom);
-      const isMacro = desk.viewport.zoom <= 0.28;
-      macroModeRef.current = isMacro;
-      setMacroMode(isMacro);
-    }
-    lruRef.current = [];
-    setHydratedIds(new Set());
-    setContextMenu(null);
-    setCullTick((t) => t + 1);
-  }, [deskId]);
+  const resetMenuRef = useRef<(() => void) | null>(null);
+  const handleResetOverlayState = useCallback(() => resetMenuRef.current?.(), []);
 
-  // Track container dimensions
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver(() => {
-      setContainerSize({ width: el.clientWidth || 800, height: el.clientHeight || 600 });
-    });
-    ro.observe(el);
-    setContainerSize({ width: el.clientWidth || 800, height: el.clientHeight || 600 });
-    return () => ro.disconnect();
-  }, []);
-
-  // Idle-gated rbush hydration + LRU warm eviction (keeps memory flat on 5,000+ leaf desks)
-  const scheduleHydration = useCallback(() => {
-    if (macroModeRef.current) return;
-    if (hydrateTimerRef.current !== null) window.clearTimeout(hydrateTimerRef.current);
-    hydrateTimerRef.current = window.setTimeout(() => {
-      hydrateTimerRef.current = null;
-      if (macroModeRef.current) return;
-      if (!interactionClock.isIdle(CURE_CONSTANTS.MOUNT_IDLE_MS)) {
-        scheduleHydration();
-        return;
-      }
-      const el = containerRef.current;
-      if (!el) return;
-      const cam = cameraStore.getState();
-      const w = el.clientWidth / cam.zoom;
-      const h = el.clientHeight / cam.zoom;
-      const overscan = Math.max(w, h) * 0.65;
-      const vp: Rect = { x: -cam.x / cam.zoom, y: -cam.y / cam.zoom, width: w, height: h };
-      const query: Rect = {
-        x: vp.x - overscan,
-        y: vp.y - overscan,
-        width: w + overscan * 2,
-        height: h + overscan * 2
-      };
-
-      const hits = getDeskSpatialIndex(deskId)
-        .queryRect(query)
-        .filter((it) => it.kind === 'placement');
-      const ranked = hits
-        .map((it) => ({
-          id: it.id,
-          dist: signedViewportDistance(
-            { x: it.minX, y: it.minY, width: it.maxX - it.minX, height: it.maxY - it.minY },
-            vp
-          )
-        }))
-        .sort((a, b) => a.dist - b.dist);
-
-      const inViewportSet = new Set(ranked.map((r) => r.id));
-      const focusingId = useUiStore.getState().focusingPlacementId;
-      if (focusingId) inViewportSet.add(focusingId);
-
-      // Refresh LRU: keep visible items first, then older warm items up to cap
-      const nextLru: string[] = [];
-      for (const r of ranked) nextLru.push(r.id);
-      if (focusingId && !nextLru.includes(focusingId)) nextLru.unshift(focusingId);
-      for (const prevId of lruRef.current) {
-        if (!inViewportSet.has(prevId) && nextLru.length < CURE_CONSTANTS.WARM_LRU_LIMIT) {
-          if (useVaultStore.getState().placements.has(prevId)) {
-            nextLru.push(prevId);
-          }
-        }
-      }
-      lruRef.current = nextLru;
-      setHydratedIds((prev) => {
-        if (prev.size === nextLru.length && nextLru.every((id) => prev.has(id))) return prev;
-        return new Set(nextLru);
-      });
-    }, CURE_CONSTANTS.MOUNT_IDLE_MS);
-  }, [deskId]);
-
-  useEffect(() => {
-    scheduleHydration();
-    return () => {
-      if (hydrateTimerRef.current !== null) window.clearTimeout(hydrateTimerRef.current);
-    };
-  }, [deskId, placements.length, containerSize, scheduleHydration]);
-
-  // Direct DOM camera transform (bypasses React reconciliation, zero `will-change`)
-  useLayoutEffect(() => {
-    let lastZoom = cameraStore.getState().zoom;
-    let lastCullX = cameraStore.getState().x;
-    let lastCullY = cameraStore.getState().y;
-    let lastCullZoom = lastZoom;
-    const apply = (cam: Viewport): void => {
-      const world = worldRef.current;
-      if (world) {
-        world.style.transform = `translate(${cam.x}px, ${cam.y}px) scale(${cam.zoom})`;
-      }
-      const pat = patternRef.current;
-      if (pat) {
-        pat.setAttribute('patternTransform', `translate(${cam.x}, ${cam.y})`);
-      }
-      // Hysteresis switch for seamless hybrid LOD macro canvas mode
-      const prevMacro = macroModeRef.current;
-      const nextMacro = prevMacro ? cam.zoom <= 0.32 : cam.zoom <= 0.28;
-      if (nextMacro !== prevMacro) {
-        macroModeRef.current = nextMacro;
-        setMacroMode(nextMacro);
-      }
-      if (Math.round(cam.zoom * 100) !== Math.round(lastZoom * 100)) {
-        lastZoom = cam.zoom;
-        setZoomUi(cam.zoom);
-      }
-      // Trigger viewport-culling re-slice when desk is large and camera panned or zoomed noticeably
-      if (
-        !macroModeRef.current &&
-        (Math.abs(cam.x - lastCullX) > 140 ||
-          Math.abs(cam.y - lastCullY) > 140 ||
-          Math.abs(Math.log(Math.max(cam.zoom, 0.01) / Math.max(lastCullZoom, 0.01))) > 0.14)
-      ) {
-        lastCullX = cam.x;
-        lastCullY = cam.y;
-        lastCullZoom = cam.zoom;
-        const count = useVaultStore.getState().placementIdsByDesk.get(deskId)?.size ?? 0;
-        if (count > 120) setCullTick((t) => t + 1);
-      }
-    };
-    apply(cameraStore.getState());
-    return cameraStore.subscribe(apply);
-  }, [deskId]);
-
-  const commitCamera = useCallback(() => {
-    saveDeskViewport(deskId, { ...cameraStore.getState() });
-    if (!macroModeRef.current && (useVaultStore.getState().placementIdsByDesk.get(deskId)?.size ?? 0) > 120) {
-      setCullTick((t) => t + 1);
-    }
-    scheduleHydration();
-  }, [deskId, saveDeskViewport, scheduleHydration]);
-
-  const animateCameraTo = useCallback(
-    (target: Viewport, durationMs = 340) => {
-      const start = { ...cameraStore.getState() };
-      const t0 = performance.now();
-      const step = (now: number): void => {
-        const raw = Math.min(1, (now - t0) / durationMs);
-        const ease = 1 - (1 - raw) ** 3;
-        setCameraImmediate({
-          x: start.x + (target.x - start.x) * ease,
-          y: start.y + (target.y - start.y) * ease,
-          zoom: start.zoom + (target.zoom - start.zoom) * ease
-        });
-        interactionClock.mark();
-        if (raw < 1) requestAnimationFrame(step);
-        else commitCamera();
-      };
-      requestAnimationFrame(step);
-    },
-    [commitCamera]
-  );
-
-  // Fit all desk content on Shift+1
-  useEffect(() => {
-    if (fitViewNonce === 0) return;
-    const rects: Rect[] = [
-      ...visiblePlacements.map((p) => ({
-        x: p.x,
-        y: p.y,
-        width: p.width,
-        height: effectivePlacementHeight(p)
-      })),
-      ...folios.map((f) => ({
-        x: f.x,
-        y: f.y,
-        width: collapsedFolioWidth(f),
-        height: effectiveFolioHeight(f)
-      }))
-    ];
-    const bounds = unionRects(rects);
-    if (!bounds) {
-      animateCameraTo({ x: 80, y: 60, zoom: CURE_CONSTANTS.DEFAULT_ZOOM });
-      return;
-    }
-    const pad = 72;
-    const scale = Math.min(
-      CURE_CONSTANTS.FIT_MAX_ZOOM,
-      Math.max(
-        CURE_CONSTANTS.MIN_ZOOM,
-        Math.min(
-          (containerSize.width - pad * 2) / Math.max(bounds.width, 1),
-          (containerSize.height - pad * 2) / Math.max(bounds.height, 1)
-        )
-      )
-    );
-    animateCameraTo({
-      zoom: scale,
-      x: containerSize.width / 2 - (bounds.x + bounds.width / 2) * scale,
-      y: containerSize.height / 2 - (bounds.y + bounds.height / 2) * scale
-    });
-  }, [fitViewNonce]);
-
-  // Smooth pan to requested placement (e.g., from Card Library, Inspector, Command Palette, or Manuscript)
-  useEffect(() => {
-    if (!scrollReq) return;
-    const vs = useVaultStore.getState();
-    const p = vs.placements.get(scrollReq.placementId);
-    if (!p || p.deskId !== deskId) return;
-    if (p.folioId) {
-      const parentFolio = vs.folios.get(p.folioId);
-      if (parentFolio?.isCollapsed) {
-        updateFolio(parentFolio.id, { isCollapsed: false });
-      }
-    }
-    const cur = cameraStore.getState();
-    const targetZoom = Math.max(cur.zoom, 0.85);
-    animateCameraTo({
-      zoom: targetZoom,
-      x: containerSize.width / 2 - (p.x + p.width / 2) * targetZoom,
-      y: containerSize.height / 2 - (p.y + effectivePlacementHeight(p) / 2) * targetZoom
-    });
-  }, [scrollReq, deskId, containerSize, animateCameraTo, updateFolio]);
-
-  const screenToWorld = useCallback((clientX: number, clientY: number): { x: number; y: number } => {
-    const r = containerRef.current!.getBoundingClientRect();
-    const cam = cameraStore.getState();
-    return {
-      x: (clientX - r.left - cam.x) / cam.zoom,
-      y: (clientY - r.top - cam.y) / cam.zoom
-    };
-  }, []);
-
-  const createFolioAdoptingLooseCards = useCallback(
-    (rect: Rect): Folio => {
-      const created = createFolio(deskId, rect);
-      const vs = useVaultStore.getState();
-      const enclosed: Array<{ id: string; x: number; y: number; folioId: string }> = [];
-      for (const pid of vs.placementIdsByDesk.get(deskId) ?? []) {
-        const p = vs.placements.get(pid);
-        if (!p || p.folioId !== null) continue;
-        const cx = p.x + p.width / 2;
-        const cy = p.y + effectivePlacementHeight(p) / 2;
-        if (
-          cx >= created.x &&
-          cx <= created.x + created.width &&
-          cy >= created.y &&
-          cy <= created.y + created.height
-        ) {
-          enclosed.push({ id: p.id, x: p.x, y: p.y, folioId: created.id });
-        }
-      }
-      if (enclosed.length > 0) {
-        batchMoveObjects({ placements: enclosed, folios: [], label: '将卡片归入分组' });
-      }
-      return created;
-    },
-    [batchMoveObjects, createFolio, deskId]
-  );
-
-  // Native non-passive wheel listener for smooth pinch-zoom-to-cursor & trackpad pan
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const onWheel = (e: WheelEvent): void => {
-      const middleHeld = (e.buttons & 4) !== 0;
-      const isZoomGesture = e.ctrlKey || e.metaKey || middleHeld;
-      // Allow native vertical scrolling inside overflowing scrollable elements (e.g. expanded code cards, textareas)
-      if (!isZoomGesture && !e.shiftKey && Math.abs(e.deltaY) >= Math.abs(e.deltaX)) {
-        let cur = e.target as HTMLElement | null;
-        while (cur && cur !== el) {
-          const style = window.getComputedStyle(cur);
-          const overflowY = style.overflowY;
-          if (
-            (overflowY === 'auto' || overflowY === 'scroll') &&
-            cur.scrollHeight > cur.clientHeight + 2
-          ) {
-            const canScrollDown = e.deltaY > 0 && cur.scrollTop + cur.clientHeight < cur.scrollHeight - 1;
-            const canScrollUp = e.deltaY < 0 && cur.scrollTop > 1;
-            if (canScrollDown || canScrollUp) return;
-          }
-          cur = cur.parentElement;
-        }
-      }
-      e.preventDefault();
-      interactionClock.mark();
-      const cam = cameraStore.getState();
-      const modeScale = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? containerSize.height : 1;
-      const dx = e.deltaX * modeScale;
-      const dy = e.deltaY * modeScale;
-      if (isZoomGesture) {
-        const clamped = Math.max(-14, Math.min(14, dy * (e.deltaMode === 0 ? 0.12 : 0.08)));
-        const nextZoom = Math.max(
-          CURE_CONSTANTS.MIN_ZOOM,
-          Math.min(CURE_CONSTANTS.MAX_ZOOM, cam.zoom * Math.exp(-clamped * 0.045))
-        );
-        const r = el.getBoundingClientRect();
-        const cx = e.clientX - r.left;
-        const cy = e.clientY - r.top;
-        const ratio = 1 - nextZoom / cam.zoom;
-        setCameraImmediate({
-          zoom: nextZoom,
-          x: cam.x + (cx - cam.x) * ratio,
-          y: cam.y + (cy - cam.y) * ratio
-        });
-      } else if (e.shiftKey) {
-        setCameraImmediate({
-          ...cam,
-          x: cam.x - (dy || dx)
-        });
-      } else {
-        setCameraImmediate({
-          ...cam,
-          x: cam.x - dx,
-          y: cam.y - dy
-        });
-      }
-      if (wheelCommitTimerRef.current !== null) {
-        window.clearTimeout(wheelCommitTimerRef.current);
-      }
-      wheelCommitTimerRef.current = window.setTimeout(() => {
-        wheelCommitTimerRef.current = null;
-        commitCamera();
-      }, 180);
-    };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => {
-      el.removeEventListener('wheel', onWheel);
-      if (wheelCommitTimerRef.current !== null) {
-        window.clearTimeout(wheelCommitTimerRef.current);
-        wheelCommitTimerRef.current = null;
-      }
-    };
-  }, [commitCamera, containerSize.height]);
-
-  const startPan = (
-    e: React.PointerEvent,
-    opts?: { clearOnClick?: boolean; contextMenuOnStationary?: boolean }
-  ): void => {
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const startCam = { ...cameraStore.getState() };
-    const pointerId = e.pointerId;
-    const host = containerRef.current;
-    let moved = false;
-
-    try {
-      host?.setPointerCapture(pointerId);
-    } catch {
-      // ignore if capture is unavailable
-    }
-    setIsPanning(true);
-    document.body.style.cursor = 'grabbing';
-
-    const onMove = (ev: PointerEvent): void => {
-      const dx = ev.clientX - startX;
-      const dy = ev.clientY - startY;
-      if (!moved && Math.hypot(dx, dy) > 3) moved = true;
-      interactionClock.mark();
-      setCameraImmediate({
-        zoom: startCam.zoom,
-        x: startCam.x + dx,
-        y: startCam.y + dy
-      });
-    };
-    const cleanup = (): void => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      window.removeEventListener('blur', onUp);
-      try {
-        if (host?.hasPointerCapture(pointerId)) host.releasePointerCapture(pointerId);
-      } catch {
-        // ignore
-      }
-      document.body.style.removeProperty('cursor');
-      setIsPanning(false);
-    };
-    const onUp = (): void => {
-      cleanup();
-      if (moved) {
-        commitCamera();
-      } else if (opts?.contextMenuOnStationary) {
-        const w = screenToWorld(startX, startY);
-        setContextMenu({
-          clientX: startX,
-          clientY: startY,
-          worldX: w.x,
-          worldY: w.y
-        });
-      } else if (opts?.clearOnClick) {
-        clearSelection();
-      }
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-    window.addEventListener('blur', onUp);
-  };
-
-  const startMiddleDragZoom = (e: React.PointerEvent): void => {
-    const host = containerRef.current;
-    if (!host) return;
-    const rect = host.getBoundingClientRect();
-    const anchorX = e.clientX - rect.left;
-    const anchorY = e.clientY - rect.top;
-    let lastY = e.clientY;
-    const pointerId = e.pointerId;
-    let moved = false;
-
-    try {
-      host.setPointerCapture(pointerId);
-    } catch {
-      // ignore
-    }
-    setIsPanning(true);
-    document.body.style.cursor = 'ns-resize';
-
-    const onMove = (ev: PointerEvent): void => {
-      const dy = ev.clientY - lastY;
-      if (Math.abs(dy) < 0.01) return;
-      lastY = ev.clientY;
-      if (!moved && Math.abs(ev.clientY - e.clientY) > 2) moved = true;
-      const cam = cameraStore.getState();
-      const nextZoom = Math.max(
-        CURE_CONSTANTS.MIN_ZOOM,
-        Math.min(CURE_CONSTANTS.MAX_ZOOM, cam.zoom * Math.exp(-dy * 0.006))
-      );
-      const ratio = nextZoom / cam.zoom;
-      interactionClock.mark();
-      setCameraImmediate({
-        zoom: nextZoom,
-        x: anchorX - (anchorX - cam.x) * ratio,
-        y: anchorY - (anchorY - cam.y) * ratio
-      });
-    };
-    const cleanup = (): void => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      window.removeEventListener('blur', onUp);
-      try {
-        if (host.hasPointerCapture(pointerId)) host.releasePointerCapture(pointerId);
-      } catch {
-        // ignore
-      }
-      document.body.style.removeProperty('cursor');
-      setIsPanning(false);
-    };
-    const onUp = (): void => {
-      cleanup();
-      if (moved) commitCamera();
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-    window.addEventListener('blur', onUp);
-  };
-
-  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
-    if (contextMenu) setContextMenu(null);
-    if (e.button === 1) {
-      e.preventDefault();
-      startMiddleDragZoom(e);
-      return;
-    }
-    if (e.button === 2) {
-      e.preventDefault();
-      const tgt = e.target as HTMLElement | null;
-      const onBlankOrFolio =
-        tgt === containerRef.current || Boolean(tgt?.hasAttribute('data-folio-id'));
-      startPan(e, { contextMenuOnStationary: onBlankOrFolio });
-      return;
-    }
-    if (e.button === 0 && tool === 'grab') {
-      e.preventDefault();
-      startPan(e);
-      return;
-    }
-    if (e.button !== 0) return;
-
-    const world = screenToWorld(e.clientX, e.clientY);
-
-    if (tool === 'leaf') {
-      createLeafOnDesk(deskId, { x: world.x - 150, y: world.y - 40, focus: true });
-      setTool('select');
-      return;
-    }
-
-    if (tool === 'widget') {
-      // Spawn on pointerup so the release event doesn't land inside the newly mounted null-origin iframe
-      const spawnX = world.x - 160;
-      const spawnY = world.y - 80;
-      setTool('select');
-      window.addEventListener(
-        'pointerup',
-        () => {
-          createInteractiveLeaf(deskId, { x: spawnX, y: spawnY, templateId: 'budget-calc' });
-        },
-        { once: true }
-      );
-      return;
-    }
-
-    if (tool === 'ink') {
-      e.preventDefault();
-      const first: InkPoint = [world.x, world.y, e.pressure > 0 && e.pressure <= 1 ? e.pressure : 0.5];
-      draftInkRef.current = [first];
-      setDraftInk([first]);
-      const onMove = (ev: PointerEvent): void => {
-        const w = screenToWorld(ev.clientX, ev.clientY);
-        const pt: InkPoint = [w.x, w.y, ev.pressure > 0 && ev.pressure <= 1 ? ev.pressure : 0.5];
-        const next = [...(draftInkRef.current ?? []), pt];
-        draftInkRef.current = next;
-        setDraftInk(next);
-      };
-      const onUp = (): void => {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onUp);
-        window.removeEventListener('blur', onUp);
-        const pts = draftInkRef.current;
-        draftInkRef.current = null;
-        setDraftInk(null);
-        if (pts && pts.length >= 2) {
-          addInkStroke(deskId, { points: pts, color: inkColor, size: inkSize });
-        }
-      };
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-      window.addEventListener('pointercancel', onUp);
-      window.addEventListener('blur', onUp);
-      return;
-    }
-
-    if (tool === 'eraser') {
-      return;
-    }
-
-    if (tool === 'folio') {
-      createFolioAdoptingLooseCards({
-        x: world.x - 240,
-        y: world.y - 140,
-        width: 520,
-        height: 320
-      });
-      setTool('select');
-      return;
-    }
-
-    // Default left-drag on empty canvas pans the whiteboard smoothly; hold Shift to marquee-select
-    if (!e.shiftKey) {
-      e.preventDefault();
-      startPan(e, { clearOnClick: true });
-      return;
-    }
-
-    // Shift + drag: Marquee selection
-    clearSelection();
-    const startWorld = world;
-    const onMove = (ev: PointerEvent): void => {
-      const cur = screenToWorld(ev.clientX, ev.clientY);
-      const box: Rect = {
-        x: Math.min(startWorld.x, cur.x),
-        y: Math.min(startWorld.y, cur.y),
-        width: Math.abs(cur.x - startWorld.x),
-        height: Math.abs(cur.y - startWorld.y)
-      };
-      if (box.width > 4 || box.height > 4) {
-        setMarquee(box);
-        const hits = getDeskSpatialIndex(deskId).queryRect(box);
-        const pIds: string[] = [];
-        const fIds: string[] = [];
-        for (const h of hits) {
-          if (h.kind === 'placement') {
-            const p = useVaultStore.getState().placements.get(h.id);
-            if (p && (!p.folioId || !collapsedFolioIds.has(p.folioId))) {
-              if (
-                rectsIntersect(box, {
-                  x: p.x,
-                  y: p.y,
-                  width: p.width,
-                  height: effectivePlacementHeight(p)
-                })
-              ) {
-                pIds.push(h.id);
-              }
-            }
-          } else {
-            const f = useVaultStore.getState().folios.get(h.id);
-            if (
-              f &&
-              rectContains(box, {
-                x: f.x,
-                y: f.y,
-                width: collapsedFolioWidth(f),
-                height: effectiveFolioHeight(f)
-              })
-            ) {
-              fIds.push(h.id);
-            }
-          }
-        }
-        setSelection(pIds, fIds);
-      }
-    };
-    const onUp = (): void => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      window.removeEventListener('blur', onUp);
-      setMarquee(null);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-    window.addEventListener('blur', onUp);
-  };
-
-  const handleThreadClick = useCallback(
-    (e: React.PointerEvent, placementId: string): boolean => {
-      const activeTool = useUiStore.getState().tool;
-      if (activeTool !== 'thread-ref' && activeTool !== 'thread-spine') return false;
-      e.stopPropagation();
-      const kind = activeTool === 'thread-spine' ? 'spine' : 'reference';
-      const startW = screenToWorld(e.clientX, e.clientY);
-      dragMetaStore.setState({
-        draftThread: { kind, fromId: placementId, fromType: 'placement', toX: startW.x, toY: startW.y }
-      });
-
-      const onMove = (ev: PointerEvent): void => {
-        const w = screenToWorld(ev.clientX, ev.clientY);
-        dragMetaStore.setState({
-          draftThread: { kind, fromId: placementId, fromType: 'placement', toX: w.x, toY: w.y }
-        });
-      };
-      const onCancel = (): void => {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onCancel);
-        window.removeEventListener('blur', onCancel);
-        dragMetaStore.setState({ draftThread: null });
-        setTool('select');
-      };
-      const onUp = (ev: PointerEvent): void => {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onCancel);
-        window.removeEventListener('blur', onCancel);
-        dragMetaStore.setState({ draftThread: null });
-        const el = document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null;
-        const target = el?.closest<HTMLElement>('[data-placement-id]');
-        const toId = target?.dataset.placementId;
-        if (toId && toId !== placementId) {
-          createThread({
-            deskId,
-            kind,
-            fromType: 'placement',
-            fromId: placementId,
-            toType: 'placement',
-            toId
-          });
-        }
-        setTool('select');
-      };
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-      window.addEventListener('pointercancel', onCancel);
-      window.addEventListener('blur', onCancel);
-      return true;
-    },
-    [deskId, createThread, setTool]
-  );
-
-  const handleStartDragPlacement = useCallback(
-    (e: React.PointerEvent, placementId: string) => {
-      e.stopPropagation();
-      const ui = useUiStore.getState();
-      if (!ui.selectedPlacementIds.has(placementId)) {
-        selectSinglePlacement(placementId, e.shiftKey);
-      } else if (e.shiftKey) {
-        selectSinglePlacement(placementId, true);
-        return;
-      }
-
-      const freshUi = useUiStore.getState();
-      const movingPIds = [...freshUi.selectedPlacementIds];
-      const movingFIds = [...freshUi.selectedFolioIds];
-      const store = useVaultStore.getState();
-      const movingP = movingPIds
-        .map((id) => store.placements.get(id))
-        .filter((x): x is Placement => Boolean(x));
-      const movingF = movingFIds
-        .map((id) => store.folios.get(id))
-        .filter((x): x is Folio => Boolean(x));
-      const movingSet = new Set([...movingPIds, ...movingFIds]);
-
-      const groupBounds = unionRects(
-        movingP.map((p) => ({ x: p.x, y: p.y, width: p.width, height: effectivePlacementHeight(p) }))
-      );
-      const candidateFolios = [...(store.folioIdsByDesk.get(deskId) ?? [])]
-        .map((fid) => store.folios.get(fid))
-        .filter((f): f is Folio => Boolean(f && !f.isCollapsed && !movingSet.has(f.id)))
-        .sort((a, b) => a.width * a.height - b.width * b.height);
-
-      const startX = e.clientX;
-      const startY = e.clientY;
-      let started = false;
-      let lastDx = 0;
-      let lastDy = 0;
-
-      const onMove = (ev: PointerEvent): void => {
-        const cam = cameraStore.getState();
-        const rawDx = (ev.clientX - startX) / cam.zoom;
-        const rawDy = (ev.clientY - startY) / cam.zoom;
-        if (!started && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 3) return;
-        if (!started) {
-          started = true;
-          ui.setFocusingPlacement(null);
-          beginDragSession(movingSet);
-        }
-        interactionClock.mark();
-
-        let dx = rawDx;
-        let dy = rawDy;
-        let nextGuides = dragMetaStore.getState().guides;
-
-        if (groupBounds && (smartGuides || gridSnap) && !ev.altKey) {
-          const movedBox: Rect = {
-            x: groupBounds.x + rawDx,
-            y: groupBounds.y + rawDy,
-            width: groupBounds.width,
-            height: groupBounds.height
-          };
-          const margin = CURE_CONSTANTS.SNAP_CANDIDATE_MARGIN_PX / cam.zoom;
-          const nearby = getDeskSpatialIndex(deskId)
-            .queryRect({
-              x: movedBox.x - margin,
-              y: movedBox.y - margin,
-              width: movedBox.width + margin * 2,
-              height: movedBox.height + margin * 2
-            })
-            .filter((it) => it.kind === 'placement' && !movingSet.has(it.id))
-            .map((it) => ({
-              x: it.minX,
-              y: it.minY,
-              width: it.maxX - it.minX,
-              height: it.maxY - it.minY
-            }));
-          const snap = computeSnap(movedBox, nearby, cam.zoom, {
-            enableSmartGuides: smartGuides,
-            enableGridSnap: gridSnap
-          });
-          dx = snap.x - groupBounds.x;
-          dy = snap.y - groupBounds.y;
-          nextGuides = snap.guides;
-        } else {
-          nextGuides = [];
-        }
-
-        // Highlight potential drop-target Folio (pre-indexed O(F_desk) lookup)
-        const ptrWorld = screenToWorld(ev.clientX, ev.clientY);
-        const targetFolio = candidateFolios.find(
-          (f) =>
-            ptrWorld.x >= f.x &&
-            ptrWorld.x <= f.x + f.width &&
-            ptrWorld.y >= f.y &&
-            ptrWorld.y <= f.y + f.height
-        );
-        if (dragMetaStore.getState().hoveredFolioId !== (targetFolio?.id ?? null)) {
-          dragMetaStore.setState({ hoveredFolioId: targetFolio?.id ?? null });
-        }
-
-        lastDx = dx;
-        lastDy = dy;
-        updateDragDelta(dx, dy, nextGuides);
-      };
-
-      const onUp = (): void => {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onUp);
-        window.removeEventListener('blur', onUp);
-        if (!started) return;
-        endDragSession();
-        if (Math.abs(lastDx) < 0.5 && Math.abs(lastDy) < 0.5) return;
-
-        batchMoveObjects({
-          placements: movingP.map((p) => {
-            const nx = Math.round(p.x + lastDx);
-            const ny = Math.round(p.y + lastDy);
-            const cx = nx + p.width / 2;
-            const cy = ny + effectivePlacementHeight(p) / 2;
-            const host = candidateFolios.find(
-              (f) => cx >= f.x && cx <= f.x + f.width && cy >= f.y && cy <= f.y + f.height
-            );
-            return {
-              id: p.id,
-              x: nx,
-              y: ny,
-              folioId: host ? host.id : movingSet.has(p.folioId ?? '') ? p.folioId : null
-            };
-          }),
-          folios: movingF.map((f) => ({
-            id: f.id,
-            x: Math.round(f.x + lastDx),
-            y: Math.round(f.y + lastDy)
-          })),
-          label: movingP.length > 1 ? `移动 ${movingP.length} 张卡片` : '移动卡片'
-        });
-        scheduleHydration();
-      };
-
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-      window.addEventListener('pointercancel', onUp);
-      window.addEventListener('blur', onUp);
-    },
-    [deskId, smartGuides, gridSnap, selectSinglePlacement, batchMoveObjects, scheduleHydration]
-  );
-
-  const handleStartDragFolio = useCallback(
-    (e: React.PointerEvent, folioId: string) => {
-      e.stopPropagation();
-      selectSingleFolio(folioId, e.shiftKey);
-      const store = useVaultStore.getState();
-      const folio = store.folios.get(folioId);
-      if (!folio) return;
-      // Moving a Folio moves all its member placements in unison (even when collapsed!)
-      const children = [...(store.placementIdsByDesk.get(deskId) ?? [])]
-        .map((id) => store.placements.get(id))
-        .filter((p): p is Placement => p !== undefined && p.folioId === folioId);
-      const movingSet = new Set([folioId, ...children.map((c) => c.id)]);
-      const startX = e.clientX;
-      const startY = e.clientY;
-      let started = false;
-      let lastDx = 0;
-      let lastDy = 0;
-
-      const onMove = (ev: PointerEvent): void => {
-        const cam = cameraStore.getState();
-        if (!started && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 3) return;
-        if (!started) {
-          started = true;
-          beginDragSession(movingSet);
-        }
-        interactionClock.mark();
-        lastDx = (ev.clientX - startX) / cam.zoom;
-        lastDy = (ev.clientY - startY) / cam.zoom;
-        updateDragDelta(lastDx, lastDy, []);
-      };
-      const onUp = (): void => {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onUp);
-        window.removeEventListener('blur', onUp);
-        if (!started) return;
-        endDragSession();
-        if (Math.abs(lastDx) < 0.5 && Math.abs(lastDy) < 0.5) return;
-        batchMoveObjects({
-          folios: [{ id: folioId, x: Math.round(folio.x + lastDx), y: Math.round(folio.y + lastDy) }],
-          placements: children.map((c) => ({
-            id: c.id,
-            x: Math.round(c.x + lastDx),
-            y: Math.round(c.y + lastDy)
-          })),
-          label: '移动分组'
-        });
-      };
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-      window.addEventListener('pointercancel', onUp);
-      window.addEventListener('blur', onUp);
-    },
-    [deskId, selectSingleFolio, batchMoveObjects]
-  );
-
-  const handleStartResizePlacement = useCallback(
-    (e: React.PointerEvent, placementId: string, dir: string) => {
-      const orig = useVaultStore.getState().placements.get(placementId);
-      if (!orig) return;
-      const startX = e.clientX;
-      const startY = e.clientY;
-      const origH = effectivePlacementHeight(orig);
-      const cardEl = containerRef.current?.querySelector<HTMLElement>(
-        `[data-placement-id="${placementId}"]`
-      );
-      let curX = orig.x;
-      let curWidth = orig.width;
-      let curHeight = origH;
-      let curAutoHeight = orig.isAutoHeight;
-      let changed = false;
-
-      const onMove = (ev: PointerEvent): void => {
-        const cam = cameraStore.getState();
-        const dx = (ev.clientX - startX) / cam.zoom;
-        const dy = (ev.clientY - startY) / cam.zoom;
-        curX = orig.x;
-        curWidth = orig.width;
-        curHeight = origH;
-        curAutoHeight = orig.isAutoHeight;
-
-        if (dir.includes('e')) curWidth = Math.max(CURE_CONSTANTS.LEAF_MIN_WIDTH, Math.round(orig.width + dx));
-        if (dir.includes('w')) {
-          const nw = Math.max(CURE_CONSTANTS.LEAF_MIN_WIDTH, Math.round(orig.width - dx));
-          curX = orig.x + (orig.width - nw);
-          curWidth = nw;
-        }
-        if (dir.includes('s')) {
-          curHeight = Math.max(CURE_CONSTANTS.LEAF_MIN_HEIGHT, Math.round(origH + dy));
-          curAutoHeight = false;
-        }
-        changed =
-          curX !== orig.x ||
-          curWidth !== orig.width ||
-          curHeight !== origH ||
-          curAutoHeight !== orig.isAutoHeight;
-        if (cardEl) {
-          cardEl.style.transform = `translate(${curX}px, ${orig.y}px)`;
-          cardEl.style.width = `${curWidth}px`;
-          if (!curAutoHeight) {
-            cardEl.style.height = `${curHeight}px`;
-            cardEl.style.maxHeight = '';
-          }
-        }
-      };
-      const onUp = (): void => {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onUp);
-        window.removeEventListener('blur', onUp);
-        if (changed) {
-          updatePlacement(
-            placementId,
-            { x: curX, width: curWidth, height: curHeight, isAutoHeight: curAutoHeight },
-            { recordUndo: true, label: '调整卡片尺寸' }
-          );
-        }
-      };
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-      window.addEventListener('pointercancel', onUp);
-      window.addEventListener('blur', onUp);
-    },
-    [updatePlacement]
-  );
-
-  const handleStartResizeFolio = useCallback(
-    (e: React.PointerEvent, folioId: string) => {
-      const orig = useVaultStore.getState().folios.get(folioId);
-      if (!orig) return;
-      const startX = e.clientX;
-      const startY = e.clientY;
-      const folioEl = containerRef.current?.querySelector<HTMLElement>(`[data-folio-id="${folioId}"]`);
-      let curW = orig.width;
-      let curH = orig.height;
-      let changed = false;
-
-      const onMove = (ev: PointerEvent): void => {
-        const cam = cameraStore.getState();
-        curW = Math.max(240, Math.round(orig.width + (ev.clientX - startX) / cam.zoom));
-        curH = Math.max(140, Math.round(orig.height + (ev.clientY - startY) / cam.zoom));
-        changed = curW !== orig.width || curH !== orig.height;
-        if (folioEl) {
-          folioEl.style.width = `${curW}px`;
-          folioEl.style.height = `${curH}px`;
-        }
-      };
-      const onUp = (): void => {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onUp);
-        window.removeEventListener('blur', onUp);
-        if (changed) {
-          updateFolio(folioId, { width: curW, height: curH }, { recordUndo: true, label: '调整分组尺寸' });
-          const vs = useVaultStore.getState();
-          const rebind: Array<{ id: string; x: number; y: number; folioId: string | null }> = [];
-          for (const pid of vs.placementIdsByDesk.get(deskId) ?? []) {
-            const p = vs.placements.get(pid);
-            if (!p) continue;
-            const cx = p.x + p.width / 2;
-            const cy = p.y + effectivePlacementHeight(p) / 2;
-            const inside =
-              cx >= orig.x && cx <= orig.x + curW && cy >= orig.y && cy <= orig.y + curH;
-            if (p.folioId === null && inside) {
-              rebind.push({ id: p.id, x: p.x, y: p.y, folioId });
-            } else if (p.folioId === folioId && !inside) {
-              rebind.push({ id: p.id, x: p.x, y: p.y, folioId: null });
-            }
-          }
-          if (rebind.length > 0) {
-            batchMoveObjects({ placements: rebind, folios: [], label: '更新分组卡片归属' });
-          }
-        }
-      };
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-      window.addEventListener('pointercancel', onUp);
-      window.addEventListener('blur', onUp);
-    },
-    [batchMoveObjects, deskId, updateFolio]
-  );
-
-  const dotGrid = useMemo(() => computeDotGrid(zoomUi), [zoomUi]);
-  const patternId = `cure-dots-${deskId}`;
-  const isLargeZoom = zoomUi <= 0.28;
-
-  // True near-field viewport culling for large desks (>120 placements) & instant macro guard
-  const { isMacroActive, mountedPlacements, mountedFolios, cullViewportRect } = useMemo(() => {
-    void cullTick;
-    const cam = cameraStore.getState();
-    const z = cam.zoom;
-    const total = visiblePlacements.length;
-    if (macroMode || z <= 0.28 || (total > 400 && z < 0.45)) {
-      return {
-        isMacroActive: true,
-        mountedPlacements: [] as Placement[],
-        mountedFolios: [] as Folio[],
-        cullViewportRect: null as Rect | null
-      };
-    }
-    if (total <= 120) {
-      return {
-        isMacroActive: false,
-        mountedPlacements: visiblePlacements,
-        mountedFolios: folios,
-        cullViewportRect: null as Rect | null
-      };
-    }
-    const vw = containerSize.width / z;
-    const vh = containerSize.height / z;
-    const padX = vw * 0.45;
-    const padY = vh * 0.45;
-    const rect: Rect = {
-      x: -cam.x / z - padX,
-      y: -cam.y / z - padY,
-      width: vw + padX * 2,
-      height: vh + padY * 2
-    };
-    const hits = getDeskSpatialIndex(deskId).queryRect(rect);
-    const pSet = new Set<string>();
-    const fSet = new Set<string>();
-    for (const h of hits) {
-      if (h.kind === 'placement') pSet.add(h.id);
-      else fSet.add(h.id);
-    }
-    for (const id of selectedPlacementIds) pSet.add(id);
-    if (focusingPlacementId) pSet.add(focusingPlacementId);
-    for (const id of selectedFolioIds) fSet.add(id);
-
-    // If too many cards still pack into one near-field frame, defer to MacroCanvasLayer
-    if (pSet.size > 220) {
-      return {
-        isMacroActive: true,
-        mountedPlacements: [] as Placement[],
-        mountedFolios: [] as Folio[],
-        cullViewportRect: null as Rect | null
-      };
-    }
-    const mp: Placement[] = [];
-    for (const id of pSet) {
-      const p = allPlacements.get(id);
-      if (p && p.deskId === deskId && (!p.folioId || !collapsedFolioIds.has(p.folioId))) mp.push(p);
-    }
-    const mf: Folio[] = [];
-    for (const id of fSet) {
-      const f = allFolios.get(id);
-      if (f && f.deskId === deskId) mf.push(f);
-    }
-    return { isMacroActive: false, mountedPlacements: mp, mountedFolios: mf, cullViewportRect: rect };
-  }, [
-    cullTick,
-    macroMode,
+  const {
+    containerSize,
+    zoomUi,
+    hydratedIds,
+    dotGrid,
+    isLargeZoom,
+    isMacroActive,
+    mountedPlacements,
+    mountedFolios,
+    cullViewportRect,
+    screenToWorld,
+    commitCamera,
+    animateCameraTo,
+    scheduleHydration,
+    handleMacroDoubleClick,
+    stepZoom
+  } = useDeskCameraAndCulling({
+    deskId,
+    containerRef,
+    worldRef,
+    patternRef,
+    placements,
     visiblePlacements,
     folios,
-    containerSize,
-    deskId,
-    selectedPlacementIds,
-    selectedFolioIds,
-    focusingPlacementId,
+    collapsedFolioIds,
     allPlacements,
     allFolios,
-    collapsedFolioIds
-  ]);
+    onResetOverlayState: handleResetOverlayState
+  });
 
-  const handleMacroDoubleClick = (w: { x: number; y: number }): boolean => {
-    const z = cameraStore.getState().zoom;
-    const slop = 6 / Math.max(z, 0.02);
-    const hits = getDeskSpatialIndex(deskId)
-      .queryRect({ x: w.x - slop, y: w.y - slop, width: slop * 2, height: slop * 2 })
-      .filter((h) => h.kind === 'placement');
-    if (hits.length === 0) return false;
-    const target = allPlacements.get(hits[0]!.id);
-    if (!target) return false;
-    const nextZoom = CURE_CONSTANTS.DEFAULT_ZOOM;
-    const th = effectivePlacementHeight(target);
-    selectSinglePlacement(target.id);
-    animateCameraTo(
-      {
-        zoom: nextZoom,
-        x: containerSize.width / 2 - (target.x + target.width / 2) * nextZoom,
-        y: containerSize.height / 2 - (target.y + th / 2) * nextZoom
-      },
-      360
-    );
-    return true;
-  };
-
-  const cursorClass = isPanning
-    ? 'cursor-grabbing'
-    : tool === 'grab' || tool === 'select'
-      ? 'cursor-grab active:cursor-grabbing'
-      : tool === 'leaf' || tool === 'widget' || tool === 'folio' || tool === 'thread-ref' || tool === 'thread-spine' || tool === 'ink' || tool === 'eraser'
-        ? 'cursor-crosshair'
-        : 'cursor-default';
-
-  const stepZoom = (delta: number): void => {
-    const cam = cameraStore.getState();
-    const scaledDelta = cam.zoom < 0.25 ? delta * 0.4 : delta;
-    const nextZoom = Math.max(
-      CURE_CONSTANTS.MIN_ZOOM,
-      Math.min(CURE_CONSTANTS.MAX_ZOOM, Math.round((cam.zoom + scaledDelta) * 100) / 100)
-    );
-    const ratio = 1 - nextZoom / cam.zoom;
-    animateCameraTo(
-      {
-        zoom: nextZoom,
-        x: cam.x + (containerSize.width / 2 - cam.x) * ratio,
-        y: cam.y + (containerSize.height / 2 - cam.y) * ratio
-      },
-      180
-    );
-  };
+  const {
+    marquee,
+    draftInk,
+    contextMenu,
+    setContextMenu,
+    isPanning,
+    altCloneGhosts,
+    createFolioAdoptingLooseCards,
+    handleCanvasPointerDown,
+    handleThreadClick,
+    handleStartDragPlacement,
+    handleStartDragFolio,
+    handleStartResizePlacement,
+    handleStartResizeFolio
+  } = useDeskPointerInteractions({
+    deskId,
+    containerRef,
+    collapsedFolioIds,
+    screenToWorld,
+    commitCamera,
+    scheduleHydration
+  });
+  resetMenuRef.current = () => setContextMenu(null);
 
   const {
     dragOverlayKind,
@@ -1338,13 +183,24 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
     handleDropFiles
   } = useDeskMediaDrop(deskId, containerRef, screenToWorld);
 
+  const patternId = `cure-dots-${deskId}`;
+  const cursorClass = isPanning
+    ? 'cursor-grabbing'
+    : tool === 'grab' || tool === 'select'
+      ? 'cursor-grab active:cursor-grabbing'
+      : 'cursor-crosshair';
+
   return (
     <div
       ref={containerRef}
       className={`cure-canvas-surface relative h-full w-full overflow-hidden select-none ${cursorClass}`}
       onMouseDown={(e) => {
-        // Prevent Windows Chromium's middle-click 4-way autoscroll indicator
         if (e.button === 1) e.preventDefault();
+      }}
+      onPointerMove={(e) => {
+        if (!containerRef.current) return;
+        const w = screenToWorld(e.clientX, e.clientY);
+        updateCanvasPointerWorld(deskId, w.x, w.y);
       }}
       onPointerDown={handleCanvasPointerDown}
       onDragOver={handleDragOverFiles}
@@ -1359,7 +215,6 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
         createLeafOnDesk(deskId, { x: w.x - 150, y: w.y - 36, focus: true });
       }}
     >
-      {/* External file or vault card drop overlay */}
       {dragOverlayKind && (
         <div
           className="pointer-events-none absolute inset-3 flex items-center justify-center rounded-[var(--radius-lg)] border-2 border-dashed border-[var(--accent-seal)] bg-[var(--surface-overlay)]"
@@ -1381,7 +236,6 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
         </div>
       )}
 
-      {/* Adaptive SVG dual-layer dot grid (gentle spatial reference; zero-reconcile pan via patternTransform) */}
       {showDotGrid && (
         <svg className="pointer-events-none absolute inset-0 h-full w-full opacity-55" aria-hidden="true">
           <defs>
@@ -1396,27 +250,9 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
               <circle cx={0.5} cy={0.5} r={dotGrid.primaryRadius} fill="var(--grid-dot)" />
               {dotGrid.secondaryOpacity > 0.02 && (
                 <>
-                  <circle
-                    cx={dotGrid.screenSpacing / 2 + 0.5}
-                    cy={0.5}
-                    r={dotGrid.secondaryRadius}
-                    fill="var(--grid-dot)"
-                    fillOpacity={dotGrid.secondaryOpacity}
-                  />
-                  <circle
-                    cx={0.5}
-                    cy={dotGrid.screenSpacing / 2 + 0.5}
-                    r={dotGrid.secondaryRadius}
-                    fill="var(--grid-dot)"
-                    fillOpacity={dotGrid.secondaryOpacity}
-                  />
-                  <circle
-                    cx={dotGrid.screenSpacing / 2 + 0.5}
-                    cy={dotGrid.screenSpacing / 2 + 0.5}
-                    r={dotGrid.secondaryRadius}
-                    fill="var(--grid-dot)"
-                    fillOpacity={dotGrid.secondaryOpacity}
-                  />
+                  <circle cx={dotGrid.screenSpacing / 2 + 0.5} cy={0.5} r={dotGrid.secondaryRadius} fill="var(--grid-dot)" fillOpacity={dotGrid.secondaryOpacity} />
+                  <circle cx={0.5} cy={dotGrid.screenSpacing / 2 + 0.5} r={dotGrid.secondaryRadius} fill="var(--grid-dot)" fillOpacity={dotGrid.secondaryOpacity} />
+                  <circle cx={dotGrid.screenSpacing / 2 + 0.5} cy={dotGrid.screenSpacing / 2 + 0.5} r={dotGrid.secondaryRadius} fill="var(--grid-dot)" fillOpacity={dotGrid.secondaryOpacity} />
                 </>
               )}
             </pattern>
@@ -1425,7 +261,6 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
         </svg>
       )}
 
-      {/* Seamless single-canvas macro LOD layer when zoomed out or densely packed */}
       {isMacroActive && (
         <MacroCanvasLayer
           deskId={deskId}
@@ -1439,7 +274,6 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
         />
       )}
 
-      {/* World transform root — 2D translate + scale, NO will-change so zoomed text stays razor sharp */}
       <div
         ref={worldRef}
         className="pointer-events-auto absolute top-0 left-0 origin-top-left"
@@ -1448,7 +282,12 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
         }}
       >
         {!isMacroActive && (
-          <div style={{ pointerEvents: tool === 'ink' || tool === 'eraser' || tool === 'grab' || isPanning ? 'none' : undefined }}>
+          <div
+            style={{
+              pointerEvents:
+                tool === 'ink' || tool === 'eraser' || tool === 'grab' || isPanning ? 'none' : undefined
+            }}
+          >
             {mountedFolios.map((f) => {
               const autoB = folioAutoBounds.get(f.id);
               return (
@@ -1500,7 +339,6 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
           </Suspense>
         )}
 
-        {/* Smart snap guides */}
         {guides.length > 0 && (
           <svg
             className="pointer-events-none absolute top-0 left-0 overflow-visible"
@@ -1510,33 +348,34 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
           >
             {guides.map((g, idx) =>
               g.axis === 'x' ? (
-                <line
-                  key={idx}
-                  x1={g.position}
-                  y1={g.start}
-                  x2={g.position}
-                  y2={g.end}
-                  stroke="var(--accent-seal)"
-                  strokeWidth={1 / zoomUi}
-                  strokeDasharray={g.kind === 'align' ? `${4 / zoomUi} ${3 / zoomUi}` : undefined}
-                />
+                <line key={idx} x1={g.position} y1={g.start} x2={g.position} y2={g.end} stroke="var(--accent-seal)" strokeWidth={1 / zoomUi} strokeDasharray={g.kind === 'align' ? `${4 / zoomUi} ${3 / zoomUi}` : undefined} />
               ) : (
-                <line
-                  key={idx}
-                  x1={g.start}
-                  y1={g.position}
-                  x2={g.end}
-                  y2={g.position}
-                  stroke="var(--accent-seal)"
-                  strokeWidth={1 / zoomUi}
-                  strokeDasharray={g.kind === 'align' ? `${4 / zoomUi} ${3 / zoomUi}` : undefined}
-                />
+                <line key={idx} x1={g.start} y1={g.position} x2={g.end} y2={g.position} stroke="var(--accent-seal)" strokeWidth={1 / zoomUi} strokeDasharray={g.kind === 'align' ? `${4 / zoomUi} ${3 / zoomUi}` : undefined} />
               )
             )}
           </svg>
         )}
 
-        {/* Marquee selection box */}
+        {altCloneGhosts.map((g) => (
+          <div
+            key={g.id}
+            className="pointer-events-none absolute flex items-start rounded-[12px] p-3"
+            style={{
+              left: g.x,
+              top: g.y,
+              width: g.width,
+              height: g.height,
+              zIndex: 20002,
+              backgroundColor: 'var(--accent-indigo-soft)',
+              border: `${1.5 / zoomUi}px dashed var(--accent-indigo)`
+            }}
+          >
+            <span className="truncate rounded bg-paper/90 px-2 py-0.5 text-[12px] font-medium text-[var(--accent-indigo)]">
+              同源引用 · {g.title}
+            </span>
+          </div>
+        ))}
+
         {marquee && (
           <div
             className="pointer-events-none absolute rounded-[2px]"
@@ -1553,7 +392,6 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
         )}
       </div>
 
-      {/* Empty Desk gentle prompt */}
       {placements.length === 0 && folios.length === 0 && (
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center text-ink-muted">
           <p className="text-[15px] font-medium text-ink-secondary">白板还是空的</p>
@@ -1577,12 +415,7 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
         onClose={() => setContextMenu(null)}
         onCreateLeaf={(wx, wy) => createLeafOnDesk(deskId, { x: wx - 150, y: wy - 40, focus: true })}
         onCreateFolio={(wx, wy) =>
-          createFolioAdoptingLooseCards({
-            x: wx - 240,
-            y: wy - 140,
-            width: 520,
-            height: 320
-          })
+          createFolioAdoptingLooseCards({ x: wx - 240, y: wy - 140, width: 520, height: 320 })
         }
       />
 
@@ -1595,7 +428,6 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
         />
       )}
 
-      {/* Subtle zoom pill */}
       <div
         className="cure-elevated cure-focus-fade cure-no-print cure-tabular absolute right-3.5 bottom-3 flex items-center gap-0.5 rounded-[var(--radius-sm)] px-1 py-0.5 text-[12px] text-ink-secondary opacity-80 transition-opacity hover:opacity-100"
         style={{ zIndex: 'var(--z-rail)' }}
@@ -1611,12 +443,7 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
           <Maximize size={12} />
         </button>
         <div className="mx-0.5 h-3.5 w-px bg-[var(--hairline-strong)]" />
-        <button
-          type="button"
-          title="缩小"
-          className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]"
-          onClick={() => stepZoom(-0.1)}
-        >
+        <button type="button" title="缩小" className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]" onClick={() => stepZoom(-0.1)}>
           <Minus size={12.5} />
         </button>
         <button
@@ -1627,12 +454,7 @@ export function DeskCanvas({ deskId }: DeskCanvasProps) {
         >
           {Math.round(zoomUi * 100)}%
         </button>
-        <button
-          type="button"
-          title="放大"
-          className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]"
-          onClick={() => stepZoom(0.1)}
-        >
+        <button type="button" title="放大" className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]" onClick={() => stepZoom(0.1)}>
           <Plus size={12.5} />
         </button>
       </div>
