@@ -23,6 +23,7 @@ import { effectivePlacementHeight, useVaultStore } from '../../store/vaultStore'
 import { StaticLeafView } from '../../editor/StaticLeafView';
 import { SubDeskPortalCard } from './SubDeskPortalCard';
 import { openSubDeskFromPortal } from './subDeskActions';
+import { QuickConnectPorts } from './QuickConnectPorts';
 
 const CureEditor = lazy(() =>
   import('../../editor/CureEditor').then((m) => ({ default: m.CureEditor }))
@@ -432,6 +433,13 @@ export const PlacementCard = memo(function PlacementCard({
           )}
         </>
       )}
+
+      <QuickConnectPorts
+        placementId={placement.id}
+        deskId={placement.deskId}
+        isSelected={isSelected}
+        hidden={isFocusing || isMoving || tool !== 'select'}
+      />
     </div>
   );
 });

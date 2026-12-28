@@ -23,9 +23,10 @@ export interface ParsedWikiLink {
   section: string | null;
   alias: string | null;
   index: number;
+  isTransclusion?: boolean;
 }
 
-const WIKI_LINK_TOKEN_RE = /\[\[([^[\]\n]+)\]\]/g;
+const WIKI_LINK_TOKEN_RE = /(!?)\[\[([^[\]\n]+)\]\]/g;
 
 export function extractWikiLinks(contentMd: string): ParsedWikiLink[] {
   const masked = stripCode(contentMd);
@@ -33,15 +34,17 @@ export function extractWikiLinks(contentMd: string): ParsedWikiLink[] {
   WIKI_LINK_TOKEN_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = WIKI_LINK_TOKEN_RE.exec(masked)) !== null) {
+    const isTransclusion = m[1] === '!';
     const raw = contentMd.slice(m.index, m.index + m[0].length);
-    const parts = parseWikiLinkTarget(raw);
+    const parts = parseWikiLinkTarget(m[2] ?? '');
     if (!parts.title) continue;
     out.push({
       raw,
       target: parts.title,
       section: parts.section,
       alias: parts.alias,
-      index: m.index
+      index: m.index,
+      isTransclusion
     });
   }
   return out;
@@ -227,17 +230,22 @@ export interface BacklinkEntry {
   sourceLeafId: string;
   sourceTitle: string;
   snippet: string;
+  isTransclusion?: boolean;
+  section?: string | null;
 }
 
 export interface OutgoingLinkEntry {
   target: string;
   alias: string | null;
   resolvedLeafId: string | null;
+  isTransclusion?: boolean;
+  section?: string | null;
 }
 
 export interface LeafGraphIndex {
   incoming: Map<string, BacklinkEntry[]>;
   outgoing: Map<string, OutgoingLinkEntry[]>;
+  incomingTransclusions: Map<string, BacklinkEntry[]>;
 }
 
 function makeSnippet(text: string, index: number, length: number): string {
@@ -262,6 +270,7 @@ export function buildBacklinksIndex(leaves: Iterable<Leaf>): LeafGraphIndex {
 
   const incoming = new Map<string, BacklinkEntry[]>();
   const outgoing = new Map<string, OutgoingLinkEntry[]>();
+  const incomingTransclusions = new Map<string, BacklinkEntry[]>();
 
   for (const l of list) {
     const links = extractWikiLinks(l.contentMd);
@@ -272,25 +281,39 @@ export function buildBacklinksIndex(leaves: Iterable<Leaf>): LeafGraphIndex {
       const resolved = byId.has(lk.target)
         ? lk.target
         : (byTitleLower.get(lk.target.toLowerCase()) ?? null);
-      const outKey = `${lk.target.toLowerCase()}|${resolved ?? ''}`;
+      const outKey = `${lk.isTransclusion ? '!' : ''}${lk.target.toLowerCase()}#${lk.section ?? ''}|${resolved ?? ''}`;
       if (!seenOut.has(outKey)) {
         seenOut.add(outKey);
-        outList.push({ target: lk.target, alias: lk.alias, resolvedLeafId: resolved });
+        outList.push({
+          target: lk.target,
+          alias: lk.alias,
+          resolvedLeafId: resolved,
+          isTransclusion: Boolean(lk.isTransclusion),
+          section: lk.section
+        });
       }
       if (resolved && resolved !== l.id) {
-        const arr = incoming.get(resolved) ?? [];
-        arr.push({
+        const entry: BacklinkEntry = {
           sourceLeafId: l.id,
           sourceTitle: l.title || '未命名卡片',
-          snippet: makeSnippet(l.contentMd, lk.index, lk.raw.length)
-        });
+          snippet: makeSnippet(l.contentMd, lk.index, lk.raw.length),
+          isTransclusion: Boolean(lk.isTransclusion),
+          section: lk.section
+        };
+        const arr = incoming.get(resolved) ?? [];
+        arr.push(entry);
         incoming.set(resolved, arr);
+        if (lk.isTransclusion) {
+          const tArr = incomingTransclusions.get(resolved) ?? [];
+          tArr.push(entry);
+          incomingTransclusions.set(resolved, tArr);
+        }
       }
     }
     if (outList.length > 0) outgoing.set(l.id, outList);
   }
 
-  return { incoming, outgoing };
+  return { incoming, outgoing, incomingTransclusions };
 }
 
 const DEFAULT_PLACEHOLDER_TITLES = new Set([

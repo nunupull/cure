@@ -45,6 +45,10 @@ export interface MindmapLayoutEdge {
   d: string;
   tint: LeafTint;
   isAside: boolean;
+  label: string;
+  midX: number;
+  midY: number;
+  threadId: string | null;
 }
 
 export interface MindmapProjection {
@@ -144,6 +148,7 @@ export function projectDeskToMindmap(params: {
 
   // Build spine parent -> children map scoped to active placements (single parent per node to stay a tree)
   const spineChildren = new Map<string, Placement[]>();
+  const spineThreadByEdgeKey = new Map<string, Thread>();
   const hasSpineParent = new Set<string>();
   const sortedPlacementOrder = new Map(
     rowClusteredZSort(activePlacements).map((p, idx) => [p.id, idx])
@@ -165,6 +170,7 @@ export function projectDeskToMindmap(params: {
     list.push(toP);
     spineChildren.set(fromP.id, list);
     hasSpineParent.add(toP.id);
+    spineThreadByEdgeKey.set(`place:${fromP.id}->place:${toP.id}`, t);
   }
 
   const visitedPlacements = new Set<string>();
@@ -330,16 +336,23 @@ export function projectDeskToMindmap(params: {
     const tx = t.x;
     const ty = t.cy;
     const midX = sx + (tx - sx) * 0.5;
+    const midY = (sy + ty) * 0.5;
     const p = d3Path();
     p.moveTo(sx, sy);
     p.bezierCurveTo(midX, sy, midX, ty, tx, ty);
+    const edgeKey = `${s.id}->${t.id}`;
+    const matchedThread = spineThreadByEdgeKey.get(edgeKey) ?? null;
     edges.push({
-      id: `${s.id}->${t.id}`,
+      id: edgeKey,
       sourceId: s.id,
       targetId: t.id,
       d: p.toString(),
       tint: t.tint,
-      isAside: t.flowRole === 'aside'
+      isAside: t.flowRole === 'aside',
+      label: matchedThread?.label?.trim() ?? '',
+      midX: Math.round(midX),
+      midY: Math.round(midY),
+      threadId: matchedThread?.id ?? null
     });
   }
 

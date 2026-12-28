@@ -9,6 +9,7 @@ import { useCallback, useState, type RefObject } from 'react';
 import { toast } from 'sonner';
 import {
   CURE_CONSTANTS,
+  collapsedFolioWidth,
   computeSnap,
   unionRects,
   type Folio,
@@ -25,6 +26,7 @@ import {
 } from '../../store/dragStore';
 import { useUiStore } from '../../store/uiStore';
 import {
+  effectiveFolioHeight,
   effectivePlacementHeight,
   getDeskSpatialIndex,
   useVaultStore
@@ -263,6 +265,8 @@ export function useDeskObjectDragResize({
         .map((id) => store.placements.get(id))
         .filter((p): p is Placement => p !== undefined && p.folioId === folioId);
       const movingSet = new Set([folioId, ...children.map((c) => c.id)]);
+      const folioW = collapsedFolioWidth(folio);
+      const folioH = effectiveFolioHeight(folio);
       const startX = e.clientX;
       const startY = e.clientY;
       let started = false;
@@ -277,9 +281,46 @@ export function useDeskObjectDragResize({
           beginDragSession(movingSet);
         }
         interactionClock.mark();
-        lastDx = (ev.clientX - startX) / cam.zoom;
-        lastDy = (ev.clientY - startY) / cam.zoom;
-        updateDragDelta(lastDx, lastDy, []);
+        const rawDx = (ev.clientX - startX) / cam.zoom;
+        const rawDy = (ev.clientY - startY) / cam.zoom;
+        let dx = rawDx;
+        let dy = rawDy;
+        let nextGuides: ReturnType<typeof computeSnap>['guides'] = [];
+
+        if ((smartGuides || gridSnap) && !ev.altKey) {
+          const movedBox: Rect = {
+            x: folio.x + rawDx,
+            y: folio.y + rawDy,
+            width: folioW,
+            height: folioH
+          };
+          const margin = CURE_CONSTANTS.SNAP_CANDIDATE_MARGIN_PX / cam.zoom;
+          const nearby = getDeskSpatialIndex(deskId)
+            .queryRect({
+              x: movedBox.x - margin,
+              y: movedBox.y - margin,
+              width: movedBox.width + margin * 2,
+              height: movedBox.height + margin * 2
+            })
+            .filter((it) => !movingSet.has(it.id))
+            .map((it) => ({
+              x: it.minX,
+              y: it.minY,
+              width: it.maxX - it.minX,
+              height: it.maxY - it.minY
+            }));
+          const snap = computeSnap(movedBox, nearby, cam.zoom, {
+            enableSmartGuides: smartGuides,
+            enableGridSnap: gridSnap
+          });
+          dx = snap.x - folio.x;
+          dy = snap.y - folio.y;
+          nextGuides = snap.guides;
+        }
+
+        lastDx = dx;
+        lastDy = dy;
+        updateDragDelta(dx, dy, nextGuides);
       };
       const onUp = (): void => {
         window.removeEventListener('pointermove', onMove);
@@ -304,7 +345,7 @@ export function useDeskObjectDragResize({
       window.addEventListener('pointercancel', onUp);
       window.addEventListener('blur', onUp);
     },
-    [batchMoveObjects, deskId, selectSingleFolio]
+    [batchMoveObjects, deskId, gridSnap, selectSingleFolio, smartGuides]
   );
 
   const handleStartResizePlacement = useCallback(

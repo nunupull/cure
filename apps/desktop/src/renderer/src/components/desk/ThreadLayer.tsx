@@ -2,15 +2,21 @@ import { memo, useLayoutEffect, useRef } from 'react';
 import { useStore } from 'zustand';
 import {
   collapsedFolioWidth,
+  estimateThreadLabelWidth,
   routeThread,
   type Folio,
   type Placement,
   type Rect,
   type Thread
 } from '@cure/core';
-import { activeDragStore, dragMetaStore, inertDragStore } from '../../store/dragStore';
-import { effectiveFolioHeight, effectivePlacementHeight } from '../../store/vaultStore';
+import { activeDragStore, cameraStore, dragMetaStore, inertDragStore } from '../../store/dragStore';
+import {
+  effectiveFolioHeight,
+  effectivePlacementHeight,
+  useVaultStore
+} from '../../store/vaultStore';
 import { useUiStore } from '../../store/uiStore';
+import { openThreadLabelEditor } from './ThreadLabelPopover';
 
 interface ThreadLayerProps {
   threads: Thread[];
@@ -34,7 +40,6 @@ function resolveEndpoint(
   if (type === 'placement') {
     const p = placements.get(id);
     if (!p) return null;
-    // If parent folio is collapsed, anchor gracefully to the collapsed folio header
     if (p.folioId) {
       const f = folios.get(p.folioId);
       if (f?.isCollapsed) {
@@ -89,7 +94,6 @@ export const ThreadLayer = memo(function ThreadLayer({
         )
       : null;
 
-  // Quantize hit-stroke width to integer pixels so fine zoom ticks do not invalidate ThreadItem memo
   const hitWidth = Math.round(Math.max(12, 16 / Math.max(zoom, 0.15)));
 
   return (
@@ -108,10 +112,11 @@ export const ThreadLayer = memo(function ThreadLayer({
         const a = fromAnchor.rect;
         const b = toAnchor.rect;
         if (viewportRect) {
-          const minX = Math.min(a.x, b.x);
-          const minY = Math.min(a.y, b.y);
-          const maxX = Math.max(a.x + a.width, b.x + b.width);
-          const maxY = Math.max(a.y + a.height, b.y + b.height);
+          const pad = t.controlPoints.length > 0 ? 320 : 80;
+          const minX = Math.min(a.x, b.x) - pad;
+          const minY = Math.min(a.y, b.y) - pad;
+          const maxX = Math.max(a.x + a.width, b.x + b.width) + pad;
+          const maxY = Math.max(a.y + a.height, b.y + b.height) + pad;
           if (
             maxX < viewportRect.x ||
             minX > viewportRect.x + viewportRect.width ||
@@ -187,6 +192,7 @@ const ThreadItem = memo(function ThreadItem({
 }) {
   const isSelected = useUiStore((s) => s.selectedThreadId === thread.id);
   const selectThread = useUiStore((s) => s.selectThread);
+  const updateThread = useVaultStore((s) => s.updateThread);
 
   const fromMoving = dragMetaStore((s) => s.movingIds.has(thread.fromId));
   const toMoving = dragMetaStore((s) => s.movingIds.has(thread.toId));
@@ -195,7 +201,6 @@ const ThreadItem = memo(function ThreadItem({
 
   const gRef = useRef<SVGGElement | null>(null);
 
-  // When BOTH endpoints move together, skip all path recomputation and translate the whole <g>
   useLayoutEffect(() => {
     const el = gRef.current;
     if (!el || !bothMoving) {
@@ -214,7 +219,6 @@ const ThreadItem = memo(function ThreadItem({
     };
   }, [bothMoving]);
 
-  // Only subscribe to per-frame delta when EXACTLY ONE endpoint is moving
   const singleDelta = useStore(oneMoving ? activeDragStore : inertDragStore);
 
   const fromRect: Rect =
@@ -241,6 +245,36 @@ const ThreadItem = memo(function ThreadItem({
     : isSpine
       ? 'var(--accent-seal)'
       : 'var(--accent-indigo)';
+  const pillWidth = thread.label ? estimateThreadLabelWidth(thread.label) : 0;
+  const handleYOffset = thread.label ? 18 : 0;
+
+  const startBendDrag = (e: React.PointerEvent<SVGCircleElement>): void => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    const basePt = thread.controlPoints[0] ?? routed.labelPoint;
+
+    const onMove = (ev: PointerEvent): void => {
+      const zoom = Math.max(0.1, cameraStore.getState().zoom);
+      const nextX = Math.round(basePt.x + (ev.clientX - startClientX) / zoom);
+      const nextY = Math.round(basePt.y + (ev.clientY - startClientY) / zoom);
+      updateThread(thread.id, {
+        controlPoints: [{ id: 'cp-mid', x: nextX, y: nextY }]
+      });
+    };
+    const onUp = (): void => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('blur', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('blur', onUp);
+  };
 
   return (
     <g ref={gRef}>
@@ -253,6 +287,10 @@ const ThreadItem = memo(function ThreadItem({
         onPointerDown={(e) => {
           e.stopPropagation();
           selectThread(thread.id);
+        }}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          openThreadLabelEditor(thread.id, e.clientX, e.clientY);
         }}
       />
       <path
@@ -282,11 +320,22 @@ const ThreadItem = memo(function ThreadItem({
         />
       )}
       {thread.label && (
-        <g transform={`translate(${routed.labelPoint.x}, ${routed.labelPoint.y})`}>
+        <g
+          transform={`translate(${routed.labelPoint.x}, ${routed.labelPoint.y})`}
+          style={{ pointerEvents: 'all', cursor: 'pointer' }}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            selectThread(thread.id);
+          }}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            openThreadLabelEditor(thread.id, e.clientX, e.clientY);
+          }}
+        >
           <rect
-            x={-thread.label.length * 6.5 - 9}
+            x={-pillWidth / 2}
             y={-11}
-            width={thread.label.length * 13 + 18}
+            width={pillWidth}
             height={22}
             rx={11}
             fill="var(--surface-elevated)"
@@ -308,6 +357,24 @@ const ThreadItem = memo(function ThreadItem({
             {thread.label}
           </text>
         </g>
+      )}
+      {isSelected && !bothMoving && (
+        <circle
+          cx={routed.labelPoint.x}
+          cy={routed.labelPoint.y + handleYOffset}
+          r={5}
+          fill="var(--surface-paper)"
+          stroke="var(--accent-seal)"
+          strokeWidth={1.8}
+          style={{ pointerEvents: 'all', cursor: 'grab' }}
+          onPointerDown={startBendDrag}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            updateThread(thread.id, { controlPoints: [] });
+          }}
+        >
+          <title>拖拽调整连线弯折弧度（双击复位）</title>
+        </circle>
       )}
     </g>
   );

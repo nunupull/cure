@@ -29,9 +29,11 @@ import { desktopApi } from '../store/api';
 import { useUiStore } from '../store/uiStore';
 import { useVaultStore } from '../store/vaultStore';
 import {
-  createSubDeskAndPlacePortal,
-  useSubDeskNavStore
-} from './desk/subDeskActions';
+  filterPaletteSearchResults,
+  parseSearchQueryFacets,
+  tokenizeHighlightedSnippet
+} from './desk/commandSearchUtils';
+import { createSubDeskAndPlacePortal, useSubDeskNavStore } from './desk/subDeskActions';
 
 interface PaletteAction {
   id: string;
@@ -40,6 +42,26 @@ interface PaletteAction {
   hint?: string;
   icon: typeof Search;
   run: () => void;
+}
+
+function HighlightedSnippet({ snippet, fallbackQuery }: { snippet: string; fallbackQuery: string }) {
+  const segs = tokenizeHighlightedSnippet(snippet, fallbackQuery);
+  return (
+    <div className="truncate text-[12px] text-ink-muted">
+      {segs.map((seg, idx) =>
+        seg.highlighted ? (
+          <mark
+            key={idx}
+            className="rounded-[2px] bg-[var(--hl-amber)]/40 px-0.5 font-medium text-ink"
+          >
+            {seg.text}
+          </mark>
+        ) : (
+          <span key={idx}>{seg.text}</span>
+        )
+      )}
+    </div>
+  );
 }
 
 export function CommandPalette() {
@@ -61,9 +83,12 @@ export function CommandPalette() {
   const setDaybookDate = useUiStore((s) => s.setDaybookDate);
   const openSource = useUiStore((s) => s.openSource);
 
+  const leaves = useVaultStore((s) => s.leaves);
+  const sources = useVaultStore((s) => s.sources);
   const desks = useVaultStore((s) => s.desks);
   const placements = useVaultStore((s) => s.placements);
   const placementIdsByLeaf = useVaultStore((s) => s.placementIdsByLeaf);
+  const ensureAllLeavesLoaded = useVaultStore((s) => s.ensureAllLeavesLoaded);
   const createDesk = useVaultStore((s) => s.createDesk);
   const createLeafOnDesk = useVaultStore((s) => s.createLeafOnDesk);
   const jumpToLeafLocation = useVaultStore((s) => s.jumpToLeafLocation);
@@ -74,6 +99,8 @@ export function CommandPalette() {
   const [sourceHits, setSourceHits] = useState<SourceSearchHit[]>([]);
   const [searching, setSearching] = useState(false);
 
+  const facets = useMemo(() => parseSearchQueryFacets(query), [query]);
+
   useEffect(() => {
     if (!open) {
       setQuery('');
@@ -82,8 +109,7 @@ export function CommandPalette() {
       setSearching(false);
       return;
     }
-    const trimmed = query.trim();
-    if (!trimmed) {
+    if (!facets.textQuery && !facets.hasFacets) {
       setHits([]);
       setSourceHits([]);
       setSearching(false);
@@ -92,62 +118,49 @@ export function CommandPalette() {
     let cancelled = false;
     setSearching(true);
     const timer = window.setTimeout(async () => {
-      const [res, srcRes] = await Promise.all([
-        desktopApi.searchLeaves(trimmed, 24),
-        scope === 'global' ? desktopApi.searchSources(trimmed, 8).catch(() => []) : Promise.resolve([])
-      ]);
-      if (cancelled) return;
-      if (scope === 'desk' && activeDeskId) {
-        const filtered = res.filter((h) => {
-          const pIds = placementIdsByLeaf.get(h.leafId);
-          if (!pIds) return false;
-          for (const pid of pIds) {
-            if (placements.get(pid)?.deskId === activeDeskId) return true;
-          }
-          return false;
-        });
-        setHits(filtered);
-        setSourceHits([]);
-      } else {
-        setHits(res);
-        setSourceHits(srcRes);
+      if (facets.hasFacets) {
+        await ensureAllLeavesLoaded();
       }
+      const [res, srcRes] = facets.textQuery
+        ? await Promise.all([
+            desktopApi.searchLeaves(facets.textQuery, 36),
+            scope === 'global'
+              ? desktopApi.searchSources(facets.textQuery, 12).catch(() => [])
+              : Promise.resolve([])
+          ])
+        : [[], []];
+      if (cancelled) return;
+      const store = useVaultStore.getState();
+      const filtered = filterPaletteSearchResults({
+        facets,
+        ftsLeafHits: res,
+        ftsSourceHits: srcRes,
+        leaves: store.leaves,
+        sources: store.sources,
+        placements: store.placements,
+        placementIdsByLeaf: store.placementIdsByLeaf,
+        scope,
+        activeDeskId
+      });
+      setHits(filtered.leafHits);
+      setSourceHits(filtered.sourceHits);
       setSearching(false);
-    }, 90);
+    }, 85);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open, query, scope, activeDeskId, placementIdsByLeaf, placements]);
+  }, [open, facets, scope, activeDeskId, leaves, sources, placements, placementIdsByLeaf, ensureAllLeavesLoaded]);
 
-  const allActions = useMemo<PaletteAction[]>(() => {
-    const list: PaletteAction[] = [
+  const allActions = useMemo<PaletteAction[]>(
+    () => [
       { id: 'reading', label: '打开书摘（PDF / 文档 / 网页）', keywords: 'pdf doc docx web 书摘 阅读 文献 文档 网页 剪藏 摘录', icon: BookMarked, run: () => setPage('reading') },
       { id: 'daybook', label: '打开日记', keywords: 'daybook journal diary daily 日记 日志 每日', hint: 'Ctrl+D', icon: CalendarDays, run: () => { setDaybookDate(formatDaybookDate(new Date())); setPage('daybook'); } },
       { id: 'ledger', label: '打开表格与看板', keywords: 'ledger table kanban 表格 看板 数据库 列表', hint: 'Ctrl+L', icon: Table2, run: () => setPage('ledger') },
       { id: 'library', label: '打开卡片库（全部卡片）', keywords: 'library all cards 卡片库 全部 卡片', icon: Library, run: () => setPage('library') },
-      {
-        id: 'unplaced-cards',
-        label: '查看未入板卡片',
-        keywords: 'unplaced inbox orphan 未入板 未放入 收集箱 游离 卡片库',
-        icon: Library,
-        run: () => {
-          useSubDeskNavStore.getState().setLibraryFilterIntent('unplaced');
-          setPage('library');
-        }
-      },
+      { id: 'unplaced-cards', label: '查看未入板卡片', keywords: 'unplaced inbox orphan 未入板 未放入 收集箱 游离 卡片库', icon: Library, run: () => { useSubDeskNavStore.getState().setLibraryFilterIntent('unplaced'); setPage('library'); } },
       ...(activeDeskId
-        ? [
-            {
-              id: 'create-subdesk',
-              label: '在当前白板新建子白板',
-              keywords: 'subdesk portal nested board 子白板 嵌套 分层 子课题',
-              icon: Layers,
-              run: () => {
-                createSubDeskAndPlacePortal({ hostDeskId: activeDeskId });
-              }
-            }
-          ]
+        ? [{ id: 'create-subdesk', label: '在当前白板新建子白板', keywords: 'subdesk portal nested board 子白板 嵌套 分层 子课题', icon: Layers, run: () => { createSubDeskAndPlacePortal({ hostDeskId: activeDeskId }); } }]
         : []),
       { id: 'split', label: '切换左右分屏对照', keywords: 'split 分屏 对照 双栏 白板 笔记 长文', hint: 'Ctrl+2', icon: Columns2, run: () => { if (activeDeskId) openDesk(activeDeskId); setViewMode('split'); } },
       { id: 'mindmap', label: '切换脑图视图', keywords: 'mindmap 脑图 思维导图 树图', hint: 'Ctrl+4', icon: Network, run: () => { if (activeDeskId) openDesk(activeDeskId); setViewMode('mindmap'); } },
@@ -157,17 +170,18 @@ export function CommandPalette() {
       { id: 'minimap', label: '显示 / 隐藏小地图', keywords: 'minimap 小地图 缩略图', icon: MapIcon, run: () => toggleMinimap() },
       { id: 'fit', label: '全局居中视野', keywords: 'fit zoom 居中 适配', hint: 'Shift+1', icon: Maximize, run: () => requestFitView() },
       { id: 'settings', label: '同步与设置', keywords: 'settings sync e2ee import export 设置 同步 导入 导出', icon: Settings, run: () => setSettingsOpen(true) }
-    ];
-    return list;
-  }, [activeDeskId, openDesk, requestFitView, setAssistantOpen, setDaybookDate, setPage, setSettingsOpen, setViewMode, toggleDotGrid, toggleMinimap, toggleReadingVoice]);
+    ],
+    [activeDeskId, openDesk, requestFitView, setAssistantOpen, setDaybookDate, setPage, setSettingsOpen, setViewMode, toggleDotGrid, toggleMinimap, toggleReadingVoice]
+  );
 
   const trimmed = query.trim().toLowerCase();
+  const actionNeedle = facets.textQuery.toLowerCase();
   const matchedActions = useMemo(() => {
-    if (!trimmed) return [];
+    if (!actionNeedle || facets.hasFacets) return [];
     const base = allActions.filter(
-      (a) => a.label.toLowerCase().includes(trimmed) || a.keywords.toLowerCase().includes(trimmed)
+      (a) => a.label.toLowerCase().includes(actionNeedle) || a.keywords.toLowerCase().includes(actionNeedle)
     );
-    if (/bench|压测|10000/.test(trimmed)) {
+    if (/bench|压测|10000/.test(actionNeedle)) {
       base.unshift({
         id: 'bench-10k',
         label: '性能压测：生成 10,000 张卡片（临时内存白板）',
@@ -180,7 +194,7 @@ export function CommandPalette() {
       });
     }
     return base;
-  }, [allActions, trimmed, createBenchmarkDesk]);
+  }, [allActions, actionNeedle, facets.hasFacets, createBenchmarkDesk]);
 
   if (!open) return null;
 
@@ -211,13 +225,35 @@ export function CommandPalette() {
               autoFocus
               value={query}
               onValueChange={setQuery}
-              placeholder={scope === 'desk' ? '在当前白板搜索卡片…' : '搜索卡片、白板或输入命令…'}
+              placeholder={
+                scope === 'desk'
+                  ? '搜索当前白板卡片（支持 #父/子 标签筛选）…'
+                  : '搜索卡片、PDF 全文或命令（支持 #标签 / is:pdf / is:unplaced）…'
+              }
               className="w-full border-none bg-transparent text-[14px] text-ink placeholder:text-ink-faint focus-visible:shadow-none focus-visible:outline-none"
             />
-            <kbd className="rounded bg-sunken px-1.5 py-0.5 font-mono text-[12px] text-ink-muted">
-              ESC
-            </kbd>
+            <kbd className="rounded bg-sunken px-1.5 py-0.5 font-mono text-[12px] text-ink-muted">ESC</kbd>
           </div>
+
+          {facets.hasFacets && (
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--hairline)] bg-shell/45 px-4 py-1.5 text-[12px]">
+              {facets.tagFilters.map((tf) => (
+                <span key={tf} className="rounded-full bg-[var(--accent-seal-soft)] px-2 py-0.5 font-medium text-[var(--accent-seal)]">
+                  #{tf}
+                </span>
+              ))}
+              {facets.onlyPdf && (
+                <span className="rounded-full bg-[var(--accent-indigo-soft)] px-2 py-0.5 font-medium text-[var(--accent-indigo)]">
+                  仅 PDF 文献
+                </span>
+              )}
+              {facets.onlyUnplaced && (
+                <span className="rounded-full bg-sunken px-2 py-0.5 font-medium text-ink-secondary">
+                  仅未入板卡片
+                </span>
+              )}
+            </div>
+          )}
 
           <Command.List className="max-h-80 overflow-y-auto py-1.5">
             {trimmed && !searching && hits.length === 0 && sourceHits.length === 0 && matchedActions.length === 0 && (
@@ -229,14 +265,7 @@ export function CommandPalette() {
                 {matchedActions.map((a) => {
                   const Icon = a.icon;
                   return (
-                    <Command.Item
-                      key={a.id}
-                      value={a.id}
-                      onSelect={() => {
-                        a.run();
-                        close();
-                      }}
-                    >
+                    <Command.Item key={a.id} value={a.id} onSelect={() => { a.run(); close(); }}>
                       <span className="flex items-center gap-2.5">
                         <Icon size={14.5} className="text-ink-muted" />
                         {a.label}
@@ -257,9 +286,7 @@ export function CommandPalette() {
                       <div className="min-w-0">
                         <div className="truncate font-medium text-ink">{h.title}</div>
                         {h.snippet && (
-                          <div className="truncate text-[12px] text-ink-muted">
-                            {h.snippet.replaceAll('[[', '').replaceAll(']]', '')}
-                          </div>
+                          <HighlightedSnippet snippet={h.snippet} fallbackQuery={facets.textQuery} />
                         )}
                       </div>
                     </div>
@@ -291,9 +318,7 @@ export function CommandPalette() {
                           )}
                         </div>
                         {sh.snippet && (
-                          <div className="truncate text-[12px] text-ink-muted">
-                            {sh.snippet.replaceAll('[[', '').replaceAll(']]', '')}
-                          </div>
+                          <HighlightedSnippet snippet={sh.snippet} fallbackQuery={facets.textQuery} />
                         )}
                       </div>
                     </div>
@@ -306,14 +331,7 @@ export function CommandPalette() {
               <>
                 <Command.Group heading="白板">
                   {[...desks.values()].map((d) => (
-                    <Command.Item
-                      key={d.id}
-                      value={d.id}
-                      onSelect={() => {
-                        openDesk(d.id);
-                        close();
-                      }}
-                    >
+                    <Command.Item key={d.id} value={d.id} onSelect={() => { openDesk(d.id); close(); }}>
                       <span className="flex items-center gap-2.5">
                         <LayoutDashboard size={14.5} className="text-ink-muted" />
                         {d.title}
@@ -325,26 +343,14 @@ export function CommandPalette() {
                 <Command.Group heading="快捷操作">
                   {activeDeskId && (
                     <>
-                      <Command.Item
-                        value="new-leaf"
-                        onSelect={() => {
-                          createLeafOnDesk(activeDeskId, { focus: true });
-                          close();
-                        }}
-                      >
+                      <Command.Item value="new-leaf" onSelect={() => { createLeafOnDesk(activeDeskId, { focus: true }); close(); }}>
                         <span className="flex items-center gap-2.5">
                           <Plus size={14.5} className="text-ink-muted" />
                           在当前白板新建卡片
                         </span>
                         <span className="font-mono text-[12px] text-ink-faint">N</span>
                       </Command.Item>
-                      <Command.Item
-                        value="new-subdesk-portal"
-                        onSelect={() => {
-                          createSubDeskAndPlacePortal({ hostDeskId: activeDeskId });
-                          close();
-                        }}
-                      >
+                      <Command.Item value="new-subdesk-portal" onSelect={() => { createSubDeskAndPlacePortal({ hostDeskId: activeDeskId }); close(); }}>
                         <span className="flex items-center gap-2.5">
                           <Layers size={14.5} className="text-[var(--accent-indigo)]" />
                           在当前白板新建子白板
@@ -352,26 +358,13 @@ export function CommandPalette() {
                       </Command.Item>
                     </>
                   )}
-                  <Command.Item
-                    value="new-desk"
-                    onSelect={() => {
-                      const d = createDesk('未命名白板');
-                      openDesk(d.id);
-                      close();
-                    }}
-                  >
+                  <Command.Item value="new-desk" onSelect={() => { const d = createDesk('未命名白板'); openDesk(d.id); close(); }}>
                     <span className="flex items-center gap-2.5">
                       <Plus size={14.5} className="text-ink-muted" />
                       新建白板
                     </span>
                   </Command.Item>
-                  <Command.Item
-                    value="toggle-theme"
-                    onSelect={() => {
-                      setTheme(theme === 'dark' ? 'light' : 'dark');
-                      close();
-                    }}
-                  >
+                  <Command.Item value="toggle-theme" onSelect={() => { setTheme(theme === 'dark' ? 'light' : 'dark'); close(); }}>
                     <span className="flex items-center gap-2.5">
                       {theme === 'dark' ? <Sun size={14.5} /> : <Moon size={14.5} />}
                       切换为{theme === 'dark' ? '浅色' : '深色'}主题

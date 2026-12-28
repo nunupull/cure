@@ -14,6 +14,7 @@ import { MacroCanvasLayer } from './MacroCanvasLayer';
 import { DeskBreadcrumbBar } from './DeskBreadcrumbBar';
 import { DeskContextMenu } from './DeskContextMenu';
 import { InkFloatingBar } from './InkFloatingBar';
+import { ThreadLabelPopover } from './ThreadLabelPopover';
 import { updateCanvasPointerWorld } from './deskClipboard';
 import { useDeskCameraAndCulling } from './useDeskCameraAndCulling';
 import { useDeskMediaDrop } from './useDeskMediaDrop';
@@ -193,6 +194,7 @@ export function DeskCanvas({ deskId }: { deskId: string }) {
   return (
     <div
       ref={containerRef}
+      data-cure-desk-canvas={deskId}
       className={`cure-canvas-surface relative h-full w-full overflow-hidden select-none ${cursorClass}`}
       onMouseDown={(e) => {
         if (e.button === 1) e.preventDefault();
@@ -409,6 +411,7 @@ export function DeskCanvas({ deskId }: { deskId: string }) {
       />
       <InkFloatingBar deskId={deskId} strokeCount={inkStrokes.length} />
       <SelectionBar deskId={deskId} />
+      <ThreadLabelPopover />
       <DeskContextMenu
         deskId={deskId}
         target={contextMenu}

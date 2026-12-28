@@ -4,8 +4,13 @@
  */
 
 import {
+  buildBibSummaryMarkdown,
   computeAnnotationSortKey,
+  embedBibMetaInHtml,
+  matchBibEntryToExistingSource,
+  parseBibliographyText,
   type Annotation,
+  type BibMetadata,
   type FlowRole,
   type HighlightColor,
   type LeafTint,
@@ -14,7 +19,7 @@ import {
   type Source
 } from '@cure/core';
 import type { FieldMutation, UpsertEntityPayload } from '../../../../shared/ipc';
-import type { VaultState } from '../vaultStore';
+import { useVaultStore, type VaultState } from '../vaultStore';
 import {
   addToIndexSet,
   effectivePlacementHeight,
@@ -287,4 +292,56 @@ export function createReadingSourceActions(
       return created;
     }
   };
+}
+
+/**
+ * Parses `.bib` (BibTeX) or `.ris` (RIS) reference libraries and imports or enriches Schema v5 `Source`
+ * entries in the active vault, matching existing PDFs/articles by DOI or normalized title.
+ */
+export function importBibliographyEntriesIntoVault(
+  rawText: string,
+  filenameHint = ''
+): { created: number; enriched: number; entries: BibMetadata[] } {
+  const entries = parseBibliographyText(rawText, filenameHint);
+  if (entries.length === 0) return { created: 0, enriched: 0, entries: [] };
+
+  let created = 0;
+  let enriched = 0;
+  for (const meta of entries) {
+    const store = useVaultStore.getState();
+    const existing = matchBibEntryToExistingSource(meta, store.sources.values());
+    const nextHtml = embedBibMetaInHtml(existing?.contentHtml ?? '', meta);
+    if (existing) {
+      const updatedAt = Date.now();
+      const patch = {
+        author: meta.authorText || existing.author,
+        siteName: meta.containerTitle || existing.siteName,
+        url: existing.url || meta.url || null,
+        excerpt: existing.excerpt || meta.abstract,
+        contentMd: existing.contentMd || buildBibSummaryMarkdown(meta),
+        contentHtml: nextHtml
+      };
+      const nextSource: Source = { ...existing, ...patch, updatedAt };
+      useVaultStore.setState((cur) => {
+        const sources = new Map(cur.sources);
+        sources.set(existing.id, nextSource);
+        return { sources };
+      });
+      persist([{ source: nextSource }], makeFieldOps('source', existing.id, { ...patch, updatedAt }));
+      enriched += 1;
+    } else {
+      store.createSource({
+        kind: meta.url && !meta.containerTitle && meta.bibType === 'webpage' ? 'web' : 'markdown',
+        title: meta.title,
+        author: meta.authorText,
+        siteName: meta.containerTitle || meta.publisher,
+        url: meta.url || null,
+        excerpt: meta.abstract,
+        contentMd: buildBibSummaryMarkdown(meta),
+        contentHtml: nextHtml
+      });
+      created += 1;
+    }
+  }
+  return { created, enriched, entries };
 }

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   CalendarDays,
   ChevronLeft,
@@ -6,6 +6,7 @@ import {
   Code2,
   Compass,
   FilePlus2,
+  GripVertical,
   Link2,
   Plus
 } from 'lucide-react';
@@ -20,6 +21,9 @@ import {
 import { useVaultStore } from '../../store/vaultStore';
 import { useUiStore } from '../../store/uiStore';
 import { CureEditor } from '../../editor/CureEditor';
+import { CURE_DRAG_LEAF_MIME } from '../desk/useDeskMediaDrop';
+import { DaybookExtractBar } from './DaybookExtractBar';
+import { placeExistingLeafSmartlyOnDesk } from './daybookExtractUtils';
 
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
 
@@ -27,7 +31,6 @@ export function DaybookView() {
   const leaves = useVaultStore((s) => s.leaves);
   const allLeavesLoaded = useVaultStore((s) => s.allLeavesLoaded);
   const getOrCreateDaybookLeaf = useVaultStore((s) => s.getOrCreateDaybookLeaf);
-  const placeExistingLeafOnDesk = useVaultStore((s) => s.placeExistingLeafOnDesk);
   const jumpToLeafLocation = useVaultStore((s) => s.jumpToLeafLocation);
 
   const todayIso = formatDaybookDate(new Date());
@@ -41,6 +44,7 @@ export function DaybookView() {
   const [cursorYear, setCursorYear] = useState(selectedDateObj.getFullYear());
   const [cursorMonth, setCursorMonth] = useState(selectedDateObj.getMonth());
   const [sourceMode, setSourceMode] = useState(false);
+  const editorWrapRef = useRef<HTMLDivElement | null>(null);
 
   const daybookByDate = useMemo(() => {
     const map = new Map<string, Leaf>();
@@ -115,9 +119,25 @@ export function DaybookView() {
     void jumpToLeafLocation(leafId);
   };
 
+  const handlePlaceLeafOnDesk = (leafId: string, label: string): void => {
+    if (!activeDeskId) return;
+    const placed = placeExistingLeafSmartlyOnDesk(activeDeskId, leafId);
+    if (placed) {
+      toast.success(`已将「${label}」放入当前白板`, {
+        action: {
+          label: '前往白板',
+          onClick: () => {
+            useUiStore.getState().openDesk(activeDeskId);
+            useUiStore.getState().selectSinglePlacement(placed.id);
+            useUiStore.getState().requestScrollToPlacement(placed.id);
+          }
+        }
+      });
+    }
+  };
+
   return (
     <div className="flex h-full w-full overflow-hidden bg-paper">
-      {/* Left compact calendar rail */}
       <aside className="cure-no-print flex w-64 shrink-0 flex-col border-r border-[var(--hairline)] bg-shell/55 px-4 py-4 select-none">
         <div className="mb-3 flex items-center justify-between">
           <div className="flex items-center gap-1.5 text-[13.5px] font-semibold text-ink">
@@ -240,7 +260,6 @@ export function DaybookView() {
         </div>
       </aside>
 
-      {/* Main 680px daily stream */}
       <div className="cure-manuscript-scroll flex-1">
         <div className="mx-auto w-full max-w-[740px] px-8 pt-10 pb-28">
           <header className="mb-7 flex items-start justify-between gap-4 border-b border-[var(--hairline)] pb-4">
@@ -263,7 +282,12 @@ export function DaybookView() {
             </div>
 
             {currentEntry && (
-              <div className="flex shrink-0 items-center gap-1 pt-2">
+              <div className="flex shrink-0 items-center gap-1.5 pt-2">
+                <DaybookExtractBar
+                  entry={currentEntry}
+                  activeDeskId={activeDeskId}
+                  editorWrapRef={editorWrapRef}
+                />
                 <button
                   type="button"
                   title={sourceMode ? '切回富文本' : 'Markdown 源码'}
@@ -284,11 +308,16 @@ export function DaybookView() {
                 {activeDeskId && (
                   <button
                     type="button"
-                    title="将此日记卡片放入当前白板"
-                    onClick={() => {
-                      placeExistingLeafOnDesk(activeDeskId, currentEntry.id, 140, 140);
-                      toast.success('已将此日记卡片放入当前白板');
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData(CURE_DRAG_LEAF_MIME, currentEntry.id);
+                      e.dataTransfer.setData('text/plain', `[[${currentEntry.title || selectedIso}]]`);
+                      e.dataTransfer.effectAllowed = 'copyMove';
                     }}
+                    title="放入当前白板（也可直接拖入白板）"
+                    onClick={() =>
+                      handlePlaceLeafOnDesk(currentEntry.id, `${selectedIso} 日记`)
+                    }
                     className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline)] px-2 py-1 text-[12px] text-ink-secondary"
                   >
                     <Plus size={12.5} />
@@ -300,7 +329,7 @@ export function DaybookView() {
           </header>
 
           {currentEntry ? (
-            <div className="min-h-[240px]">
+            <div ref={editorWrapRef} className="min-h-[240px]">
               <CureEditor
                 key={currentEntry.id}
                 leafId={currentEntry.id}
@@ -319,10 +348,7 @@ export function DaybookView() {
           ) : (
             <div className="rounded-[var(--radius-md)] border border-dashed border-[var(--hairline-strong)] px-6 py-12 text-center">
               <p className="text-[14.5px] text-ink-secondary">
-                {selectedIso === todayIso ? '今天还没有写日记。' : `${selectedIso} 尚未创建日记。`}
-              </p>
-              <p className="mt-1 text-[12.5px] text-ink-muted">
-                每篇日记都是一张独立卡片，支持实时同步、#标签、[[双向链接]]，也可以放入白板。
+                {selectedIso === todayIso ? '今天还没有写日记' : `${selectedIso} 尚未创建日记`}
               </p>
               <button
                 type="button"
@@ -335,7 +361,6 @@ export function DaybookView() {
             </div>
           )}
 
-          {/* Automatic activity timeline for the selected date */}
           <section className="mt-14 border-t border-[var(--hairline)] pt-6">
             <h2 className="mb-3 text-[12px] font-semibold tracking-wider text-ink-muted uppercase">
               当日动态 · 新建或编辑的卡片（{dailyActivityLeaves.length}）
@@ -353,8 +378,21 @@ export function DaybookView() {
                   return (
                     <div
                       key={leaf.id}
-                      className="cure-wash group flex items-center justify-between gap-3 rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-shell/35 px-3.5 py-2.5"
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData(CURE_DRAG_LEAF_MIME, leaf.id);
+                        e.dataTransfer.setData(
+                          'text/plain',
+                          `[[${leaf.title || '未命名卡片'}]]`
+                        );
+                        e.dataTransfer.effectAllowed = 'copyMove';
+                      }}
+                      className="cure-wash group flex cursor-grab items-center justify-between gap-3 rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-shell/35 px-3.5 py-2.5 active:cursor-grabbing"
                     >
+                      <GripVertical
+                        size={13.5}
+                        className="shrink-0 text-ink-faint opacity-60 group-hover:opacity-100"
+                      />
                       <button
                         type="button"
                         onClick={() => jumpToLeaf(leaf.id)}
@@ -382,6 +420,18 @@ export function DaybookView() {
                             #{t}
                           </span>
                         ))}
+                        {activeDeskId && (
+                          <button
+                            type="button"
+                            title="放入当前白板"
+                            onClick={() =>
+                              handlePlaceLeafOnDesk(leaf.id, leaf.title || '未命名卡片')
+                            }
+                            className="cure-wash rounded p-1 text-ink-muted opacity-0 transition-opacity group-hover:opacity-100"
+                          >
+                            <Plus size={13.5} />
+                          </button>
+                        )}
                         <button
                           type="button"
                           title="定位卡片"

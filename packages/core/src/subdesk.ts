@@ -67,6 +67,13 @@ export function extractSubDeskTargetId(
   return id.length > 0 ? id : null;
 }
 
+export function isSubDeskPortalWidgetData(widgetData: unknown): boolean {
+  if (!widgetData || typeof widgetData !== 'object' || Array.isArray(widgetData)) return false;
+  const parsed = parseLeafAssetData(widgetData as Record<string, unknown>);
+  if (!parsed || parsed.assetType !== 'subdesk') return false;
+  return typeof parsed.targetDeskId === 'string' && parsed.targetDeskId.trim().length > 0;
+}
+
 export function isSubDeskPortalLeaf(
   leaf: Pick<Leaf, 'kind' | 'widgetData'> | null | undefined
 ): boolean {

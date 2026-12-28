@@ -12,6 +12,7 @@ import {
   Trash2
 } from 'lucide-react';
 import {
+  estimateThreadLabelWidth,
   projectDeskToMindmap,
   type Folio,
   type MindmapLayoutNode,
@@ -20,6 +21,7 @@ import {
 } from '@cure/core';
 import { useVaultStore } from '../../store/vaultStore';
 import { useUiStore } from '../../store/uiStore';
+import { openThreadLabelEditor, ThreadLabelPopover } from '../desk/ThreadLabelPopover';
 import { MindmapProsePanel } from './MindmapProsePanel';
 import { useMindmapInteractions } from './useMindmapInteractions';
 
@@ -196,29 +198,49 @@ export function MindmapView({ deskId }: { deskId: string }) {
         if (!p) return;
         setCam((c) => ({ ...c, x: p.origX + (e.clientX - p.startX), y: p.origY + (e.clientY - p.startY) }));
       }}
-      onPointerUp={() => {
-        panRef.current = null;
-      }}
-      onPointerCancel={() => {
-        panRef.current = null;
-      }}
+      onPointerUp={() => { panRef.current = null; }}
+      onPointerCancel={() => { panRef.current = null; }}
     >
       <div
         className="absolute top-0 left-0 origin-top-left"
         style={{ transform: `translate(${cam.x}px, ${cam.y}px) scale(${cam.zoom})` }}
       >
         <svg className="pointer-events-none absolute top-0 left-0 overflow-visible" width={1} height={1}>
-          {projection.edges.map((edge) => (
-            <path
-              key={edge.id}
-              d={edge.d}
-              fill="none"
-              stroke={edge.isAside ? 'var(--accent-seal)' : 'var(--hairline-strong)'}
-              strokeWidth={edge.isAside ? 1.5 : 1.8}
-              strokeDasharray={edge.isAside ? '5 4' : undefined}
-              strokeLinecap="round"
-            />
-          ))}
+          {projection.edges.map((edge) => {
+            const pillW = edge.label ? estimateThreadLabelWidth(edge.label) : 0;
+            return (
+              <g key={edge.id}>
+                <path
+                  d={edge.d}
+                  fill="none"
+                  stroke={edge.isAside ? 'var(--accent-seal)' : 'var(--hairline-strong)'}
+                  strokeWidth={edge.isAside ? 1.5 : 1.8}
+                  strokeDasharray={edge.isAside ? '5 4' : undefined}
+                  strokeLinecap="round"
+                  style={edge.threadId ? { pointerEvents: 'stroke', cursor: 'pointer' } : undefined}
+                  onDoubleClick={(e) => {
+                    if (!edge.threadId) return;
+                    e.stopPropagation();
+                    openThreadLabelEditor(edge.threadId, e.clientX, e.clientY);
+                  }}
+                />
+                {edge.label && (
+                  <g
+                    transform={`translate(${edge.midX}, ${edge.midY})`}
+                    style={edge.threadId ? { pointerEvents: 'all', cursor: 'pointer' } : undefined}
+                    onDoubleClick={(e) => {
+                      if (!edge.threadId) return;
+                      e.stopPropagation();
+                      openThreadLabelEditor(edge.threadId, e.clientX, e.clientY);
+                    }}
+                  >
+                    <rect x={-pillW / 2} y={-10} width={pillW} height={20} rx={10} fill="var(--surface-elevated)" stroke="var(--hairline-strong)" strokeWidth={1} />
+                    <text textAnchor="middle" dominantBaseline="central" fill="var(--ink-primary)" fontSize={12} fontWeight={500} fontFamily="var(--font-ui)">{edge.label}</text>
+                  </g>
+                )}
+              </g>
+            );
+          })}
         </svg>
 
         {projection.nodes.map((node) => {
@@ -435,47 +457,18 @@ export function MindmapView({ deskId }: { deskId: string }) {
         )}
       </div>
 
-      {proseLeafId && (
-        <MindmapProsePanel leafId={proseLeafId} onClose={() => setProseLeafId(null)} />
-      )}
+      {proseLeafId && <MindmapProsePanel leafId={proseLeafId} onClose={() => setProseLeafId(null)} />}
+      <ThreadLabelPopover />
 
       <div
         data-mm-ui="true"
         className="cure-elevated cure-no-print cure-tabular absolute right-3.5 bottom-3 flex items-center gap-0.5 rounded-[var(--radius-sm)] px-1 py-0.5 text-[12px] text-ink-secondary"
         style={{ zIndex: 'var(--z-rail)' }}
       >
-        <button
-          type="button"
-          aria-label="全局居中"
-          title="全局居中 (Shift+1)"
-          onClick={fitView}
-          className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]"
-        >
-          <Maximize size={12} />
-        </button>
-        <button
-          type="button"
-          aria-label="缩小"
-          onClick={() => setCam((c) => ({ ...c, zoom: Math.max(0.2, c.zoom - 0.1) }))}
-          className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]"
-        >
-          <Minus size={12} />
-        </button>
-        <button
-          type="button"
-          onClick={() => setCam((c) => ({ ...c, zoom: 1 }))}
-          className="cure-wash min-w-[40px] rounded-[var(--radius-xs)] px-1 py-0.5 text-center"
-        >
-          {Math.round(cam.zoom * 100)}%
-        </button>
-        <button
-          type="button"
-          aria-label="放大"
-          onClick={() => setCam((c) => ({ ...c, zoom: Math.min(2, c.zoom + 0.1) }))}
-          className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]"
-        >
-          <Plus size={12} />
-        </button>
+        <button type="button" aria-label="全局居中" title="全局居中 (Shift+1)" onClick={fitView} className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]"><Maximize size={12} /></button>
+        <button type="button" aria-label="缩小" onClick={() => setCam((c) => ({ ...c, zoom: Math.max(0.2, c.zoom - 0.1) }))} className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]"><Minus size={12} /></button>
+        <button type="button" onClick={() => setCam((c) => ({ ...c, zoom: 1 }))} className="cure-wash min-w-[40px] rounded-[var(--radius-xs)] px-1 py-0.5 text-center">{Math.round(cam.zoom * 100)}%</button>
+        <button type="button" aria-label="放大" onClick={() => setCam((c) => ({ ...c, zoom: Math.min(2, c.zoom + 0.1) }))} className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]"><Plus size={12} /></button>
       </div>
     </div>
   );

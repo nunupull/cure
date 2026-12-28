@@ -383,6 +383,22 @@ function resolveSides(
   ];
 }
 
+export const ACADEMIC_THREAD_RELATIONS = ['支持', '反例', '因果', '推导', '对比'] as const;
+
+export function estimateThreadLabelWidth(label: string): number {
+  const clean = label.trim();
+  if (!clean) return 0;
+  let width = 20;
+  for (const ch of clean) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (cp >= 0x2e80) width += 13;
+    else if (cp === 0x20) width += 4.5;
+    else if (cp >= 0x41 && cp <= 0x5a) width += 8.2;
+    else width += 7.2;
+  }
+  return Math.max(38, Math.ceil(width));
+}
+
 export interface RoutedThread {
   d: string;
   start: Point;
@@ -430,10 +446,10 @@ export function routeThread(
     const p2 = { x: end.x + en.x * stub, y: end.y + en.y * stub };
     const pts: Point[] = [start, p1];
     if (sSide === 'left' || sSide === 'right') {
-      const mx = (p1.x + p2.x) / 2;
+      const mx = controlPoints[0]?.x ?? (p1.x + p2.x) / 2;
       pts.push({ x: mx, y: p1.y }, { x: mx, y: p2.y });
     } else {
-      const my = (p1.y + p2.y) / 2;
+      const my = controlPoints[0]?.y ?? (p1.y + p2.y) / 2;
       pts.push({ x: p1.x, y: my }, { x: p2.x, y: my });
     }
     pts.push(p2, end);
@@ -466,7 +482,23 @@ export function routeThread(
     };
   }
 
-  // Smooth cubic bezier
+  // Smooth curve: if user dragged a midpoint bend handle, interpolate smoothly through `wp` at t = 0.5
+  if (controlPoints.length > 0) {
+    const wp = controlPoints[0]!;
+    const cx = 2 * wp.x - 0.5 * (start.x + end.x);
+    const cy = 2 * wp.y - 0.5 * (start.y + end.y);
+    p.moveTo(start.x, start.y);
+    p.quadraticCurveTo(cx, cy, end.x, end.y);
+    return {
+      d: p.toString(),
+      start,
+      end,
+      endAngleDeg: (Math.atan2(end.y - cy, end.x - cx) * 180) / Math.PI,
+      labelPoint: { x: wp.x, y: wp.y }
+    };
+  }
+
+  // Default smooth cubic bezier
   const dist = Math.hypot(end.x - start.x, end.y - start.y);
   const handleLen = Math.min(200, Math.max(44, dist * 0.36));
   const sn = SIDE_NORMALS[sSide];
@@ -475,7 +507,6 @@ export function routeThread(
   const cp2 = { x: end.x + en.x * handleLen, y: end.y + en.y * handleLen };
   p.moveTo(start.x, start.y);
   p.bezierCurveTo(cp1.x, cp1.y, cp2.x, cp2.y, end.x, end.y);
-  // Exact cubic Bezier midpoint B(0.5) = (P0 + 3*P1 + 3*P2 + P3) / 8
   const mid = {
     x: (start.x + 3 * cp1.x + 3 * cp2.x + end.x) / 8,
     y: (start.y + 3 * cp1.y + 3 * cp2.y + end.y) / 8
