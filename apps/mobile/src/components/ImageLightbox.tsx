@@ -18,6 +18,9 @@ export function ImageLightbox() {
     <AnimatePresence>
       {img && (
         <motion.div
+          role="dialog"
+          aria-modal="true"
+          aria-label={img.title || '图片预览'}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -40,7 +43,7 @@ export function ImageLightbox() {
                 type="button"
                 aria-label={zoomed ? '还原缩放' : '放大查看'}
                 onClick={() => setZoomed((z) => !z)}
-                className="flex h-8 w-8 items-center justify-center rounded-full bg-white/12 text-white"
+                className="flex h-11 w-11 items-center justify-center rounded-full bg-white/12 text-white"
               >
                 {zoomed ? <ZoomOut size={16} /> : <ZoomIn size={16} />}
               </button>
@@ -52,7 +55,7 @@ export function ImageLightbox() {
                     setImg(null);
                     openCapture(placementId);
                   }}
-                  className="inline-flex h-8 items-center gap-1 rounded-full bg-white/15 px-3 text-[12px] font-medium text-white"
+                  className="inline-flex min-h-[44px] items-center gap-1 rounded-full bg-white/15 px-3.5 text-[12px] font-medium text-white"
                 >
                   <MessageSquarePlus size={13.5} />
                   挂旁注
@@ -65,7 +68,7 @@ export function ImageLightbox() {
                   setZoomed(false);
                   setImg(null);
                 }}
-                className="flex h-8 w-8 items-center justify-center rounded-full bg-white/12 text-white"
+                className="flex h-11 w-11 items-center justify-center rounded-full bg-white/12 text-white"
               >
                 <X size={16} />
               </button>

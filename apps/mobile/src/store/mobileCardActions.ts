@@ -250,12 +250,13 @@ export function createMobileCardActions(
       const safeMime = mime || 'application/octet-stream';
       const blobId = await safeSha256Hex(bytes);
 
-      // 1. Always persist binary attachment immediately in local SHA-256 CAS IndexedDB
+      // 1. Always persist binary attachment immediately in local SHA-256 CAS IndexedDB (protected from LRU until uploaded!)
       await offlineVaultCache.saveBlob({
         blobId,
         bytes,
         mime: safeMime,
-        filename: safeName
+        filename: safeName,
+        protectUntilUploaded: true
       });
       void get().refreshOfflineBlobStats();
 
@@ -274,6 +275,7 @@ export function createMobileCardActions(
             })
           });
           if (res.ok) {
+            await offlineVaultCache.markBlobUploaded(blobId, 'lan-bridge');
             const result = (await res.json()) as {
               placementId: string;
               folioTitle?: string | null;

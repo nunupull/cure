@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   CalendarDays, Check, Cloud, CloudOff, Layers,
@@ -9,6 +9,7 @@ import { useMobileStore } from '../store/mobileStore';
 import { todayIsoDate } from '../sync/mobileMutations';
 import { haptic } from '../utils/haptic';
 import { shareDeskManuscriptMarkdown } from '../utils/mobileShare';
+import { registerMobileNestedBackHandler } from '../utils/useAndroidBackButton';
 import { CureLogo } from './CureLogo';
 import { MiniConstellation } from './MiniConstellation';
 import { MobileAppearanceTrigger } from './MobileAppearancePopover';
@@ -47,6 +48,21 @@ export function WalletDeck() {
   const [renamingDeskId, setRenamingDeskId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
 
+  useEffect(() => {
+    if (!walletOpen || (renamingDeskId === null && creatingMode === 'none')) return;
+    return registerMobileNestedBackHandler(() => {
+      if (renamingDeskId !== null) {
+        setRenamingDeskId(null);
+        return true;
+      }
+      if (creatingMode !== 'none') {
+        setCreatingMode('none');
+        return true;
+      }
+      return false;
+    });
+  }, [walletOpen, renamingDeskId, creatingMode]);
+
   const handleCreate = async (): Promise<void> => {
     const t = newTitle.trim() || (creatingMode === 'subdesk' ? '新子白板' : '新白板');
     if (creatingMode === 'subdesk') {
@@ -63,6 +79,9 @@ export function WalletDeck() {
     <AnimatePresence>
       {walletOpen && (
         <motion.div
+          role="dialog"
+          aria-modal="true"
+          aria-label="全部白板"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -78,7 +97,7 @@ export function WalletDeck() {
               <button
                 type="button"
                 onClick={() => setSyncSettingsOpen(true)}
-                className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] font-medium active:scale-95"
+                className="inline-flex min-h-[44px] items-center gap-1 rounded-full px-3 text-[12px] font-medium active:scale-95"
                 style={{
                   backgroundColor:
                     connectionMode === 'lan' ||
@@ -140,7 +159,7 @@ export function WalletDeck() {
                 type="button"
                 aria-label="关闭白板列表"
                 onClick={() => setWalletOpen(false)}
-                className="flex h-9 w-9 items-center justify-center rounded-[10px] bg-sunken text-ink-secondary ring-1 ring-[var(--hairline)]"
+                className="flex h-11 w-11 items-center justify-center rounded-[10px] bg-sunken text-ink-secondary ring-1 ring-[var(--hairline)]"
               >
                 <X size={16} strokeWidth={1.65} />
               </button>
@@ -182,9 +201,8 @@ export function WalletDeck() {
                 const accent = COVER_ACCENTS[idx % COVER_ACCENTS.length]!;
 
                 return (
-                  <motion.button
+                  <motion.div
                     key={desk.id}
-                    type="button"
                     initial={{ y: 28, opacity: 0 }}
                     animate={{ y: 0, opacity: 1 }}
                     transition={{
@@ -193,16 +211,14 @@ export function WalletDeck() {
                       damping: 30,
                       delay: Math.min(idx * 0.04, 0.24)
                     }}
-                    whileTap={{ scale: 0.985 }}
-                    onClick={() => setActiveDesk(desk.id)}
                     className="cure-paper-card relative w-full overflow-hidden rounded-[20px] p-4 text-left transition-transform md:!mt-0"
                     style={{
                       marginTop: idx === 0 ? 0 : -14,
                       zIndex: idx + 1,
                       backgroundColor: 'var(--surface-paper)',
                       boxShadow: isActive
-                        ? '0 0 0 1.5px var(--accent-seal), 0 -4px 20px oklch(0.05 0.004 72 / 0.28)'
-                        : '0 0 0 1px var(--hairline-strong), 0 -6px 18px oklch(0.05 0.004 72 / 0.22)'
+                        ? '0 0 0 1.5px var(--accent-seal), var(--shadow-leaf)'
+                        : '0 0 0 1px var(--hairline-strong), var(--shadow-leaf)'
                     }}
                   >
                     {/* Subtle spine stripe */}
@@ -212,88 +228,76 @@ export function WalletDeck() {
                       style={{ backgroundColor: isActive ? 'var(--accent-seal)' : accent }}
                     />
 
-                    <div className="mb-3 flex items-center justify-between gap-2 pl-2">
-                      <div className="min-w-0 flex-1">
-                        {renamingDeskId === desk.id ? (
-                          <div
-                            className="flex items-center gap-1.5"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <input
-                              autoFocus
-                              value={renameDraft}
-                              onChange={(e) => setRenameDraft(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  void renameDesk(desk.id, renameDraft);
-                                  setRenamingDeskId(null);
-                                } else if (e.key === 'Escape') {
-                                  setRenamingDeskId(null);
-                                }
-                              }}
-                              className="min-h-[34px] min-w-0 flex-1 rounded-[8px] border border-[var(--accent-seal)] bg-sunken px-2.5 text-[14px] font-semibold text-ink focus:outline-none"
-                            />
-                            <span
-                              role="button"
-                              tabIndex={0}
-                              aria-label="保存白板名称"
-                              onClick={() => {
+                    <div className="mb-2.5 pl-2">
+                      {renamingDeskId === desk.id ? (
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            autoFocus
+                            aria-label="编辑白板名称"
+                            value={renameDraft}
+                            onChange={(e) => setRenameDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
                                 void renameDesk(desk.id, renameDraft);
                                 setRenamingDeskId(null);
-                              }}
-                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--accent-seal)] text-[var(--ink-on-seal)]"
-                            >
-                              <Check size={14} />
-                            </span>
+                              } else if (e.key === 'Escape') {
+                                setRenamingDeskId(null);
+                              }
+                            }}
+                            className="min-h-[44px] min-w-0 flex-1 rounded-[8px] border border-[var(--accent-seal)] bg-sunken px-2.5 text-[14px] font-semibold text-ink focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            aria-label="保存白板名称"
+                            onClick={() => {
+                              void renameDesk(desk.id, renameDraft);
+                              setRenamingDeskId(null);
+                            }}
+                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--accent-seal)] text-[var(--ink-on-seal)]"
+                          >
+                            <Check size={15} />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setActiveDesk(desk.id)}
+                          className="block min-h-[44px] w-full text-left"
+                        >
+                          <div className="truncate text-[16px] font-semibold tracking-tight text-ink">
+                            {desk.title}
                           </div>
-                        ) : (
-                          <>
-                            <div className="truncate text-[16px] font-semibold tracking-tight text-ink">
-                              {desk.title}
-                            </div>
-                            <div className="mt-0.5 text-[12px] text-ink-muted">
+                          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[12px] text-ink-muted">
+                            <span className="cure-tabular">
                               {dPlaces.length} 张卡片 · {dFolios.length} 个分组
-                            </div>
-                          </>
-                        )}
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1">
-                        <span
-                          role="button"
-                          tabIndex={0}
+                            </span>
+                            {isActive && (
+                              <span className="rounded-full bg-[var(--accent-seal-soft)] px-2 py-0.5 text-[12px] font-medium text-[var(--accent-seal)]">
+                                当前
+                              </span>
+                            )}
+                          </div>
+                        </button>
+                      )}
+
+                      <div className="mt-2 flex items-center gap-1.5">
+                        <button
+                          type="button"
                           aria-label={`重命名「${desk.title}」`}
-                          onClick={(e) => {
-                            e.stopPropagation();
+                          onClick={() => {
                             haptic(6);
                             setRenamingDeskId(desk.id);
                             setRenameDraft(desk.title);
                           }}
-                          className="flex h-8 w-8 items-center justify-center rounded-full bg-sunken text-ink-secondary ring-1 ring-[var(--hairline)] active:scale-95"
+                          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-sunken text-ink-secondary ring-1 ring-[var(--hairline)] active:scale-95"
                         >
-                          <Pencil size={12.5} />
-                        </span>
-                        {desks.length > 1 && (
-                          <span
-                            role="button"
-                            tabIndex={0}
-                            aria-label={`删除「${desk.title}」`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              haptic(10);
-                              void deleteDesk(desk.id);
-                            }}
-                            className="flex h-8 w-8 items-center justify-center rounded-full bg-sunken text-ink-muted ring-1 ring-[var(--hairline)] active:scale-95"
-                          >
-                            <Trash2 size={12.5} />
-                          </span>
-                        )}
-                        <span
-                          role="button"
-                          tabIndex={0}
+                          <Pencil size={13.5} />
+                        </button>
+                        <button
+                          type="button"
                           aria-label={`导出「${desk.title}」长文`}
-                          onClick={(e) => {
-                            e.stopPropagation();
+                          onClick={() => {
                             haptic(8);
                             void shareDeskManuscriptMarkdown({
                               desk,
@@ -308,23 +312,36 @@ export function WalletDeck() {
                               }
                             });
                           }}
-                          className="inline-flex min-h-[30px] items-center gap-1 rounded-full bg-sunken px-2.5 py-0.5 text-[12px] font-medium text-ink-secondary ring-1 ring-[var(--hairline)] active:scale-95"
+                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-sunken px-3.5 text-[12px] font-medium text-ink-secondary ring-1 ring-[var(--hairline)] active:scale-95"
                         >
-                          <Share2 size={11.5} />
+                          <Share2 size={12} />
                           <span>导出长文</span>
-                        </span>
-                        {isActive && (
-                          <span className="shrink-0 rounded-full bg-[var(--accent-seal-soft)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--accent-seal)]">
-                            当前
-                          </span>
+                        </button>
+                        {desks.length > 1 && (
+                          <button
+                            type="button"
+                            aria-label={`删除「${desk.title}」`}
+                            onClick={() => {
+                              haptic(10);
+                              void deleteDesk(desk.id);
+                            }}
+                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-sunken text-ink-muted ring-1 ring-[var(--hairline)] active:scale-95"
+                          >
+                            <Trash2 size={13.5} />
+                          </button>
                         )}
                       </div>
                     </div>
 
-                    <div className="pl-2">
+                    <button
+                      type="button"
+                      aria-label={`打开白板「${desk.title}」`}
+                      onClick={() => setActiveDesk(desk.id)}
+                      className="block w-full pl-2 text-left"
+                    >
                       <MiniConstellation folios={dFolios} placements={dPlaces} threads={dThreads} />
-                    </div>
-                  </motion.button>
+                    </button>
+                  </motion.div>
                 );
               })}
               </div>
@@ -358,13 +375,13 @@ export function WalletDeck() {
                     <button
                       type="button"
                       onClick={() => setCreatingMode('none')}
-                      className="min-h-[38px] rounded-[12px] bg-sunken px-3 text-[13px] font-medium text-ink-secondary"
+                      className="min-h-[44px] rounded-[12px] bg-sunken px-3.5 text-[13px] font-medium text-ink-secondary"
                     >
                       取消
                     </button>
                     <button
                       type="submit"
-                      className="min-h-[38px] rounded-[12px] bg-[var(--accent-seal)] px-4 text-[13.5px] font-medium text-[var(--ink-on-seal)]"
+                      className="min-h-[44px] rounded-[12px] bg-[var(--accent-seal)] px-4 text-[13.5px] font-medium text-[var(--ink-on-seal)]"
                     >
                       创建
                     </button>

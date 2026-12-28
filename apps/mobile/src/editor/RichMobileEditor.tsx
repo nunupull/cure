@@ -11,8 +11,10 @@ import {
   Bold, CheckSquare, ChevronDown, Code, Hash, Heading2, Heading3,
   Highlighter, Link2, List, ListOrdered, Quote, Redo2, Search, Undo2
 } from 'lucide-react';
-import { getMergedLeafTags, type Leaf } from '@cure/core';
+import type { Leaf } from '@cure/core';
 import { haptic } from '../utils/haptic';
+import { sharedMobileRelationCache } from '../utils/mobileRelationIndex';
+import { registerMobileNestedBackHandler } from '../utils/useAndroidBackButton';
 import { htmlToMarkdown, markdownToHtml } from './markdownCodec';
 import { MobileAcademicExtensions } from './mobileAcademicExtensions';
 import { MobileInlineAutocomplete } from './MobileInlineAutocomplete';
@@ -28,6 +30,7 @@ export interface RichMobileEditorProps {
   autoFocus?: boolean;
   compact?: boolean;
   onChangeMarkdown: (md: string) => void;
+  onLiveDraftPresence?: (hasText: boolean) => void;
   onEditorReady?: (editor: Editor | null) => void;
 }
 
@@ -38,10 +41,13 @@ export function RichMobileEditor({
   autoFocus = false,
   compact = false,
   onChangeMarkdown,
+  onLiveDraftPresence,
   onEditorReady
 }: RichMobileEditorProps) {
   const onChangeRef = useRef(onChangeMarkdown);
   onChangeRef.current = onChangeMarkdown;
+  const onPresenceRef = useRef(onLiveDraftPresence);
+  onPresenceRef.current = onLiveDraftPresence;
   const loadedKeyRef = useRef<string>('');
 
   const extensions = useMemo(
@@ -76,7 +82,9 @@ export function RichMobileEditor({
   const initialHtml = useMemo(() => markdownToHtml(initialMarkdown), [resetKey]);
 
   const handleUpdate = useCallback(({ editor: ed }: { editor: Editor }) => {
-    if (!ed.isDestroyed && !ed.view?.composing) {
+    if (ed.isDestroyed) return;
+    onPresenceRef.current?.(Boolean((ed.view?.dom?.textContent ?? '').trim()));
+    if (!ed.view?.composing) {
       onChangeRef.current(htmlToMarkdown(ed.getHTML()));
     }
   }, []);
@@ -89,18 +97,31 @@ export function RichMobileEditor({
     onUpdate: handleUpdate
   });
 
-  // Flush Markdown serialization cleanly once CJK Pinyin IME composition commits
+  // Flush Markdown serialization cleanly once CJK Pinyin IME composition commits, and notify live pre-edit presence
   useEffect(() => {
     if (!isLiveEditor(editor)) return;
     const dom = editor.view?.dom;
     if (!dom) return;
-    const onCompEnd = () => {
+    const onLiveInput = () => {
       if (isLiveEditor(editor)) {
-        onChangeRef.current(htmlToMarkdown(editor.getHTML()));
+        onPresenceRef.current?.(Boolean((dom.textContent ?? '').trim()));
       }
     };
+    const onCompEnd = () => {
+      if (isLiveEditor(editor)) {
+        const md = htmlToMarkdown(editor.getHTML());
+        onPresenceRef.current?.(Boolean(md.trim()));
+        onChangeRef.current(md);
+      }
+    };
+    dom.addEventListener('input', onLiveInput);
+    dom.addEventListener('compositionupdate', onLiveInput);
     dom.addEventListener('compositionend', onCompEnd);
-    return () => dom.removeEventListener('compositionend', onCompEnd);
+    return () => {
+      dom.removeEventListener('input', onLiveInput);
+      dom.removeEventListener('compositionupdate', onLiveInput);
+      dom.removeEventListener('compositionend', onCompEnd);
+    };
   }, [editor]);
 
   useEffect(() => {
@@ -162,27 +183,27 @@ export function MobileFormatBar({
     };
   }, [liveEditor]);
 
+  useEffect(() => {
+    if (tray === 'none') return;
+    return registerMobileNestedBackHandler(() => {
+      setTray('none');
+      return true;
+    });
+  }, [tray]);
+
   const linkCandidates = useMemo(() => {
+    if (tray !== 'link') return [];
     const q = query.trim().toLowerCase();
     return leaves
-      .filter((l) => l.id !== currentLeafId && l.title.trim().length > 0)
+      .filter((l) => l.deletedAtHlc === null && l.id !== currentLeafId && l.title.trim().length > 0)
       .filter((l) => !q || l.title.toLowerCase().includes(q))
       .slice(0, 14);
-  }, [leaves, currentLeafId, query]);
+  }, [tray, leaves, currentLeafId, query]);
 
-  const existingTags = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const l of leaves) {
-      if (l.deletedAtHlc !== null) continue;
-      for (const t of getMergedLeafTags(l)) {
-        counts.set(t, (counts.get(t) ?? 0) + 1);
-      }
-    }
-    return [...counts.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .map(([tag]) => tag)
-      .slice(0, 18);
-  }, [leaves]);
+  const existingTags = useMemo(
+    () => (tray === 'tag' ? sharedMobileRelationCache.sync(leaves).topTags.slice(0, 18) : []),
+    [tray, leaves]
+  );
 
   const keepFocus = (e: React.MouseEvent | React.PointerEvent) => {
     e.preventDefault();
@@ -286,9 +307,10 @@ export function MobileFormatBar({
                       <button
                         key={l.id}
                         type="button"
+                        onPointerDown={keepFocus}
                         onMouseDown={keepFocus}
                         onClick={() => insertWikilink(l.title)}
-                        className="shrink-0 rounded-full bg-[var(--accent-indigo-soft)] px-3 py-1 text-[12.5px] font-medium text-[var(--accent-indigo)] active:scale-95"
+                        className="min-h-[44px] shrink-0 rounded-full bg-[var(--accent-indigo-soft)] px-3.5 text-[12.5px] font-medium text-[var(--accent-indigo)] active:scale-95"
                       >
                         {l.title}
                       </button>
@@ -315,7 +337,7 @@ export function MobileFormatBar({
                   {newTag.trim() && (
                     <button
                       type="submit"
-                      className="rounded-full bg-[var(--accent-seal)] px-2.5 py-0.5 text-[12px] font-semibold text-[var(--ink-on-seal)]"
+                      className="min-h-[44px] rounded-full bg-[var(--accent-seal)] px-3.5 text-[12px] font-semibold text-[var(--ink-on-seal)]"
                     >
                       添加
                     </button>
@@ -327,9 +349,10 @@ export function MobileFormatBar({
                       <button
                         key={t}
                         type="button"
+                        onPointerDown={keepFocus}
                         onMouseDown={keepFocus}
                         onClick={() => insertTag(t)}
-                        className="shrink-0 rounded-full bg-sunken px-2.5 py-1 text-[12px] text-ink-secondary ring-1 ring-[var(--hairline)] active:scale-95"
+                        className="min-h-[44px] shrink-0 rounded-full bg-sunken px-3 text-[12px] text-ink-secondary ring-1 ring-[var(--hairline)] active:scale-95"
                       >
                         #{t}
                       </button>
@@ -353,9 +376,10 @@ export function MobileFormatBar({
                 type="button"
                 aria-label={b.label}
                 aria-pressed={b.active}
+                onPointerDown={keepFocus}
                 onMouseDown={keepFocus}
                 onClick={() => runCmd(b.run)}
-                className="flex h-9 shrink-0 items-center justify-center gap-1 rounded-[10px] px-2.5 text-[12.5px] font-medium transition-colors"
+                className="flex h-11 min-w-[44px] shrink-0 items-center justify-center gap-1 rounded-[10px] px-2.5 text-[12.5px] font-medium transition-colors"
                 style={{
                   backgroundColor: b.active ? 'var(--accent-seal-soft)' : 'transparent',
                   color: b.active ? 'var(--accent-seal)' : 'var(--ink-secondary)'
@@ -375,12 +399,13 @@ export function MobileFormatBar({
                 type="button"
                 aria-label="关联卡片"
                 aria-pressed={tray === 'link'}
+                onPointerDown={keepFocus}
                 onMouseDown={keepFocus}
                 onClick={() => {
                   haptic(6);
                   setTray((prev) => (prev === 'link' ? 'none' : 'link'));
                 }}
-                className="flex h-9 shrink-0 items-center gap-1 rounded-[10px] px-2.5 text-[12.5px] font-medium transition-colors"
+                className="flex h-11 shrink-0 items-center gap-1 rounded-[10px] px-2.5 text-[12.5px] font-medium transition-colors"
                 style={{
                   backgroundColor: tray === 'link' ? 'var(--accent-indigo-soft)' : 'transparent',
                   color: tray === 'link' ? 'var(--accent-indigo)' : 'var(--ink-secondary)'
@@ -394,12 +419,13 @@ export function MobileFormatBar({
                 type="button"
                 aria-label="插入标签"
                 aria-pressed={tray === 'tag'}
+                onPointerDown={keepFocus}
                 onMouseDown={keepFocus}
                 onClick={() => {
                   haptic(6);
                   setTray((prev) => (prev === 'tag' ? 'none' : 'tag'));
                 }}
-                className="flex h-9 shrink-0 items-center gap-1 rounded-[10px] px-2.5 text-[12.5px] font-medium transition-colors"
+                className="flex h-11 shrink-0 items-center gap-1 rounded-[10px] px-2.5 text-[12.5px] font-medium transition-colors"
                 style={{
                   backgroundColor: tray === 'tag' ? 'var(--accent-seal-soft)' : 'transparent',
                   color: tray === 'tag' ? 'var(--accent-seal)' : 'var(--ink-secondary)'
@@ -415,9 +441,10 @@ export function MobileFormatBar({
                 type="button"
                 aria-label="撤销"
                 disabled={!canUndo}
+                onPointerDown={keepFocus}
                 onMouseDown={keepFocus}
                 onClick={() => runCmd((ed) => ed.chain().focus().undo().run())}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] text-ink-secondary disabled:opacity-30"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] text-ink-secondary disabled:opacity-30"
               >
                 <Undo2 size={16} />
               </button>
@@ -425,9 +452,10 @@ export function MobileFormatBar({
                 type="button"
                 aria-label="重做"
                 disabled={!canRedo}
+                onPointerDown={keepFocus}
                 onMouseDown={keepFocus}
                 onClick={() => runCmd((ed) => ed.chain().focus().redo().run())}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] text-ink-secondary disabled:opacity-30"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] text-ink-secondary disabled:opacity-30"
               >
                 <Redo2 size={16} />
               </button>
@@ -443,7 +471,7 @@ export function MobileFormatBar({
               liveEditor?.commands.blur();
               onDismissKeyboard();
             }}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border-l border-[var(--hairline)] pl-1 text-ink-muted"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] border-l border-[var(--hairline)] pl-1 text-ink-muted"
           >
             <ChevronDown size={18} />
           </button>

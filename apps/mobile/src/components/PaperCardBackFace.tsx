@@ -65,7 +65,6 @@ export function PaperCardBackFace({
   onMoveFolio,
   onDelete
 }: PaperCardBackFaceProps) {
-  const allLeaves = useMobileStore((s) => s.leaves);
   const desks = useMobileStore((s) => s.desks);
   const updateLeaf = useMobileStore((s) => s.updateLeaf);
   const movePlacementToDesk = useMobileStore((s) => s.movePlacementToDesk);
@@ -77,7 +76,7 @@ export function PaperCardBackFace({
 
   const handleShareText = async () => {
     haptic(8);
-    const res = await shareCardMarkdown(leaf, allLeaves);
+    const res = await shareCardMarkdown(leaf, useMobileStore.getState().leaves);
     if (res.mode === 'clipboard' && res.ok) {
       showBanner({ message: '卡片内容已复制到剪贴板' });
     }
@@ -88,7 +87,7 @@ export function PaperCardBackFace({
     try {
       const res = await shareCardAsQuoteImage({
         leaf,
-        allLeaves,
+        allLeaves: useMobileStore.getState().leaves,
         sourceTitle: source?.title ?? null
       });
       if (res.mode === 'download' && res.ok) {
@@ -122,7 +121,7 @@ export function PaperCardBackFace({
               haptic(8);
               onFlipFront();
             }}
-            className="inline-flex min-h-[30px] items-center gap-1 rounded-[8px] bg-sunken px-2.5 py-1 text-[12px] font-medium text-ink"
+            className="inline-flex min-h-[44px] items-center gap-1 rounded-[8px] bg-sunken px-3 py-1 text-[12px] font-medium text-ink"
           >
             <RotateCw size={11.5} strokeWidth={1.65} />
             翻回正面
@@ -138,7 +137,7 @@ export function PaperCardBackFace({
               onFlipFront();
               setHistoryLeafId(leaf.id);
             }}
-            className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-[8px] bg-sunken px-2 text-[12px] font-medium text-ink-secondary ring-1 ring-[var(--hairline)] active:scale-95"
+            className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-[8px] bg-sunken px-2 text-[12px] font-medium text-ink-secondary ring-1 ring-[var(--hairline)] active:scale-95"
           >
             <History size={12.5} strokeWidth={1.65} />
             <span>历史版本</span>
@@ -146,7 +145,7 @@ export function PaperCardBackFace({
           <button
             type="button"
             onClick={() => void handleShareText()}
-            className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-[8px] bg-sunken px-2 text-[12px] font-medium text-ink-secondary ring-1 ring-[var(--hairline)] active:scale-95"
+            className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-[8px] bg-sunken px-2 text-[12px] font-medium text-ink-secondary ring-1 ring-[var(--hairline)] active:scale-95"
           >
             <Share2 size={12.5} strokeWidth={1.65} />
             <span>分享文本</span>
@@ -154,7 +153,7 @@ export function PaperCardBackFace({
           <button
             type="button"
             onClick={() => void handleShareQuoteImage()}
-            className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-[8px] bg-[var(--accent-seal-soft)] px-2 text-[12px] font-semibold text-[var(--accent-seal)] active:scale-95"
+            className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-[8px] bg-[var(--accent-seal-soft)] px-2 text-[12px] font-semibold text-[var(--accent-seal)] active:scale-95"
           >
             <ImageIcon size={12.5} strokeWidth={1.65} />
             <span>宣纸长图</span>
@@ -243,7 +242,9 @@ export function PaperCardBackFace({
                   <button
                     type="button"
                     onClick={() => {
-                      const srcLeaf = allLeaves.find((x) => x.id === m.sourceLeafId);
+                      const srcLeaf = useMobileStore
+                        .getState()
+                        .leaves.find((x) => x.id === m.sourceLeafId);
                       if (!srcLeaf) return;
                       const linked = linkUnlinkedMentionInMarkdown(
                         srcLeaf.contentMd,
@@ -256,7 +257,7 @@ export function PaperCardBackFace({
                         showBanner({ message: `已在「${m.sourceTitle}」中关联双链` });
                       }
                     }}
-                    className="inline-flex min-h-[28px] shrink-0 items-center gap-0.5 rounded-full bg-[var(--accent-indigo-soft)] px-2.5 text-[12px] font-semibold text-[var(--accent-indigo)]"
+                    className="inline-flex min-h-[44px] shrink-0 items-center gap-0.5 rounded-full bg-[var(--accent-indigo-soft)] px-3 text-[12px] font-semibold text-[var(--accent-indigo)]"
                   >
                     <Plus size={11.5} />
                     <span>关联双链</span>
@@ -282,7 +283,7 @@ export function PaperCardBackFace({
                     onUpdateRole(opt.id);
                     onFlipFront();
                   }}
-                  className="flex items-center justify-center gap-1 rounded-[8px] py-1.5 text-[12px] font-medium ring-1 transition-colors"
+                  className="flex min-h-[44px] items-center justify-center gap-1 rounded-[8px] py-1.5 text-[12px] font-medium ring-1 transition-colors"
                   style={{
                     backgroundColor: active ? 'var(--accent-seal-soft)' : 'var(--surface-sunken)',
                     color: active ? 'var(--accent-seal)' : 'var(--ink-secondary)',
@@ -363,7 +364,7 @@ export function PaperCardBackFace({
             onFlipFront();
             onAddAside();
           }}
-          className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--accent-indigo)]"
+          className="inline-flex min-h-[44px] items-center gap-1 px-1 text-[12px] font-medium text-[var(--accent-indigo)]"
         >
           <MessageSquarePlus size={13} />
           挂一条旁注
@@ -371,7 +372,7 @@ export function PaperCardBackFace({
         <button
           type="button"
           onClick={onDelete}
-          className="inline-flex items-center gap-1 text-[12px] text-[var(--sem-danger)]"
+          className="inline-flex min-h-[44px] items-center gap-1 px-1 text-[12px] text-[var(--sem-danger)]"
         >
           <Trash2 size={13} />
           移出白板

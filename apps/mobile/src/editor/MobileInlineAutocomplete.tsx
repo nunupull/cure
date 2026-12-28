@@ -1,7 +1,7 @@
 /**
- * Touch-friendly keyboard-docked `[[` / `![[` (Card & `#小节`), `#` (`#父/子` tags),
- * and 3-stage `@` / `[@` / `[...; @` (`@citekey` bibliography) inline autocomplete strip
- * for `RichMobileEditor`, with CJK Pinyin IME `composing` guard.
+ * Touch-friendly keyboard-docked `[[` / `![[` / `【【` (Card & `#小节`), `#` / `＃` (`#父/子` tags),
+ * and 3-stage `@` / `[@` / `[...; @` / `＠` (`@citekey` bibliography) inline autocomplete strip
+ * for `RichMobileEditor`, with CJK Pinyin IME `composing` & `onPointerDown` focus-retention guard.
  */
 
 import { useEffect, useMemo, useState } from 'react';
@@ -9,15 +9,12 @@ import type { Editor } from '@tiptap/react';
 import { BookOpen, Hash, Link2 } from 'lucide-react';
 import {
   buildSourceBibliographyIndex,
-  buildTagHierarchy,
-  extractMarkdownHeadings,
-  flattenTagHierarchy,
-  getMergedLeafTags,
   type Leaf,
   type Source
 } from '@cure/core';
 import { useMobileStore } from '../store/mobileStore';
 import { haptic } from '../utils/haptic';
+import { sharedMobileRelationCache } from '../utils/mobileRelationIndex';
 
 export type InlineTriggerMatch =
   | {
@@ -46,21 +43,22 @@ export function detectInlineEditorTrigger(
   textBeforeCursor: string,
   cursorPos: number
 ): InlineTriggerMatch | null {
-  // 1. `![[query` or `[[query` (not closed by `]]` yet)
-  const wikiMatch = /(!?)\[\[([^[\]\n]{0,48})$/.exec(textBeforeCursor);
+  // 1. `![[query`, `[[query`, `！【【query`, or `【【query` (not closed by `]]` / `】】` yet)
+  const wikiMatch = /([!！]?)(?:\[\[|【【)([^[\]【】\n]{0,48})$/u.exec(textBeforeCursor);
   if (wikiMatch) {
     const full = wikiMatch[0]!;
+    const bang = wikiMatch[1] ?? '';
     return {
       kind: 'wikilink',
-      embed: wikiMatch[1] === '!',
-      query: wikiMatch[2] ?? '',
+      embed: bang === '!' || bang === '！',
+      query: (wikiMatch[2] ?? '').replace(/'/g, ''),
       from: cursorPos - full.length,
       to: cursorPos
     };
   }
 
-  // 2. 3-stage `@citekey` trigger (handles Chinese prose without space, bracketed `[@`, multi-cite `[...; @`, and rejects emails)
-  const multiCite = /\[[^[\]\n]*[;；][ \t]*(@([A-Za-z0-9_.:-\u4e00-\u9fff]{0,48}))$/u.exec(
+  // 2. 3-stage `@citekey` / `＠citekey` trigger (handles Chinese prose, `[@` / `【＠`, multi-cite, and Pinyin `'`)
+  const multiCite = /[[【][^[\]【】\n]*[;；][ \t]*([@＠]([A-Za-z0-9_.:'\-\u4e00-\u9fff]{0,48}))$/u.exec(
     textBeforeCursor
   );
   if (multiCite) {
@@ -69,24 +67,26 @@ export function detectInlineEditorTrigger(
       kind: 'citation',
       inCluster: true,
       hasLeadingBracket: false,
-      query: multiCite[2] ?? '',
+      query: (multiCite[2] ?? '').replace(/'/g, ''),
       from: cursorPos - tok.length,
       to: cursorPos
     };
   }
-  const bracketCite = /(?<!\[)(\[@([A-Za-z0-9_.:-\u4e00-\u9fff]{0,48}))$/u.exec(textBeforeCursor);
+  const bracketCite = /(?<![[【])([[【][@＠]([A-Za-z0-9_.:'\-\u4e00-\u9fff]{0,48}))$/u.exec(
+    textBeforeCursor
+  );
   if (bracketCite) {
     const tok = bracketCite[1]!;
     return {
       kind: 'citation',
       inCluster: false,
       hasLeadingBracket: true,
-      query: bracketCite[2] ?? '',
+      query: (bracketCite[2] ?? '').replace(/'/g, ''),
       from: cursorPos - tok.length,
       to: cursorPos
     };
   }
-  const bareCite = /(?<![A-Za-z0-9._%+\-\[])(@([A-Za-z0-9_.:-\u4e00-\u9fff]{0,48}))$/u.exec(
+  const bareCite = /(?<![A-Za-z0-9._%+\-[【])([@＠]([A-Za-z0-9_.:'\-\u4e00-\u9fff]{0,48}))$/u.exec(
     textBeforeCursor
   );
   if (bareCite) {
@@ -95,24 +95,24 @@ export function detectInlineEditorTrigger(
       kind: 'citation',
       inCluster: false,
       hasLeadingBracket: false,
-      query: bareCite[2] ?? '',
+      query: (bareCite[2] ?? '').replace(/'/g, ''),
       from: cursorPos - tok.length,
       to: cursorPos
     };
   }
 
-  // 3. `#tag` / `#父/子` (never ATX `# ` heading at column 0)
-  const tagMatch = /(?:^|[\s(（[【，。；：])#([\p{L}\p{N}_\-\/\u4e00-\u9fff]{0,40})$/u.exec(
+  // 3. `#tag` / `＃父/子` (never ATX `# ` heading at column 0)
+  const tagMatch = /(?:^|[\s(（[【，。；：])[#＃]([\p{L}\p{N}_'\-\/\u4e00-\u9fff]{0,40})$/u.exec(
     textBeforeCursor
   );
   if (tagMatch) {
-    const rawQuery = tagMatch[1] ?? '';
-    const hashLen = rawQuery.length + 1;
+    const rawMatched = tagMatch[1] ?? '';
+    const hashLen = rawMatched.length + 1;
     const isAtLineStart = cursorPos - hashLen <= 1 || textBeforeCursor.length === hashLen;
-    if (isAtLineStart && rawQuery.length === 0) return null;
+    if (isAtLineStart && rawMatched.length === 0) return null;
     return {
       kind: 'tag',
-      query: rawQuery,
+      query: rawMatched.replace(/'/g, ''),
       from: cursorPos - hashLen,
       to: cursorPos
     };
@@ -120,6 +120,10 @@ export function detectInlineEditorTrigger(
 
   return null;
 }
+
+const preventChipBlur = (e: React.PointerEvent | React.MouseEvent) => {
+  e.preventDefault();
+};
 
 export function MobileInlineAutocomplete({
   editor,
@@ -142,10 +146,11 @@ export function MobileInlineAutocomplete({
       return;
     }
     const updateTrigger = () => {
-      if (editor.isDestroyed || editor.view?.composing || !editor.isFocused) {
-        if (editor.isDestroyed || !editor.isFocused) setTrigger(null);
+      if (editor.isDestroyed || !editor.isFocused) {
+        setTrigger(null);
         return;
       }
+      if (editor.view?.composing) return;
       const { selection } = editor.state;
       if (!selection.empty) {
         setTrigger(null);
@@ -177,11 +182,16 @@ export function MobileInlineAutocomplete({
     };
   }, [editor]);
 
+  const relationSnap = useMemo(
+    () => (trigger ? sharedMobileRelationCache.sync(leaves) : null),
+    [trigger, leaves]
+  );
+
   const wikiSuggestions = useMemo(() => {
-    if (!trigger || trigger.kind !== 'wikilink') return [];
+    if (!trigger || trigger.kind !== 'wikilink' || !relationSnap) return [];
     const q = trigger.query.trim().toLowerCase();
-    const hasHash = q.includes('#');
-    const [titleFilter, secFilter] = hasHash ? q.split('#', 2) : [q, ''];
+    const hasHash = q.includes('#') || q.includes('＃');
+    const [titleFilter, secFilter] = hasHash ? q.split(/[#＃]/, 2) : [q, ''];
     const out: Array<{ key: string; target: string; label: string }> = [];
 
     for (const l of leaves) {
@@ -191,7 +201,7 @@ export function MobileInlineAutocomplete({
       if (titleFilter && !title.toLowerCase().includes(titleFilter)) continue;
       if (!hasHash) out.push({ key: l.id, target: title, label: title });
       if (hasHash || (q.length >= 2 && out.length < 10)) {
-        for (const h of extractMarkdownHeadings(l.contentMd, 3)) {
+        for (const h of relationSnap.getHeadings(l)) {
           if (h.text === title) continue;
           if (secFilter && !h.text.toLowerCase().includes(secFilter)) continue;
           const target = `${title}#${h.text}`;
@@ -202,16 +212,15 @@ export function MobileInlineAutocomplete({
       if (out.length >= 14) break;
     }
     return out;
-  }, [trigger, leaves, currentLeafId]);
+  }, [trigger, leaves, currentLeafId, relationSnap]);
 
   const tagSuggestions = useMemo(() => {
-    if (!trigger || trigger.kind !== 'tag') return [];
+    if (!trigger || trigger.kind !== 'tag' || !relationSnap) return [];
     const q = trigger.query.trim().toLowerCase();
-    const lists = leaves.filter((l) => l.deletedAtHlc === null).map((l) => getMergedLeafTags(l));
-    return flattenTagHierarchy(buildTagHierarchy(lists))
+    return relationSnap.flatTagNodes
       .filter((n) => !q || n.tag.toLowerCase().includes(q))
       .slice(0, 14);
-  }, [trigger, leaves]);
+  }, [trigger, relationSnap]);
 
   const citationSuggestions = useMemo(() => {
     if (!trigger || trigger.kind !== 'citation') return [];
@@ -244,10 +253,10 @@ export function MobileInlineAutocomplete({
     let endPos = trigger.to;
     if (trigger.kind === 'wikilink') {
       const after = doc.textBetween(trigger.to, Math.min(doc.content.size, trigger.to + 2), '');
-      if (after === ']]') endPos += 2;
+      if (after === ']]' || after === '】】') endPos += 2;
     } else if (trigger.kind === 'citation' && trigger.hasLeadingBracket) {
       const after = doc.textBetween(trigger.to, Math.min(doc.content.size, trigger.to + 1), '');
-      if (after === ']') endPos += 1;
+      if (after === ']' || after === '】') endPos += 1;
     }
     editor.chain().focus().insertContentAt({ from: trigger.from, to: endPos }, replacement).run();
     setTrigger(null);
@@ -255,8 +264,10 @@ export function MobileInlineAutocomplete({
 
   return (
     <div
+      role="listbox"
+      aria-label="快捷补全建议"
       style={{ backgroundColor: 'var(--surface-elevated)' }}
-      className="cure-no-scrollbar flex items-center gap-1.5 overflow-x-auto border-t border-[var(--hairline)] px-3 py-2"
+      className="cure-no-scrollbar flex items-center gap-1.5 overflow-x-auto border-t border-[var(--hairline)] px-3 py-1.5"
     >
       {trigger.kind === 'wikilink' ? (
         <>
@@ -268,11 +279,13 @@ export function MobileInlineAutocomplete({
             <button
               key={item.key}
               type="button"
-              onMouseDown={(e) => e.preventDefault()}
+              role="option"
+              onPointerDown={preventChipBlur}
+              onMouseDown={preventChipBlur}
               onClick={() =>
                 applyReplacement(trigger.embed ? `![[${item.target}]] ` : `[[${item.target}]] `)
               }
-              className="min-h-[32px] shrink-0 rounded-full bg-[var(--accent-indigo-soft)] px-3 text-[12.5px] font-medium whitespace-nowrap text-[var(--accent-indigo)] active:scale-95"
+              className="min-h-[44px] shrink-0 rounded-full bg-[var(--accent-indigo-soft)] px-3.5 text-[12.5px] font-medium whitespace-nowrap text-[var(--accent-indigo)] active:scale-95"
             >
               {item.label}
             </button>
@@ -288,11 +301,13 @@ export function MobileInlineAutocomplete({
             <button
               key={c.citekey}
               type="button"
-              onMouseDown={(e) => e.preventDefault()}
+              role="option"
+              onPointerDown={preventChipBlur}
+              onMouseDown={preventChipBlur}
               onClick={() =>
                 applyReplacement(trigger.inCluster ? `@${c.citekey}` : `[@${c.citekey}]`)
               }
-              className="min-h-[32px] shrink-0 rounded-full bg-[var(--accent-indigo-soft)] px-3 text-[12.5px] font-medium whitespace-nowrap text-[var(--accent-indigo)] active:scale-95"
+              className="min-h-[44px] shrink-0 rounded-full bg-[var(--accent-indigo-soft)] px-3.5 text-[12.5px] font-medium whitespace-nowrap text-[var(--accent-indigo)] active:scale-95"
             >
               {c.label}
             </button>
@@ -307,9 +322,11 @@ export function MobileInlineAutocomplete({
           {trigger.query.trim() && !tagSuggestions.some((t) => t.tag === trigger.query.trim()) && (
             <button
               type="button"
-              onMouseDown={(e) => e.preventDefault()}
+              role="option"
+              onPointerDown={preventChipBlur}
+              onMouseDown={preventChipBlur}
               onClick={() => applyReplacement(`#${trigger.query.trim()} `)}
-              className="min-h-[32px] shrink-0 rounded-full bg-[var(--accent-seal-soft)] px-3 text-[12.5px] font-semibold whitespace-nowrap text-[var(--accent-seal)]"
+              className="min-h-[44px] shrink-0 rounded-full bg-[var(--accent-seal-soft)] px-3.5 text-[12.5px] font-semibold whitespace-nowrap text-[var(--accent-seal)]"
             >
               新建 #{trigger.query.trim()}
             </button>
@@ -318,9 +335,11 @@ export function MobileInlineAutocomplete({
             <button
               key={node.tag}
               type="button"
-              onMouseDown={(e) => e.preventDefault()}
+              role="option"
+              onPointerDown={preventChipBlur}
+              onMouseDown={preventChipBlur}
               onClick={() => applyReplacement(`#${node.tag} `)}
-              className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-full bg-sunken px-3 text-[12.5px] font-medium whitespace-nowrap text-ink-secondary ring-1 ring-[var(--hairline)] active:scale-95"
+              className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-full bg-sunken px-3.5 text-[12.5px] font-medium whitespace-nowrap text-ink-secondary ring-1 ring-[var(--hairline)] active:scale-95"
             >
               <span>#{node.tag}</span>
               <span className="cure-tabular text-[12px] text-ink-faint">{node.totalCount}</span>

@@ -141,6 +141,9 @@ export function JournalSheet() {
     <AnimatePresence>
       {open && (
         <motion.div
+          role="dialog"
+          aria-modal="true"
+          aria-label="每日日记"
           initial={{ y: '100%' }}
           animate={{ y: 0 }}
           exit={{ y: '100%' }}
@@ -152,7 +155,7 @@ export function JournalSheet() {
           className="cure-safe-top cure-safe-bottom fixed inset-x-0 top-0 bottom-0 z-50 flex flex-col"
         >
           {/* Journal Topbar */}
-          <div className="flex shrink-0 items-center justify-between border-b border-[var(--hairline)] px-4 py-3">
+          <div className="flex shrink-0 items-center justify-between border-b border-[var(--hairline)] px-4 py-2">
             <div className="flex items-center gap-1.5">
               <CalendarDays size={16} style={{ color: 'var(--accent-seal)' }} />
               <span className="text-[14.5px] font-semibold text-ink">日记</span>
@@ -168,7 +171,7 @@ export function JournalSheet() {
                 type="button"
                 aria-label="前一天"
                 onClick={() => void switchDate(-1)}
-                className="flex h-8 w-8 items-center justify-center rounded-full bg-sunken text-ink-secondary"
+                className="flex h-11 w-11 items-center justify-center rounded-full bg-sunken text-ink-secondary"
               >
                 <ChevronLeft size={16} />
               </button>
@@ -180,7 +183,7 @@ export function JournalSheet() {
                     setDateIso(today);
                   }
                 }}
-                className="rounded-full bg-sunken px-2.5 py-1 text-[12px] font-medium text-ink"
+                className="min-h-[44px] rounded-full bg-sunken px-3 text-[12px] font-medium text-ink"
               >
                 {formatDateHeading(dateIso)}
               </button>
@@ -188,7 +191,7 @@ export function JournalSheet() {
                 type="button"
                 aria-label="后一天"
                 onClick={() => void switchDate(1)}
-                className="flex h-8 w-8 items-center justify-center rounded-full bg-sunken text-ink-secondary"
+                className="flex h-11 w-11 items-center justify-center rounded-full bg-sunken text-ink-secondary"
               >
                 <ChevronRight size={16} />
               </button>
@@ -196,7 +199,7 @@ export function JournalSheet() {
                 type="button"
                 aria-label="关闭日记"
                 onClick={() => void handleClose()}
-                className="ml-1 flex h-8 w-8 items-center justify-center rounded-full bg-sunken text-ink-muted"
+                className="ml-1 flex h-11 w-11 items-center justify-center rounded-full bg-sunken text-ink-muted"
               >
                 <X size={15} />
               </button>

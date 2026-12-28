@@ -91,16 +91,20 @@ export const mobileProtocolWebDavRunner: MobileWebDavSyncRunner = {
     }
 
     // Upload local cached blobs not yet pushed to this WebDAV target & download missing referenced blobs
+    // Fast-path checks lightweight `STORE_BLOB_META` first (`0` PDF `Uint8Array` reads when already synced!)
     let failedBlobs = 0;
     const referenced = collectVaultReferencedBlobs(working);
     for (const [blobId, info] of referenced) {
       if (!/^[0-9a-f]{64}$/i.test(blobId)) continue;
       try {
-        const localRec = await offlineVaultCache.getBlob(blobId);
-        if (localRec) {
-          if (!(localRec.uploadedTargets ?? []).includes(session.syncTargetKey)) {
-            await client.uploadBlob(blobId, localRec.bytes);
-            await offlineVaultCache.markBlobUploaded(blobId, session.syncTargetKey);
+        const localMeta = await offlineVaultCache.getBlobMeta(blobId);
+        if (localMeta) {
+          if (!(localMeta.uploadedTargets ?? []).includes(session.syncTargetKey)) {
+            const localRec = await offlineVaultCache.getBlob(blobId);
+            if (localRec) {
+              await client.uploadBlob(blobId, localRec.bytes);
+              await offlineVaultCache.markBlobUploaded(blobId, session.syncTargetKey);
+            }
           }
         } else {
           const remoteBytes = await client.downloadBlob(blobId);

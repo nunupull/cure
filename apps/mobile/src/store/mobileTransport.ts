@@ -478,6 +478,7 @@ export interface MobileState {
 
 export interface MobileCachedSyncMeta {
   fieldClocks?: Record<string, string>;
+  tombstones?: Record<string, string>;
   stagedFields?: Record<string, Record<string, unknown>>;
   yjsByLeaf: Record<string, string[]>;
   lastPulledSeq: number;
@@ -645,6 +646,7 @@ export function buildVaultRecord(s: MobileState, meta: MobileCachedSyncMeta): Ca
     annotations: s.annotations,
     blobs: s.blobs,
     fieldClocks: meta.fieldClocks,
+    tombstones: meta.tombstones,
     stagedFields: meta.stagedFields,
     yjsByLeaf: meta.yjsByLeaf,
     lastPulledSeq: meta.lastPulledSeq,
@@ -656,23 +658,17 @@ export function buildVaultRecord(s: MobileState, meta: MobileCachedSyncMeta): Ca
 }
 
 export async function enqueueCloudOutboxOps(ops: SyncOpEnvelope[]): Promise<number> {
-  const existing = await offlineVaultCache.loadCloudOutbox();
-  const next = [...existing, ...ops];
-  await offlineVaultCache.saveCloudOutbox(next);
+  const next = await offlineVaultCache.appendCloudOutbox(ops);
   return next.length;
 }
 
 export async function enqueueWebDavOutboxOps(ops: SyncOpEnvelope[]): Promise<number> {
-  const existing = await offlineVaultCache.loadWebDavOutbox();
-  const next = [...existing, ...ops];
-  await offlineVaultCache.saveWebDavOutbox(next);
+  const next = await offlineVaultCache.appendWebDavOutbox(ops);
   return next.length;
 }
 
 export async function enqueueS3OutboxOps(ops: SyncOpEnvelope[]): Promise<number> {
-  const existing = await offlineVaultCache.loadS3Outbox();
-  const next = [...existing, ...ops];
-  await offlineVaultCache.saveS3Outbox(next);
+  const next = await offlineVaultCache.appendS3Outbox(ops);
   return next.length;
 }
 

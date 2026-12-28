@@ -122,6 +122,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
   const applyVaultRecord = (rec: CachedVaultRecord) => {
     cachedMeta = {
       fieldClocks: rec.fieldClocks,
+      tombstones: rec.tombstones,
       stagedFields: rec.stagedFields,
       yjsByLeaf: rec.yjsByLeaf ?? {},
       lastPulledSeq: rec.lastPulledSeq ?? 0,

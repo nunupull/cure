@@ -112,6 +112,9 @@ export function MobileHistorySheet() {
     <AnimatePresence>
       {leaf && (
         <motion.div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`历史版本 · ${leaf.title || '未命名卡片'}`}
           initial={{ y: '100%' }}
           animate={{ y: 0 }}
           exit={{ y: '100%' }}
@@ -204,8 +207,9 @@ export function MobileHistorySheet() {
                 <div className="flex rounded-full bg-sunken p-0.5 ring-1 ring-[var(--hairline)]">
                   <button
                     type="button"
+                    aria-pressed={viewMode === 'diff'}
                     onClick={() => setViewMode('diff')}
-                    className="min-h-[32px] rounded-full px-3 text-[12px] font-medium"
+                    className="min-h-[44px] rounded-full px-3.5 text-[12px] font-medium"
                     style={{
                       backgroundColor: viewMode === 'diff' ? 'var(--surface-paper)' : 'transparent',
                       color: viewMode === 'diff' ? 'var(--ink-primary)' : 'var(--ink-muted)'
@@ -215,8 +219,9 @@ export function MobileHistorySheet() {
                   </button>
                   <button
                     type="button"
+                    aria-pressed={viewMode === 'full'}
                     onClick={() => setViewMode('full')}
-                    className="min-h-[32px] rounded-full px-3 text-[12px] font-medium"
+                    className="min-h-[44px] rounded-full px-3.5 text-[12px] font-medium"
                     style={{
                       backgroundColor: viewMode === 'full' ? 'var(--surface-paper)' : 'transparent',
                       color: viewMode === 'full' ? 'var(--ink-primary)' : 'var(--ink-muted)'

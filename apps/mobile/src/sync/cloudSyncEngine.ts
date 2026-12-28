@@ -76,6 +76,7 @@ export async function buildMobileE2eeConfig(
 }
 
 export class MobileCloudSyncClient {
+  private deviceId: string;
   private clock: HlcClock;
   private refreshPromise: Promise<CloudSyncSession | null> | null = null;
   private cachedKeyring: { cacheKey: string; keyring: VaultKeyring } | null = null;
@@ -83,7 +84,9 @@ export class MobileCloudSyncClient {
   private fetchImpl: typeof fetch;
 
   constructor(deviceId?: string, fetchImpl?: typeof fetch) {
-    this.clock = new HlcClock(deviceId ?? `mob-${safeRandomUUID().slice(0, 8)}`);
+    const resolvedId = deviceId ?? `mob-${safeRandomUUID().slice(0, 8)}`;
+    this.deviceId = resolvedId;
+    this.clock = new HlcClock(resolvedId);
     this.fetchImpl = fetchImpl ?? ((...args) => mobileFetch(...args));
   }
 
@@ -139,6 +142,22 @@ export class MobileCloudSyncClient {
       nonce: null,
       payload: b64Delta
     };
+  }
+
+  reapplyLocalOutbox(
+    vault: CachedVaultRecord,
+    localOps: ReadonlyArray<SyncOpEnvelope>
+  ): CachedVaultRecord {
+    if (localOps.length === 0) return vault;
+    const baseSeq = vault.lastPulledSeq ?? 0;
+    const seqOps: SequencedOp[] = localOps.map((op, idx) => ({
+      ...op,
+      seq: baseSeq,
+      deviceId: this.deviceId,
+      serverTime: Date.now() + idx
+    }));
+    const merged = materializeSyncOps(vault, seqOps, { isLocalOutbox: true });
+    return { ...merged, lastPulledSeq: baseSeq };
   }
 
   async testConnection(
@@ -382,6 +401,7 @@ export class MobileCloudSyncClient {
     let cursor = working.lastPulledSeq ?? 0;
     let totalPulled = 0;
     let hasMore = true;
+    let historyResetRetried = false;
 
     while (hasMore) {
       const { res, session: next } = await this.authedFetch(
@@ -394,7 +414,18 @@ export class MobileCloudSyncClient {
       if (!res.ok) {
         throw new Error(`拉取同步记录失败 (HTTP ${res.status})`);
       }
-      const data = (await res.json()) as PullResponse;
+      const data = (await res.json()) as PullResponse & { minRetainedSeq?: number };
+      const minRetainedSeq = typeof data.minRetainedSeq === 'number' ? data.minRetainedSeq : 0;
+      const historyGapDetected =
+        cursor > 0 &&
+        !historyResetRetried &&
+        ((minRetainedSeq > 1 && cursor + 1 < minRetainedSeq) || data.latestSeq < cursor);
+      if (historyGapDetected) {
+        historyResetRetried = true;
+        cursor = 0;
+        working = createEmptyCachedVault(session.syncTargetKey);
+        continue;
+      }
       if (data.ops.length > 0) {
         const decryptedOps = await this.decryptBatchOps(activeSession, data.ops);
         const prevCursor = cursor;

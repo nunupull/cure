@@ -1,15 +1,11 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { BookOpen, FileText, Hash, Highlighter, Search, X } from 'lucide-react';
-import {
-  buildTagHierarchy,
-  flattenTagHierarchy,
-  getMergedLeafTags,
-  matchesTagFilter
-} from '@cure/core';
+import { matchesTagFilter } from '@cure/core';
 import { useMobileStore, type MobileSearchHit } from '../store/mobileStore';
 import type { MobileSearchHitKind } from '../store/mobileTransport';
 import { haptic } from '../utils/haptic';
+import { sharedMobileRelationCache } from '../utils/mobileRelationIndex';
 
 type SearchScopeFilter = 'all' | MobileSearchHitKind;
 
@@ -53,6 +49,7 @@ export function SearchSheet() {
   const [activeTag, setActiveTag] = useState<string | null>(null);
   const [scope, setScope] = useState<SearchScopeFilter>('all');
   const [remoteHits, setRemoteHits] = useState<MobileSearchHit[]>([]);
+  const [visibleLimit, setVisibleLimit] = useState(40);
 
   useEffect(() => {
     if (!open) {
@@ -60,24 +57,25 @@ export function SearchSheet() {
       setActiveTag(null);
       setScope('all');
       setRemoteHits([]);
+      setVisibleLimit(40);
       return;
     }
     if (initialSearchTag) setActiveTag(initialSearchTag);
   }, [open, initialSearchTag]);
 
-  const tagsByLeafId = useMemo(() => {
-    const map = new Map<string, string[]>();
-    for (const l of leaves) {
-      if (l.deletedAtHlc !== null) continue;
-      map.set(l.id, getMergedLeafTags(l));
-    }
-    return map;
-  }, [leaves]);
+  useEffect(() => {
+    setVisibleLimit(40);
+  }, [query, activeTag, scope]);
 
-  const flatTagNodes = useMemo(() => {
-    if (!open) return [];
-    return flattenTagHierarchy(buildTagHierarchy(tagsByLeafId.values())).slice(0, 32);
-  }, [open, tagsByLeafId]);
+  const relationSnap = useMemo(
+    () => (open ? sharedMobileRelationCache.sync(leaves) : null),
+    [open, leaves]
+  );
+  const tagsByLeafId = relationSnap?.tagsByLeafId ?? new Map<string, string[]>();
+  const flatTagNodes = useMemo(
+    () => (relationSnap ? relationSnap.flatTagNodes.slice(0, 48) : []),
+    [relationSnap]
+  );
 
   useEffect(() => {
     if (!open || activeTag) return;
@@ -106,7 +104,6 @@ export function SearchSheet() {
             lTags.some((t) => t.toLowerCase().includes(lower))
           );
         })
-        .slice(0, 48)
         .map((l) => ({
           id: `leaf:${l.id}`,
           kind: 'leaf' as const,
@@ -118,6 +115,11 @@ export function SearchSheet() {
     if (scope === 'all') return remoteHits;
     return remoteHits.filter((h) => (h.kind ?? 'leaf') === scope);
   }, [activeTag, scope, query, leaves, tagsByLeafId, remoteHits]);
+
+  const windowedHits = useMemo(
+    () => displayedHits.slice(0, visibleLimit),
+    [displayedHits, visibleLimit]
+  );
 
   const handleSelectHit = (h: MobileSearchHit) => {
     haptic(8);
@@ -140,6 +142,9 @@ export function SearchSheet() {
     <AnimatePresence>
       {open && (
         <motion.div
+          role="dialog"
+          aria-modal="true"
+          aria-label="全局搜索"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -163,9 +168,9 @@ export function SearchSheet() {
                   type="button"
                   aria-label="清空关键词"
                   onClick={() => setQuery('')}
-                  className="flex h-6 w-6 items-center justify-center rounded-full text-ink-muted"
+                  className="-mr-2 flex h-11 w-11 items-center justify-center rounded-full text-ink-muted"
                 >
-                  <X size={13} />
+                  <X size={14} />
                 </button>
               )}
             </div>
@@ -187,11 +192,12 @@ export function SearchSheet() {
                   <button
                     key={opt.id}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => {
                       haptic(6);
                       setScope(opt.id);
                     }}
-                    className="min-h-[34px] rounded-full px-3 text-[12px] font-semibold transition-colors"
+                    className="min-h-[44px] rounded-full px-3.5 text-[12px] font-semibold transition-colors"
                     style={{
                       backgroundColor: active ? 'var(--accent-seal)' : 'var(--surface-paper)',
                       color: active ? 'var(--ink-on-seal)' : 'var(--ink-secondary)',
@@ -215,7 +221,7 @@ export function SearchSheet() {
                     haptic(6);
                     setActiveTag(null);
                   }}
-                  className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-full bg-sunken px-3 text-[12px] font-medium text-ink-secondary ring-1 ring-[var(--hairline)]"
+                  className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-full bg-sunken px-3.5 text-[12px] font-medium text-ink-secondary ring-1 ring-[var(--hairline)]"
                 >
                   <X size={12} />
                   <span>全部标签</span>
@@ -227,11 +233,12 @@ export function SearchSheet() {
                   <button
                     key={node.tag}
                     type="button"
+                    aria-pressed={selected}
                     onClick={() => {
                       haptic(6);
                       setActiveTag(selected ? null : node.tag);
                     }}
-                    className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-full px-3 text-[12px] font-medium whitespace-nowrap transition-colors"
+                    className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-full px-3.5 text-[12px] font-medium whitespace-nowrap transition-colors"
                     style={{
                       backgroundColor: selected ? 'var(--accent-seal)' : 'var(--surface-paper)',
                       color: selected ? 'var(--ink-on-seal)' : 'var(--ink-secondary)',
@@ -247,11 +254,22 @@ export function SearchSheet() {
             </div>
           )}
 
-          <div className="cure-no-scrollbar flex-1 space-y-2 overflow-y-auto px-4 py-3">
+          <div
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              if (
+                visibleLimit < displayedHits.length &&
+                el.scrollTop + el.clientHeight >= el.scrollHeight - 220
+              ) {
+                setVisibleLimit((cur) => Math.min(displayedHits.length, cur + 40));
+              }
+            }}
+            className="cure-no-scrollbar flex-1 space-y-2 overflow-y-auto px-4 py-3"
+          >
             {(query.trim() || activeTag) && displayedHits.length === 0 && (
               <div className="py-12 text-center text-[13.5px] text-ink-muted">未找到相关结果</div>
             )}
-            {displayedHits.map((h, idx) => {
+            {windowedHits.map((h, idx) => {
               const kind = h.kind ?? 'leaf';
               const cardTags = kind === 'leaf' ? tagsByLeafId.get(h.leafId) ?? [] : [];
               const KindIcon =

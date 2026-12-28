@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import { useDrag } from '@use-gesture/react';
 import { MessageSquarePlus, RotateCw } from 'lucide-react';
@@ -13,6 +13,7 @@ import {
 } from '@cure/core';
 import { useMobileStore, type MobileSource } from '../store/mobileStore';
 import { haptic } from '../utils/haptic';
+import { registerMobileNestedBackHandler } from '../utils/useAndroidBackButton';
 import { MarkdownBody } from './MarkdownBody';
 import { PaperCardBackFace } from './PaperCardBackFace';
 
@@ -56,12 +57,22 @@ export function PaperCard({
   const [flipped, setFlipped] = useState(false);
   const [tabPull, setTabPull] = useState(0);
   const openSearchWithTag = useMobileStore((s) => s.openSearchWithTag);
-  const allLeaves = useMobileStore((s) => s.leaves);
+
+  useEffect(() => {
+    if (!flipped) return;
+    return registerMobileNestedBackHandler(() => {
+      setFlipped(false);
+      return true;
+    });
+  }, [flipped]);
 
   const mergedTags = useMemo(() => getMergedLeafTags(leaf), [leaf]);
   const unlinkedMentions = useMemo(
-    () => (flipped ? findUnlinkedMentions(leaf, allLeaves).slice(0, 5) : []),
-    [flipped, leaf, allLeaves]
+    () =>
+      flipped
+        ? findUnlinkedMentions(leaf, useMobileStore.getState().leaves).slice(0, 5)
+        : [],
+    [flipped, leaf]
   );
 
   // Pull right-edge physical bookmark tab inward with thumb to slide out marginalia drawer
@@ -160,13 +171,13 @@ export function PaperCard({
                 haptic(8);
                 setFlipped(true);
               }}
-              className="absolute top-2.5 right-2.5 flex h-7 items-center gap-1 rounded-full px-2 text-[12px] text-ink-faint transition-colors active:bg-sunken"
+              className="absolute top-1 right-1 flex min-h-[44px] min-w-[44px] items-center justify-end gap-1 rounded-full px-2.5 text-[12px] text-ink-faint transition-colors active:bg-sunken"
             >
               {evidenceCount > 0 && <span className="cure-tabular font-medium">{evidenceCount}</span>}
-              <RotateCw size={12.5} strokeWidth={1.65} />
+              <RotateCw size={13} strokeWidth={1.65} />
             </button>
 
-            <div className="pr-6">
+            <div className="pr-8">
               {leaf.contentMd.trim() || leaf.kind === 'asset' ? (
                 <MarkdownBody
                   leaf={leaf}
@@ -177,7 +188,7 @@ export function PaperCard({
                       onJumpLeaf(hit.resolvedLeafId);
                       return;
                     }
-                    const resolved = resolveWikiLinkLeaf(allLeaves, targetTitle);
+                    const resolved = resolveWikiLinkLeaf(useMobileStore.getState().leaves, targetTitle);
                     if (resolved?.leaf) onJumpLeaf(resolved.leaf.id);
                   }}
                 />
@@ -241,7 +252,7 @@ export function PaperCard({
               }}
               animate={{ x: tabPull }}
               transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-              className="flex min-w-[22px] flex-col items-center justify-center gap-1 rounded-r-[8px] border border-l-0 py-2.5 pr-1.5 pl-1.5"
+              className="flex min-h-[44px] min-w-[26px] flex-col items-center justify-center gap-1 rounded-r-[8px] border border-l-0 py-2.5 pr-1.5 pl-1.5"
               style={{
                 backgroundColor: 'var(--tint-camellia-bg)',
                 borderColor: 'color-mix(in oklch, var(--accent-seal) 48%, transparent)',

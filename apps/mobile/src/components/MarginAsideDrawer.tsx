@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { useDrag } from '@use-gesture/react';
 import { Edit3, MessageSquarePlus, Send, X } from 'lucide-react';
 import type { Leaf, Placement } from '@cure/core';
+import { useVisualViewportBox } from '../utils/useVisualViewportBox';
 import { MarkdownBody } from './MarkdownBody';
 
 interface MarginAsideDrawerProps {
@@ -25,6 +26,7 @@ export function MarginAsideDrawer({
   const [dragX, setDragX] = useState(0);
   const [draft, setDraft] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const vvBox = useVisualViewportBox(open);
 
   const bindDismiss = useDrag(
     ({ movement: [mx], velocity: [vx], last }) => {
@@ -65,10 +67,18 @@ export function MarginAsideDrawer({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18 }}
+          style={
+            vvBox
+              ? { top: vvBox.top, height: vvBox.height, bottom: 'auto' }
+              : undefined
+          }
           className="fixed inset-0 z-40 flex justify-end bg-[var(--surface-scrim)] backdrop-blur-[2px]"
           onClick={onClose}
         >
           <motion.div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`旁注纸签 · ${anchorTitle}`}
             initial={{ x: 380 }}
             animate={{ x: dragX }}
             exit={{ x: 380 }}
@@ -100,7 +110,7 @@ export function MarginAsideDrawer({
                 type="button"
                 aria-label="收起旁注"
                 onClick={onClose}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-sunken text-ink-muted"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-sunken text-ink-muted"
               >
                 <X size={15} />
               </button>
@@ -123,9 +133,9 @@ export function MarginAsideDrawer({
                     <button
                       type="button"
                       onClick={() => onEditAside(leaf.id)}
-                      className="inline-flex items-center gap-1 rounded-full bg-sunken/80 px-2.5 py-1 text-[12px] text-ink-secondary"
+                      className="inline-flex min-h-[44px] items-center gap-1 rounded-full bg-sunken/80 px-3 text-[12px] text-ink-secondary"
                     >
-                      <Edit3 size={11} />
+                      <Edit3 size={12} />
                       编辑
                     </button>
                   </div>
@@ -142,20 +152,21 @@ export function MarginAsideDrawer({
               className="border-t border-[var(--hairline)] p-3"
               style={{ backgroundColor: 'var(--surface-shell)' }}
             >
-              <div className="flex items-center gap-2 rounded-[14px] border border-[var(--hairline-strong)] bg-paper px-3 py-2">
+              <div className="flex items-center gap-2 rounded-[14px] border border-[var(--hairline-strong)] bg-paper py-1 pr-1.5 pl-3">
                 <MessageSquarePlus size={15} className="shrink-0 text-[var(--accent-seal)]" />
                 <input
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   placeholder="顺手再挂一条旁注…"
-                  className="min-w-0 flex-1 bg-transparent text-[14px] text-ink placeholder:text-ink-faint focus:outline-none"
+                  className="min-h-[44px] min-w-0 flex-1 bg-transparent text-[14px] text-ink placeholder:text-ink-faint focus:outline-none"
                 />
                 <button
                   type="submit"
+                  aria-label="发送旁注"
                   disabled={!draft.trim() || submitting}
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent-seal)] text-[var(--ink-on-seal)] disabled:opacity-35"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--accent-seal)] text-[var(--ink-on-seal)] disabled:opacity-35"
                 >
-                  <Send size={13} />
+                  <Send size={14} />
                 </button>
               </div>
             </form>

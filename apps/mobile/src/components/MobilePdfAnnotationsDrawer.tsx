@@ -84,8 +84,9 @@ function AnnotationCardItem({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <button
           type="button"
+          aria-label={`跳转到第 ${annotation.page || 1} 页批注`}
           onClick={onJump}
-          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-sunken px-2.5 text-[12px] font-semibold text-ink-secondary active:scale-95"
+          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-sunken px-3 text-[12px] font-semibold text-ink-secondary active:scale-95"
         >
           <span
             className="h-2.5 w-2.5 shrink-0 rounded-full"
@@ -105,7 +106,7 @@ function AnnotationCardItem({
                 setNoteDraft(cleanNote);
                 setEditingNote((v) => !v);
               }}
-              className="inline-flex min-h-[38px] items-center gap-1 rounded-full bg-sunken px-2.5 text-[12px] font-medium text-ink-secondary active:scale-95"
+              className="inline-flex min-h-[44px] items-center gap-1 rounded-full bg-sunken px-3 text-[12px] font-medium text-ink-secondary active:scale-95"
             >
               <Pencil size={12} />
               <span>{cleanNote ? '编辑批注' : '写批注'}</span>
@@ -114,7 +115,7 @@ function AnnotationCardItem({
           <button
             type="button"
             onClick={onExcerpt}
-            className="inline-flex min-h-[38px] items-center gap-1 rounded-full bg-[var(--accent-seal-soft)] px-2.5 text-[12px] font-semibold text-[var(--accent-seal)] active:scale-95"
+            className="inline-flex min-h-[44px] items-center gap-1 rounded-full bg-[var(--accent-seal-soft)] px-3 text-[12px] font-semibold text-[var(--accent-seal)] active:scale-95"
           >
             <BookmarkPlus size={12.5} />
             <span>摘录</span>
@@ -124,7 +125,7 @@ function AnnotationCardItem({
               type="button"
               aria-label="删除批注"
               onClick={onDeleteAnnotation}
-              className="flex h-[38px] w-[38px] items-center justify-center rounded-full bg-sunken text-ink-muted active:text-[var(--sem-danger)]"
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-sunken text-ink-muted active:text-[var(--sem-danger)]"
             >
               <Trash2 size={13.5} />
             </button>
@@ -142,7 +143,7 @@ function AnnotationCardItem({
                 type="button"
                 aria-label={`切换批注颜色为${c.label}`}
                 onClick={() => onUpdateAnnotation({ color: c.id })}
-                className="flex h-8 w-8 items-center justify-center rounded-full"
+                className="flex h-11 w-11 items-center justify-center rounded-full"
                 style={{
                   backgroundColor: active ? 'var(--surface-sunken)' : 'transparent',
                   boxShadow: active ? `0 0 0 1.5px ${c.hex}` : undefined
@@ -204,14 +205,14 @@ function AnnotationCardItem({
             <button
               type="button"
               onClick={() => setEditingNote(false)}
-              className="min-h-[38px] rounded-[10px] bg-sunken px-3 text-[12.5px] font-medium text-ink-secondary"
+              className="min-h-[44px] rounded-[10px] bg-sunken px-3.5 text-[12.5px] font-medium text-ink-secondary"
             >
               取消
             </button>
             <button
               type="button"
               onClick={saveNote}
-              className="inline-flex min-h-[38px] items-center gap-1 rounded-[10px] bg-[var(--accent-seal)] px-3.5 text-[12.5px] font-semibold text-[var(--ink-on-seal)]"
+              className="inline-flex min-h-[44px] items-center gap-1 rounded-[10px] bg-[var(--accent-seal)] px-4 text-[12.5px] font-semibold text-[var(--ink-on-seal)]"
             >
               <Check size={13} />
               保存
@@ -258,6 +259,9 @@ export function MobilePdfAnnotationsDrawer({
           onClick={onClose}
         >
           <motion.div
+            role="dialog"
+            aria-modal="true"
+            aria-label="批注与框选图表"
             initial={{ y: '100%' }}
             animate={{ y: 0 }}
             exit={{ y: '100%' }}

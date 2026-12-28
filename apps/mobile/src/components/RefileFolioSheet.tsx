@@ -24,6 +24,9 @@ export function RefileFolioSheet({
           className="fixed inset-0 z-50 flex items-end bg-[var(--surface-scrim)] p-3"
         >
           <motion.div
+            role="dialog"
+            aria-modal="true"
+            aria-label="改归入其他分组"
             initial={{ y: '100%' }}
             animate={{ y: 0 }}
             exit={{ y: '100%' }}

@@ -149,11 +149,14 @@ export const mobileProtocolS3Runner: MobileS3SyncRunner = {
     for (const [blobId, info] of referenced) {
       if (!/^[0-9a-f]{64}$/i.test(blobId)) continue;
       try {
-        const localRec = await offlineVaultCache.getBlob(blobId);
-        if (localRec) {
-          if (!(localRec.uploadedTargets ?? []).includes(session.syncTargetKey)) {
-            await client.uploadBlob(blobId, localRec.bytes);
-            await offlineVaultCache.markBlobUploaded(blobId, session.syncTargetKey);
+        const localMeta = await offlineVaultCache.getBlobMeta(blobId);
+        if (localMeta) {
+          if (!(localMeta.uploadedTargets ?? []).includes(session.syncTargetKey)) {
+            const localRec = await offlineVaultCache.getBlob(blobId);
+            if (localRec) {
+              await client.uploadBlob(blobId, localRec.bytes);
+              await offlineVaultCache.markBlobUploaded(blobId, session.syncTargetKey);
+            }
           }
         } else {
           const remoteBytes = await client.downloadBlob(blobId);

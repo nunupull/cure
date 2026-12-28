@@ -135,7 +135,7 @@ export function MobileAudioPlayer({
           type="button"
           aria-label="切换播放倍速"
           onClick={cycleSpeed}
-          className="cure-tabular min-h-[32px] shrink-0 rounded-[6px] bg-paper px-2.5 text-[12px] font-semibold text-ink-secondary ring-1 ring-[var(--hairline)] active:scale-95"
+          className="cure-tabular min-h-[44px] min-w-[44px] shrink-0 rounded-[6px] bg-paper px-2.5 text-[12px] font-semibold text-ink-secondary ring-1 ring-[var(--hairline)] active:scale-95"
         >
           {rate}x
         </button>

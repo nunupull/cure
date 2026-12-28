@@ -10,7 +10,7 @@ import {
   Search,
   Wifi
 } from 'lucide-react';
-import { buildBacklinksIndex, projectDeskToManuscript } from '@cure/core';
+import { projectDeskToManuscript } from '@cure/core';
 import { useMobileStore } from './store/mobileStore';
 import { CureLogo } from './components/CureLogo';
 import { MobileBreadcrumbBar } from './components/MobileBreadcrumbBar';
@@ -18,6 +18,7 @@ import { MobileLazyOverlays } from './components/MobileLazyOverlays';
 import { MobileStreamColumn } from './components/MobileStreamColumn';
 import type { SpineTickItem } from './components/SpineScrubber';
 import { haptic } from './utils/haptic';
+import { sharedMobileRelationCache } from './utils/mobileRelationIndex';
 import { useNativeIntentBridge } from './utils/nativeIntents';
 import { useAndroidBackButton } from './utils/useAndroidBackButton';
 import { useViewportProfile } from './utils/useViewportProfile';
@@ -96,7 +97,10 @@ export function App() {
   );
   const leavesById = useMemo(() => new Map(leaves.map((l) => [l.id, l])), [leaves]);
   const sourcesById = useMemo(() => new Map(sources.map((s) => [s.id, s])), [sources]);
-  const backlinks = useMemo(() => buildBacklinksIndex(leaves), [leaves]);
+  const backlinks = useMemo(
+    () => sharedMobileRelationCache.sync(leaves).backlinks,
+    [leaves]
+  );
 
   const projection = useMemo(() => {
     if (!activeDesk) return null;
@@ -152,6 +156,17 @@ export function App() {
   const activeTabletSplit = isTabletSplit && tabletSplitEnabled;
   const hasActiveReader = Boolean(readingLeafId || readingSourceTarget);
 
+  const syncAriaLabel =
+    connectionMode === 'offline'
+      ? `离线缓存${pendingOutboxCount ? `，待同步 ${pendingOutboxCount} 条` : ''}`
+      : syncStatus === 'syncing'
+        ? '正在同步'
+        : syncStatus === 'warning'
+          ? '附件待校验'
+          : showSyncDot
+            ? '实时已同步'
+            : '';
+
   return (
     <div className="cure-mobile-surface relative flex h-full w-full flex-col overflow-hidden">
       <header
@@ -160,11 +175,12 @@ export function App() {
       >
         <button
           type="button"
+          aria-label={`${activeDesk?.title || 'Cure'}，切换白板${syncAriaLabel ? `（${syncAriaLabel}）` : ''}`}
           onClick={() => {
             haptic(8);
             setWalletOpen(true);
           }}
-          className="flex min-w-0 items-center gap-2 rounded-full py-1 pr-2.5 pl-1.5 active:bg-sunken"
+          className="flex min-h-[44px] min-w-0 items-center gap-2 rounded-full py-1 pr-2.5 pl-1.5 active:bg-sunken"
         >
           <CureLogo size={19} />
           <span className="truncate text-[15px] font-semibold tracking-tight text-ink">
@@ -173,15 +189,8 @@ export function App() {
           <ChevronDown size={14} strokeWidth={1.65} className="shrink-0 text-ink-muted" />
           {showSyncDot && (
             <span
-              title={
-                connectionMode === 'offline'
-                  ? `离线缓存${pendingOutboxCount ? `（待同步 ${pendingOutboxCount} 条）` : ''}`
-                  : syncStatus === 'syncing'
-                    ? '正在同步'
-                    : syncStatus === 'warning'
-                      ? '附件待校验'
-                      : '实时已同步'
-              }
+              aria-hidden="true"
+              title={syncAriaLabel}
               className="ui-telemetry-dot shrink-0"
               style={
                 {
@@ -206,7 +215,7 @@ export function App() {
               haptic(8);
               setJournalOpen(true);
             }}
-            className="flex h-10 w-10 items-center justify-center rounded-full text-ink-secondary active:bg-sunken"
+            className="flex h-11 w-11 items-center justify-center rounded-full text-ink-secondary active:bg-sunken"
           >
             <CalendarDays size={17} strokeWidth={1.65} />
           </button>
@@ -214,7 +223,7 @@ export function App() {
             type="button"
             aria-label="全局搜索"
             onClick={() => setSearchOpen(true)}
-            className="flex h-10 w-10 items-center justify-center rounded-full text-ink-secondary active:bg-sunken"
+            className="flex h-11 w-11 items-center justify-center rounded-full text-ink-secondary active:bg-sunken"
           >
             <Search size={17} strokeWidth={1.65} />
           </button>
@@ -228,7 +237,7 @@ export function App() {
                 haptic(8);
                 setTabletSplitEnabled((v) => !v);
               }}
-              className="flex h-10 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium transition-colors"
+              className="flex min-h-[44px] items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium transition-colors"
               style={{
                 backgroundColor: tabletSplitEnabled
                   ? 'var(--accent-seal-soft)'
@@ -249,7 +258,7 @@ export function App() {
                 haptic(10);
                 setViewDepth(viewDepth === 'stream' ? 'spatial' : 'stream');
               }}
-              className="flex h-10 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium transition-colors"
+              className="flex min-h-[44px] items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium transition-colors"
               style={{
                 backgroundColor:
                   viewDepth === 'spatial' ? 'var(--accent-seal-soft)' : 'var(--surface-sunken)',

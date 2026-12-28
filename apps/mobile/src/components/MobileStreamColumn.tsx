@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { usePinch } from '@use-gesture/react';
 import { Sparkles } from 'lucide-react';
 import {
@@ -13,6 +13,10 @@ import {
 import type { ConnectionMode } from '../store/mobileTransport';
 import { haptic } from '../utils/haptic';
 import { toggleNthTaskCheckbox } from '../utils/taskCheckbox';
+import {
+  MobileVirtualStream,
+  flattenProjectionToStreamRows
+} from './MobileVirtualStream';
 import { PaperCard } from './PaperCard';
 import { SpineScrubber, type SpineTickItem } from './SpineScrubber';
 
@@ -62,6 +66,7 @@ export function MobileStreamColumn({
   const [activeTickId, setActiveTickId] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pullStartYRef = useRef<number | null>(null);
+  const flatRows = useMemo(() => flattenProjectionToStreamRows(projection), [projection]);
 
   const bindPinch = usePinch(
     ({ offset: [s], last }) => {
@@ -131,77 +136,61 @@ export function MobileStreamColumn({
         )}
 
         <div className={wideLayout ? 'mx-auto max-w-[580px] space-y-6' : 'mx-auto max-w-[540px] space-y-6'}>
-          {projection && projection.chapters.length > 0 ? (
-            projection.chapters.map((chapter) => (
-              <section key={chapter.id} className="space-y-3.5">
-                {chapter.folioId && (
-                  <div className="flex items-center gap-2 px-1 pt-1">
-                    <span
-                      className="h-2 w-2 rounded-full"
-                      style={{ backgroundColor: 'var(--accent-seal)' }}
-                    />
-                    <h2 className="text-[13px] font-semibold tracking-tight text-ink-secondary">
-                      {chapter.title}
-                    </h2>
-                    <span className="cure-tabular rounded-full bg-sunken px-1.5 py-0.2 text-[12px] text-ink-muted">
-                      {chapter.items.length}
-                    </span>
-                  </div>
-                )}
+          {flatRows.length > 0 ? (
+            <MobileVirtualStream
+              rows={flatRows}
+              scrollRef={scrollRef}
+              renderCard={(item) => {
+                const incoming = backlinks.incoming.get(item.leaf.id) ?? [];
+                const outgoing = backlinks.outgoing.get(item.leaf.id) ?? [];
+                const src = item.leaf.sourceId
+                  ? sourcesById.get(item.leaf.sourceId) ?? null
+                  : null;
 
-                {chapter.items.map((item) => {
-                  const incoming = backlinks.incoming.get(item.leaf.id) ?? [];
-                  const outgoing = backlinks.outgoing.get(item.leaf.id) ?? [];
-                  const src = item.leaf.sourceId
-                    ? sourcesById.get(item.leaf.sourceId) ?? null
-                    : null;
-
-                  return (
-                    <PaperCard
-                      key={item.placement.id}
-                      placement={item.placement}
-                      leaf={item.leaf}
-                      asides={item.asides.map((a) => ({
-                        placement: a.placement,
-                        leaf: a.leaf
-                      }))}
-                      source={src}
-                      folios={deskFolios}
-                      incomingLinks={incoming.map((b) => ({
-                        sourceLeafId: b.sourceLeafId,
-                        sourceTitle: b.sourceTitle
-                      }))}
-                      outgoingLinks={outgoing.map((o) => ({
-                        targetTitle: o.target,
-                        resolvedLeafId: o.resolvedLeafId
-                      }))}
-                      highlighted={focusPlacementId === item.placement.id}
-                      onEdit={() => onEditLeaf(item.leaf.id)}
-                      onOpenAsideDrawer={() => onOpenAsideDrawer(item.placement.id)}
-                      onAddAside={() => onOpenCapture(item.placement.id)}
-                      onJumpLeaf={(lid: Leaf['id']) => {
-                        const p = placements.find((x) => x.leafId === lid);
-                        if (p) onJumpToPlacement(p.id);
-                        else onEditLeaf(lid);
-                      }}
-                      onUpdateRole={(role) =>
-                        void onUpdatePlacement(item.placement.id, { flowRole: role })
-                      }
-                      onMoveFolio={(fid) =>
-                        void onUpdatePlacement(item.placement.id, { folioId: fid })
-                      }
-                      onToggleTask={(idx) =>
-                        void onUpdateLeaf(
-                          item.leaf.id,
-                          toggleNthTaskCheckbox(item.leaf.contentMd, idx)
-                        )
-                      }
-                      onDelete={() => void onDeletePlacement(item.placement.id)}
-                    />
-                  );
-                })}
-              </section>
-            ))
+                return (
+                  <PaperCard
+                    placement={item.placement}
+                    leaf={item.leaf}
+                    asides={item.asides.map((a) => ({
+                      placement: a.placement,
+                      leaf: a.leaf
+                    }))}
+                    source={src}
+                    folios={deskFolios}
+                    incomingLinks={incoming.map((b) => ({
+                      sourceLeafId: b.sourceLeafId,
+                      sourceTitle: b.sourceTitle
+                    }))}
+                    outgoingLinks={outgoing.map((o) => ({
+                      targetTitle: o.target,
+                      resolvedLeafId: o.resolvedLeafId
+                    }))}
+                    highlighted={focusPlacementId === item.placement.id}
+                    onEdit={() => onEditLeaf(item.leaf.id)}
+                    onOpenAsideDrawer={() => onOpenAsideDrawer(item.placement.id)}
+                    onAddAside={() => onOpenCapture(item.placement.id)}
+                    onJumpLeaf={(lid: Leaf['id']) => {
+                      const p = placements.find((x) => x.leafId === lid);
+                      if (p) onJumpToPlacement(p.id);
+                      else onEditLeaf(lid);
+                    }}
+                    onUpdateRole={(role) =>
+                      void onUpdatePlacement(item.placement.id, { flowRole: role })
+                    }
+                    onMoveFolio={(fid) =>
+                      void onUpdatePlacement(item.placement.id, { folioId: fid })
+                    }
+                    onToggleTask={(idx) =>
+                      void onUpdateLeaf(
+                        item.leaf.id,
+                        toggleNthTaskCheckbox(item.leaf.contentMd, idx)
+                      )
+                    }
+                    onDelete={() => void onDeletePlacement(item.placement.id)}
+                  />
+                );
+              }}
+            />
           ) : connectionMode === 'connecting' ? (
             <div className="space-y-3.5 pt-4">
               {[160, 190, 140].map((h, i) => (
@@ -230,9 +219,11 @@ export function MobileStreamColumn({
         activeId={activeTickId ?? focusPlacementId}
         onSelect={(pid) => {
           setActiveTickId(pid);
-          document
-            .querySelector(`[data-mobile-placement="${pid}"]`)
-            ?.scrollIntoView({ behavior: 'auto', block: 'center' });
+          window.dispatchEvent(
+            new CustomEvent('cure:mobile:scroll-to-placement', {
+              detail: { placementId: pid, behavior: 'auto' }
+            })
+          );
         }}
       />
     </div>

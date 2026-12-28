@@ -149,6 +149,13 @@ export function createMobileUiActions({
         focusPlacementId: placementId
       });
       setTimeout(() => {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('cure:mobile:scroll-to-placement', {
+              detail: { placementId, behavior: 'smooth' }
+            })
+          );
+        }
         if (typeof document !== 'undefined') {
           document
             .querySelector(`[data-mobile-placement="${placementId}"]`)

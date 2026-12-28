@@ -47,7 +47,7 @@ export function MobileReaderSelectionBar({
                     type="button"
                     aria-label={`高亮颜色：${c.label}`}
                     onClick={() => onChangeColor(c.id)}
-                    className="flex h-7 w-7 items-center justify-center rounded-full"
+                    className="flex h-11 w-11 items-center justify-center rounded-full"
                     style={{
                       boxShadow: highlightColor === c.id ? `0 0 0 1.5px ${c.hex}` : undefined
                     }}
@@ -64,7 +64,7 @@ export function MobileReaderSelectionBar({
               value={noteInput}
               onChange={(e) => onChangeNote(e.target.value)}
               placeholder="可选：随手补充一句批注…"
-              className="mb-2 min-h-[40px] w-full rounded-[10px] border border-[var(--hairline-strong)] bg-paper px-3 text-[13px] text-ink placeholder:text-ink-faint focus:border-[var(--accent-seal)] focus:outline-none"
+              className="mb-2 min-h-[44px] w-full rounded-[10px] border border-[var(--hairline-strong)] bg-paper px-3 text-[13px] text-ink placeholder:text-ink-faint focus:border-[var(--accent-seal)] focus:outline-none"
             />
           )}
 

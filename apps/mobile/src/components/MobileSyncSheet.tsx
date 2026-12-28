@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ClipboardPaste, Cloud, FolderSync, HardDrive, Wifi, X } from 'lucide-react';
 import { useMobileStore, type MobileSyncTab } from '../store/mobileStore';
 import type { ParsedMobilePairing } from '../sync/pairingCodec';
+import { registerMobileNestedBackHandler } from '../utils/useAndroidBackButton';
 import { CloudServerSyncTab } from './sync/CloudServerSyncTab';
 import { WebDavSyncTab } from './sync/WebDavSyncTab';
 import { S3SyncTab } from './sync/S3SyncTab';
@@ -30,6 +31,14 @@ export function MobileSyncSheet() {
   const [codeFeedback, setCodeFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [localPrefill, setLocalPrefill] = useState<ParsedMobilePairing | null>(null);
   const prefill = localPrefill ?? pendingSyncPrefill;
+
+  useEffect(() => {
+    if (!open || !pasteBoxOpen) return;
+    return registerMobileNestedBackHandler(() => {
+      setPasteBoxOpen(false);
+      return true;
+    });
+  }, [open, pasteBoxOpen]);
 
   const runApplyCode = async (input: string) => {
     setApplyingCode(true);
@@ -82,6 +91,9 @@ export function MobileSyncSheet() {
           onClick={() => setOpen(false)}
         >
           <motion.div
+            role="dialog"
+            aria-modal="true"
+            aria-label="多端同步中心"
             initial={{ y: '100%' }}
             animate={{ y: 0 }}
             exit={{ y: '100%' }}
@@ -100,7 +112,7 @@ export function MobileSyncSheet() {
                 <button
                   type="button"
                   onClick={() => void handleOneTapPaste()}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-sunken px-3 text-[12.5px] font-medium text-ink-secondary ring-1 ring-[var(--hairline)] active:bg-paper"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-sunken px-3.5 text-[12.5px] font-medium text-ink-secondary ring-1 ring-[var(--hairline)] active:bg-paper"
                 >
                   <ClipboardPaste size={13.5} style={{ color: 'var(--accent-seal)' }} />
                   <span>粘贴配置码</span>

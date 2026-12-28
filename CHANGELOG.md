@@ -1,6 +1,31 @@
 # CHANGELOG.md
 
-本项目遵循语义化版本规范：向后兼容的缺陷修复递增修订号（如 `0.1.1`），向后兼容的体验或能力增强递增次版本号（如 `0.8.0`），涉及不兼容存储协议变更时递增主版本号（如 `1.0.0`）。
+本项目遵循语义化版本规范：向后兼容的缺陷修复递增修订号（如 `0.1.1`），向后兼容的体验或能力增强递增次版本号（如 `0.9.0`），涉及不兼容存储协议变更时递增主版本号（如 `1.0.0`）。
+
+## [0.9.0] - 2026-12-28
+
+### 万卡规模物理下限提速与 SQLite Schema v6 点查全文索引
+- **增量关系图索引 `VaultRelationIndex` 与关闭态零订阅检视器（`packages/core/relation-index.ts`、`LeafInspectorDrawer.tsx`、`CommandPalette.tsx`、`WikiLinkPeekPopover.tsx`）**：新增跨视图共享的增量关系索引，单张卡片编辑仅按局部度数 `O(deg)` 更新双链、嵌入、标签与引文引用（`resolveWikiLinkLeaf` 耗时 **`P50 0.016 ms`**）；`CommandPalette`、`WikiLinkPeekPopover` 与未打开的 `LeafInspectorDrawer` 退订全量卡片监听（关闭态打字开销 **`0.000 ms`**），打开详情抽屉时的万卡保存增量耗时由 **`218.90 ms` 降至 `10.09 ms`**（提速 `21.7x`）。
+- **两阶段拓扑缓存与 `Int32Array` 结构数组渐进式知识图谱、看板及文稿投影加速（`knowledge-graph.ts`、`LedgerView.tsx`、`flow.ts`、`PlacementCard.tsx`、`Minimap.tsx`）**：将 `KnowledgeGraph` 重构为静态拓扑缓存 + 每帧 `6` 步零对象分配的 `Int32Array` / `Float64Array` 结构数组（SoA）渐进式力导向步进器——`10,000` 节点首帧界面响应耗时由 **`2,215.5 ms` 降至 `41.4 ms`**（提速 `53.5x`，零长帧冻结），搜索过滤与两跳邻域按键耗时由 **`1,166.0 ms` 降至 `8.29 ms`**（提速 **`140.6x`**）；层级标签看板 `LedgerView` 构建耗时由 **`217.91 ms` 降至 `9.81 ms`**（提速 `22.2x`）；`flow.ts` 引入二叉最小堆 `PlacementRankMinHeap`，千卡散点与两千连线文序投影耗时由 **`21.02 ms` 降至 `4.01 ms`**；白板 `PlacementCard` 尺寸测量合并为单帧 `requestAnimationFrame` 批量写库（`updatePlacementHeightsBatch`），`Minimap` 升级为零虚拟 DOM 指针直读渲染。
+- **SQLite Schema v6 `search_fts_map` `O(log N)` 点查更新与两阶段渐进式中文检索（`db/migrations.ts`、`db/searchFtsHelper.ts`、`searchOcrIpc.ts`、`packages/cli/sqliteAdapter.ts`）**：新增非破坏性 Schema v6 迁移建立 `search_fts_map(leaf_id TEXT PRIMARY KEY, fts_rowid INTEGER NOT NULL) WITHOUT ROWID, STRICT`，将单卡 FTS5 索引更新从无索引 `DELETE` 全表扫描升级为 `O(log N)` `rowid` 精准点查更新（万卡规模 FTS 写入提速 `25.4x`）；为中日韩单字精确命中与连续多字词组引入 BM25 短语加权及 CTE Top-K 先裁剪后 `JOIN` 查询，首阶段纯文本检索在 **`< 10 ms`** 内渐进返回而不等待向量重排，并将语义向量库压实为连续 L2 归一化 `Float32Array` 内存片（向量扫描提速 `10.1x`）。
+
+### 多设备弱网混沌收敛、时钟偏移防护、压实快照恢复与备份恢复安全锁
+- **压实后重启快照水合、LWW 正文因果 Yjs 合成、日记单调半格与跨页依赖暂存（`syncRepository.ts`、`ipc/blobClipperIpc.ts`）**：修复单卡超过 64 条更新压实入 `yjs_snapshots` 后重启桌面端加载 `cure:vault:load-all-leaves` 漏读快照导致卡片正文显示空白的缺陷；当远端 LWW `contentMd` 字段操作胜出且同批未附带 `yjs_update` 时自动合成因果 `buildMarkdownYjsUpdate`；将多设备乱序竞争同一日期 `daybook_date` 的冲突消解升级为与删除墓碑正交的单调半格 `daybook_claims_json` `(hlc, leafId)`；在实体落表后即时清空已删除记录的残余 `staged_remote_fields`，按根实体优先于从属实体排序，并对父文献尚未到达的跨页 `annotation` 执行持久化暂存（消除伪造空壳文献行）。
+- **HLC 未来时钟漂移拦截、WebDAV 头部索引自愈、条件合并检查点与单语句 MVCC 快照（`@cure/core/hlc.ts`、`@cure/sync-protocol`、`syncAiBridgeIpc.ts`）**：将客户端 `HLC_MAX_DRIFT_MS` 收紧至 `120 s` 并通过 `clampRemoteHlc` 自动修复曾被异常系统时钟污染的 `field_clocks` 行，自托管同步服对超出服务端时间 `+5 min` 的操作返回 `422 clock_skew_exceeded`；WebDAV 拉取每 8 轮头部缓存周期强制全扫一次 `ops/<devId>/` 自愈偶发写失的 `heads/<dev>.json`，WebDAV 与 S3 `writeCheckpoint` 升级为 `If-Match` 条件读写合并（`412` 自动重试防并发覆盖），桌面端生成检查点改为单条写队列串行 `UNION ALL` MVCC 快照查询（零跨表撕裂读）；`SyncEngine` 新增 `cursor < minRetainedSeq`（历史截断）与 `cursor > latestSeq`（服务端回滚）缺口检测与自动游标重对齐告警。
+- **`cure restore --db` 恢复防护、两阶段附件 GC 宽限、服务端刷新宽限与 Mulberry32 三层混沌压测（`packages/cli`、`vaultBackup.ts`、`orphanBlobGc.ts`、`autoBackup.ts`、`apps/sync-server`）**：修复 `cure restore --db <custom.db>` 忽略自定义数据库文件名的问题，新增同目录 `cure.db` 误覆写拦截、运行中桌面桥接与 `BEGIN EXCLUSIVE` 排他锁探测、旧 `cure-sync-session.bin` 会话清理与新 `device_id` 播种；`vaultBackup.ts` 补齐 `CUREBAK2` 36 字节文件头全字段完整性校验，`autoBackup.ts` 水位指纹补齐文献、批注与 OCR 变更；客户端孤立附件 GC 增加 `15 min` 新入库待传宽限期并扫描 `yjs_updates` / `yjs_snapshots` 内的 `cure-blob://` 引用；`sync-server` 为 `/v1/auth/refresh` 增加 `BEGIN IMMEDIATE` 事务与 `10 s` 同 `attemptId` 断网重试宽限、幂等重复 CAS 附件上传、流式 `.iterate(vid)` 附件回收及 `compact-ops` 历史压实子命令，并新增三端乱序/断网/时钟偏移 Mulberry32 混沌测试与 24 种 `CUREBAK2` 字节篡改模糊测试。
+
+### 桌面端零丢字关停、有序 WAL 归零落盘、多屏高分屏自适应、400 页 PDF 虚拟化与安全熔丝
+- **有界 `800 ms` 关窗刷写握手、在途 IPC 排空与有序 `SqlitePool.close()` WAL 截断（`main/index.ts`、`preload/index.ts`、`db/pool.ts`、`editorFlushRegistry.ts`）**：窗口关闭与页面切入隐藏态（`visibilitychange`）时同步刷写全部活跃编辑器未满防抖周期的草稿并等待 preload 在途异步写入排空（`cure:app:flush-before-close`，带 `800 ms` 超时兜底不卡死关窗）；重构 `SqlitePool.close()` 严格按「先卸载全部只读 Worker 释放 `-shm`/`-wal` 读锁 -> 排空 `writeQueue` -> 写连接执行 `PRAGMA wal_checkpoint(TRUNCATE)`」顺序关停，确保正常退出后磁盘 `-wal` 文件精确归零为 `0` 字节。
+- **多显示器与高分屏窗口几何消毒、全局弹窗焦点环、`400` 页 PDF 窗口虚拟化与 `@electron/fuses` 安全熔丝（`windowBounds.ts`、`useDialogFocusTrap.ts`、`PdfReader.tsx`、`fusePackHook.cjs`）**：新增 `sanitizeWindowBoundsForDisplays` 拒绝持久化 Windows `-32000` 最小化坐标，自动将拔除外接显示器或切换 `125% / 150% / 200%` 缩放后的越界窗口拉回可见工作区，并随四款纸墨实时切换原生窗口标题栏色值；为全部模态对话框与 AI 抽屉补齐无障碍键盘焦点环（`useDialogFocusTrap`）；PDF 阅读器引入 `currentPage ± 12` 页槽虚拟化（400 页长文献最多保持 `<= 25` 个活跃观察槽位）与异步 `canvas.toBlob()` OCR 传输；Windows 安装包构建接入 `@electron/fuses`，关闭 `RunAsNode` 与命令行调试注入并开启嵌入式 ASAR 完整性校验。
+
+### 中文拼音输入法零缺陷组合态守卫与 `200+` 卡片连续长文「静态按需激活」架构
+- **全链路中文输入法组合态保护、音节内空格检索与全角触发符支持（`editor/imeGuard.ts`、`CureEditor.tsx`、`extensions/table.ts`、`InlineSuggestMenu.tsx`）**：新增统一 `imeGuard.ts`（同时覆盖 `isComposing`、`keyCode === 229`、`view.composing` 及 `compositionend` 后 `35 ms` 瞬态窗口），消除拼音选词按 `Enter` / `Escape` / 方向键误触菜单或关闭抽屉、空表格内拼音最后一次 `Backspace` 误删整张表格以及组合态途中触发 Yjs 落盘重排打断候选框的问题；行内补全原生兼容 Windows 微软拼音音节内空格（如 `如 何` 匹配 `如何`）及中文全角符号 `【【`、`！【【`、`／`、`＃`、`＠` 触发。
+- **`200+` 卡片连续笔记「静态渲染、按需激活」流（`ManuscriptSectionItem.tsx`、`StaticAcademicMarkdown.tsx`）**：淘汰此前为文稿每一节同时挂载独立 ProseMirror 实例的做法，非编辑态章节采用与编辑器样式 1:1 对齐的轻量无损静态学术块渲染，全卷同时最多挂载 `0..1` 个活跃 `EditorView`（点击任意段落或标题时通过 `posAtCoords` 将焦点平滑落入对应字符偏移），并补齐画布、大纲与编辑器 5 处键盘焦点可达性与 ARIA 状态标注。
+
+### Android `1.0 RC` 零内存溢出附件拆分、2,000 卡虚拟流、软键盘避让与无障碍闭环
+- **IndexedDB v4 `STORE_BLOB_META` 元数据拆分、受保护 LRU 淘汰与原子待发队列（`apps/mobile/src/sync/*`）**：移动端 IndexedDB 非破坏性平滑升级至 `v4`，将轻量附件摘要索引 `STORE_BLOB_META` 与大体积二进制 `STORE_BLOBS` 分离并统一复用单例 `dbPromise`，彻底消除 WebDAV / S3 / 自建同步服在扫描数十份大体积离线 PDF 时的内存峰值；同步待发队列消费升级为互斥锁串行与按已确认 `clientOpId` 精准清理（配合 `resyncRequested` 脏闩锁完整保留推送途中的并发新编辑），同时补齐本地删除墓碑保留与 `minRetainedSeq` 历史截断重对齐。
+- **`2,000` 卡视口虚拟流、Android 15 软键盘动态避让、Gboard 选区保持与读屏/返回键加固（`MobileVirtualStream.tsx`、`TearCaptureSheet.tsx`、`RichMobileEditor.tsx`、`WalletDeck.tsx`）**：连续卡片流新增带高度缓存的 `MobileVirtualStream`（`2,000` 张卡片仅挂载视口附近少量 DOM 节点）；速记面板与页边抽屉接入 Android 15 `visualViewport` 软键盘高度实时避让，格式工具栏通过 `onPointerDown` 保持 Gboard 文本选区不丢失并同步支持中文拼音与全角触发符；全部 12 个移动端抽屉与弹窗补齐 `role="dialog"` / `aria-modal="true"` 读屏语义、全宽卡片标题栏（消除中文竖排单字折行）、`>= 44x44px` 触控热区及 5 层嵌套面板实体返回键拦截（正式签名 `Cure-Android-0.9.0.apk` 体积 **`5.01 MiB`**，`versionCode 9`，首屏入口脚本 `78.99 kB`；全仓 `377` 个生产源码文件 `>800L = 0`，全部 UI `.tsx <= 493L`，`71` 套测试套件 `323` 项测试全绿）。
+- **数据兼容性**：桌面端与 `@cure/cli` 打开旧版文库时将先自动生成 `.bak` 热备再非破坏性升级至 SQLite **Schema v6**（补建并回填 `search_fts_map`），移动端 IndexedDB 自动升级至 `v4` 并在线迁移既有离线附件元数据；100% 向后兼容全部历史四通道远端文库、多代际 E2EE 密文以及 `v1` 明文与 `CUREBAK2` 加密 `.curebak` 备份包，直接覆盖安装即可平滑升级。
 
 ## [0.8.0] - 2026-12-28
 

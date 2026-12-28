@@ -1,6 +1,6 @@
 {
   "name": "cure-monorepo",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "private": true,
   "description": "结合白板排布与连续长文写作的本地优先桌面应用，包含可选的自托管同步服务端",
   "license": "MIT",

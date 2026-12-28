@@ -190,6 +190,9 @@ export function CardEditorSheet() {
     <AnimatePresence>
       {leaf && (
         <motion.div
+          role="dialog"
+          aria-modal="true"
+          aria-label={leaf.title ? `编辑卡片 · ${leaf.title}` : '编辑卡片'}
           initial={{ y: '100%' }}
           animate={{ y: 0 }}
           exit={{ y: '100%' }}
@@ -204,14 +207,14 @@ export function CardEditorSheet() {
         >
           <div
             className={`flex shrink-0 items-center justify-between border-b border-[var(--hairline)] px-4 ${
-              isCompactLandscape ? 'py-1.5' : 'py-3'
+              isCompactLandscape ? 'py-1.5' : 'py-2.5'
             }`}
           >
             <button
               type="button"
               aria-label="关闭编辑"
               onClick={() => void finalizeClose()}
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-sunken text-ink-secondary"
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-sunken text-ink-secondary"
             >
               <X size={16} />
             </button>
@@ -228,7 +231,7 @@ export function CardEditorSheet() {
             <button
               type="button"
               onClick={() => void finalizeClose()}
-              className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-seal)] px-3.5 py-1.5 text-[13px] font-semibold text-[var(--ink-on-seal)] active:scale-95"
+              className="inline-flex min-h-[44px] items-center gap-1 rounded-full bg-[var(--accent-seal)] px-4 text-[13px] font-semibold text-[var(--ink-on-seal)] active:scale-95"
             >
               <Check size={14} />
               完成

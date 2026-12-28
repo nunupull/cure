@@ -60,6 +60,7 @@ export function createEmptyCachedVault(syncTargetKey: string | null = null): Cac
     annotations: [],
     blobs: [],
     fieldClocks: {},
+    tombstones: {},
     stagedFields: {},
     yjsByLeaf: {},
     lastPulledSeq: 0,
@@ -102,6 +103,25 @@ export function materializeSyncOps(
   const blobs = toRecordMap(base.blobs);
 
   const fieldClocks: Record<string, string> = { ...(base.fieldClocks ?? {}) };
+  const tombstones: Record<string, string> = { ...(base.tombstones ?? {}) };
+  for (const [ck, hlc] of Object.entries(fieldClocks)) {
+    if (ck.endsWith(':deletedAtHlc')) {
+      const entityKey = ck.slice(0, -':deletedAtHlc'.length);
+      if (!tombstones[entityKey]) {
+        // Hydrate tombstone watermark if entity is absent from live arrays
+        const [etype, eid] = entityKey.split(':', 2);
+        const isLive =
+          (etype === 'leaf' && leaves.has(eid!)) ||
+          (etype === 'desk' && desks.has(eid!)) ||
+          (etype === 'folio' && folios.has(eid!)) ||
+          (etype === 'placement' && placements.has(eid!)) ||
+          (etype === 'thread' && threads.has(eid!)) ||
+          (etype === 'source' && sources.has(eid!)) ||
+          (etype === 'annotation' && annotations.has(eid!));
+        if (!isLive && hlc) tombstones[entityKey] = hlc;
+      }
+    }
+  }
   const staged: Record<string, Record<string, unknown>> = {};
   for (const [k, v] of Object.entries(base.stagedFields ?? {})) {
     staged[k] = { ...v };
@@ -118,6 +138,9 @@ export function materializeSyncOps(
     if (op.seq > maxSeq) maxSeq = op.seq;
 
     if (op.kind === 'yjs_update' || op.kind === 'yjs_snapshot') {
+      if (tombstones[`leaf:${op.entityId}`]) {
+        continue;
+      }
       const list = yjsByLeaf[op.entityId] ?? [];
       if (!list.includes(op.payload)) {
         list.push(op.payload);
@@ -137,6 +160,30 @@ export function materializeSyncOps(
     fieldClocks[clockKey] = op.hlc;
 
     const stageKey = `${op.entityType}:${op.entityId}`;
+    if (field === 'deletedAtHlc') {
+      if (typeof value === 'string' && value) {
+        tombstones[stageKey] = value;
+        delete staged[stageKey];
+        if (op.entityType === 'leaf') {
+          leaves.delete(op.entityId);
+          delete yjsByLeaf[op.entityId];
+          touchedYjsLeaves.delete(op.entityId);
+        } else if (op.entityType === 'desk') desks.delete(op.entityId);
+        else if (op.entityType === 'folio') folios.delete(op.entityId);
+        else if (op.entityType === 'placement') placements.delete(op.entityId);
+        else if (op.entityType === 'thread') threads.delete(op.entityId);
+        else if (op.entityType === 'source') sources.delete(op.entityId);
+        else if (op.entityType === 'annotation') annotations.delete(op.entityId);
+        continue;
+      }
+      if (value === null) {
+        delete tombstones[stageKey];
+      }
+    } else if (tombstones[stageKey]) {
+      // Entity was already tombstoned: never resurrect a zombie entity from late pre-deletion field ops
+      continue;
+    }
+
     const bag = (staged[stageKey] ??= {});
     bag[field] = value;
 
@@ -312,6 +359,11 @@ export function materializeSyncOps(
   }
 
   for (const leafId of touchedYjsLeaves) {
+    if (tombstones[`leaf:${leafId}`]) {
+      delete yjsByLeaf[leafId];
+      leaves.delete(leafId);
+      continue;
+    }
     const list = yjsByLeaf[leafId];
     if (!list?.length) continue;
     const compactedList = compactBase64YjsUpdatesIfNeeded(list);
@@ -380,6 +432,7 @@ export function materializeSyncOps(
       .sort((a, b) => a.sortKey.localeCompare(b.sortKey) || a.createdAt - b.createdAt),
     blobs: [...blobs.values()],
     fieldClocks,
+    tombstones,
     stagedFields: staged,
     yjsByLeaf,
     lastPulledSeq: maxSeq,

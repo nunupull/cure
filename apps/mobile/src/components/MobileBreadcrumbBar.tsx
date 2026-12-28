@@ -52,7 +52,7 @@ export function MobileBreadcrumbBar() {
                     haptic(8);
                     navigateBreadcrumbDesk(item.id);
                   }}
-                  className="min-h-[32px] max-w-[120px] truncate rounded px-1.5 py-0.5 font-medium text-ink-secondary active:bg-sunken"
+                  className="min-h-[44px] max-w-[120px] truncate rounded px-1.5 py-0.5 font-medium text-ink-secondary active:bg-sunken"
                 >
                   {item.title}
                 </button>
@@ -68,7 +68,7 @@ export function MobileBreadcrumbBar() {
           haptic(8);
           navigateBreadcrumbDesk(parentDesk.id);
         }}
-        className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-full bg-sunken px-2.5 text-[12px] font-medium text-ink-secondary ring-1 ring-[var(--hairline)] active:bg-paper"
+        className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-full bg-sunken px-3 text-[12px] font-medium text-ink-secondary ring-1 ring-[var(--hairline)] active:bg-paper"
       >
         <CornerLeftUp size={12.5} />
         <span>上级</span>

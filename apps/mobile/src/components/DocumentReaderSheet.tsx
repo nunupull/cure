@@ -300,6 +300,9 @@ export function DocumentReaderSheet({ inlineSplit = false }: { inlineSplit?: boo
 
   const readerBody = (
     <div
+      role={inlineSplit ? 'region' : 'dialog'}
+      aria-modal={inlineSplit ? undefined : 'true'}
+      aria-label={preview?.title || docTitle}
       style={{ backgroundColor: 'var(--surface-paper)' }}
       className={
         inlineSplit

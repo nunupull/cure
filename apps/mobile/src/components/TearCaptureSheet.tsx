@@ -2,26 +2,19 @@ import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useDrag } from '@use-gesture/react';
 import type { Editor } from '@tiptap/react';
-import {
-  ArrowUp,
-  Camera,
-  Link2,
-  Mic,
-  MicOff,
-  Paperclip,
-  Sparkles,
-  Type,
-  X
-} from 'lucide-react';
+import { X } from 'lucide-react';
 import { useMobileStore } from '../store/mobileStore';
 import { haptic } from '../utils/haptic';
 import { isNativeMobileRuntime } from '../utils/mobileHttp';
-import { formatVoiceDuration, useVoiceMemoRecorder } from '../utils/useVoiceMemoRecorder';
+import { registerMobileNestedBackHandler } from '../utils/useAndroidBackButton';
 import { useViewportProfile } from '../utils/useViewportProfile';
+import { useVisualViewportBox } from '../utils/useVisualViewportBox';
+import { formatVoiceDuration, useVoiceMemoRecorder } from '../utils/useVoiceMemoRecorder';
 import { htmlToMarkdown, markdownToHtml } from '../editor/markdownCodec';
 import { MobileInlineAutocomplete } from '../editor/MobileInlineAutocomplete';
 import { MobileFormatBar, RichMobileEditor } from '../editor/RichMobileEditor';
 import {
+  TearCaptureBottomToolbar,
   TearCaptureTemplateStrip,
   TearCaptureVoiceBanners
 } from './TearCaptureVoiceAndTemplates';
@@ -50,6 +43,7 @@ export function TearCaptureSheet() {
   const { isCompactLandscape } = useViewportProfile();
 
   const [text, setText] = useState('');
+  const [hasLiveDraft, setHasLiveDraft] = useState(false);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [showFormat, setShowFormat] = useState(false);
   const [dragY, setDragY] = useState(0);
@@ -58,6 +52,7 @@ export function TearCaptureSheet() {
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [sessionId, setSessionId] = useState(0);
+  const vvBox = useVisualViewportBox(open);
 
   const {
     recording: recordingMemo,
@@ -75,6 +70,7 @@ export function TearCaptureSheet() {
   useEffect(() => {
     if (!open) {
       setText('');
+      setHasLiveDraft(false);
       setShowFormat(false);
       setDragY(0);
       setFlyingOut(false);
@@ -90,8 +86,31 @@ export function TearCaptureSheet() {
       return;
     }
     setText(initialMarkdown);
+    setHasLiveDraft(Boolean(initialMarkdown.trim()));
     setSessionId((n) => n + 1);
   }, [open, initialMarkdown, cancelVoiceMemo]);
+
+  useEffect(() => {
+    if (!open || (!recordingMemo && !listening && !showFormat)) return;
+    return registerMobileNestedBackHandler(() => {
+      if (recordingMemo) {
+        cancelVoiceMemo();
+        return true;
+      }
+      if (listening) {
+        try {
+          recRef.current?.stop();
+        } catch {}
+        setListening(false);
+        return true;
+      }
+      if (showFormat) {
+        setShowFormat(false);
+        return true;
+      }
+      return false;
+    });
+  }, [open, recordingMemo, listening, showFormat, cancelVoiceMemo]);
 
   const anchorTitle = attachToId
     ? (() => {
@@ -101,13 +120,20 @@ export function TearCaptureSheet() {
     : null;
 
   const getLatestMarkdown = (): string => {
-    if (editor && !editor.isDestroyed) return htmlToMarkdown(editor.getHTML()).trim();
+    if (editor && !editor.isDestroyed) {
+      const md = htmlToMarkdown(editor.getHTML()).trim();
+      if (md) return md;
+      return (editor.view?.dom?.textContent ?? '').trim();
+    }
     return text.trim();
   };
 
   const submitFlyUp = async (): Promise<void> => {
     const clean = getLatestMarkdown();
     if (!clean || flyingOut) return;
+    if (editor && !editor.isDestroyed && editor.view?.composing) {
+      editor.commands.blur();
+    }
     haptic(12);
     setFlyingOut(true);
     const ok = await captureCard({
@@ -272,23 +298,31 @@ export function TearCaptureSheet() {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.16 }}
+          style={
+            vvBox
+              ? { top: vvBox.top, height: vvBox.height, bottom: 'auto' }
+              : undefined
+          }
           className="fixed inset-0 z-50 flex flex-col justify-end bg-[var(--surface-scrim)] backdrop-blur-[3px]"
           onClick={closeCapture}
         >
           <motion.div
+            role="dialog"
+            aria-modal="true"
+            aria-label={anchorTitle ? `挂为旁注 · ${anchorTitle}` : '新纸卡速记'}
             initial={{ y: '100%', scale: 0.96 }}
             animate={flyingOut ? { y: '-115%', scale: 0.84, opacity: 0 } : { y: dragY, scale: 1, opacity: 1 }}
             exit={{ y: '100%' }}
             transition={{ type: 'spring', stiffness: 360, damping: 32 }}
             onClick={(e) => e.stopPropagation()}
             style={{ backgroundColor: 'var(--surface-paper)' }}
-            className="cure-safe-bottom cure-paper-card mx-2.5 mb-2.5 flex flex-col overflow-hidden rounded-[22px] md:mx-auto md:w-full md:max-w-[560px]"
+            className="cure-safe-bottom cure-paper-card mx-2.5 mb-2.5 flex max-h-full flex-col overflow-hidden rounded-[22px] md:mx-auto md:w-full md:max-w-[560px]"
           >
             <div
               {...bindFlick()}
               style={{ touchAction: 'none' }}
               className={`flex items-center justify-between border-b border-dashed border-[var(--hairline-strong)] px-4 ${
-                isCompactLandscape ? 'py-1.5' : 'py-3'
+                isCompactLandscape ? 'py-1.5' : 'py-2'
               }`}
             >
               <div className="flex min-w-0 items-center gap-2">
@@ -304,14 +338,14 @@ export function TearCaptureSheet() {
                 type="button"
                 aria-label="收起"
                 onClick={closeCapture}
-                className="flex h-8 w-8 items-center justify-center rounded-full bg-sunken text-ink-muted"
+                className="flex h-11 w-11 items-center justify-center rounded-full bg-sunken text-ink-muted"
               >
                 <X size={15} />
               </button>
             </div>
 
             <div
-              className={`cure-no-scrollbar relative overflow-y-auto px-4 pt-2.5 pb-2 ${
+              className={`cure-no-scrollbar relative min-h-0 flex-1 overflow-y-auto px-4 pt-2.5 pb-2 ${
                 isCompactLandscape ? 'max-h-[145px]' : 'max-h-[240px]'
               }`}
             >
@@ -325,7 +359,11 @@ export function TearCaptureSheet() {
                     ? '直接写批注、出处或灵感…'
                     : '直接写想法、粘贴链接，或点话筒录语音速记…'
                 }
-                onChangeMarkdown={setText}
+                onChangeMarkdown={(md) => {
+                  setText(md);
+                  setHasLiveDraft(Boolean(md.trim()));
+                }}
+                onLiveDraftPresence={setHasLiveDraft}
                 onEditorReady={setEditor}
               />
 
@@ -348,7 +386,7 @@ export function TearCaptureSheet() {
             </div>
 
             <TearCaptureTemplateStrip
-              visible={!text.trim() && !recordingMemo && !listening && !isCompactLandscape}
+              visible={!hasLiveDraft && !text.trim() && !recordingMemo && !listening && !isCompactLandscape}
               onSelectTemplate={applyTemplate}
             />
 
@@ -370,91 +408,24 @@ export function TearCaptureSheet() {
               )}
             </AnimatePresence>
 
-            <div
-              style={{ backgroundColor: 'var(--surface-shell)' }}
-              className={`flex items-center justify-between border-t border-[var(--hairline)] px-3 ${
-                isCompactLandscape ? 'py-1.5' : 'py-2.5'
-              }`}
-            >
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  aria-label="拍照入板"
-                  disabled={uploading}
-                  onClick={() => cameraInputRef.current?.click()}
-                  className="flex h-10 w-10 items-center justify-center rounded-full text-ink-secondary active:bg-sunken"
-                >
-                  <Camera size={18} />
-                </button>
-                <button
-                  type="button"
-                  aria-label="上传图片或文件"
-                  disabled={uploading}
-                  onClick={() => fileInputRef.current?.click()}
-                  className="flex h-10 w-10 items-center justify-center rounded-full text-ink-secondary active:bg-sunken"
-                >
-                  <Paperclip size={18} />
-                </button>
-                <button
-                  type="button"
-                  aria-label="粘贴链接"
-                  onClick={() => void handlePasteLink()}
-                  className="flex h-10 w-10 items-center justify-center rounded-full text-ink-secondary active:bg-sunken"
-                >
-                  <Link2 size={18} />
-                </button>
-                <button
-                  type="button"
-                  aria-label={
-                    recordingMemo ? '完成并保存语音卡' : listening ? '停止语音输入' : '录制语音速记'
-                  }
-                  onClick={toggleVoice}
-                  className="flex h-10 w-10 items-center justify-center rounded-full transition-colors"
-                  style={{
-                    backgroundColor:
-                      listening || recordingMemo ? 'var(--accent-seal-soft)' : 'transparent',
-                    color:
-                      listening || recordingMemo ? 'var(--accent-seal)' : 'var(--ink-secondary)'
-                  }}
-                >
-                  {listening || recordingMemo ? <MicOff size={18} /> : <Mic size={18} />}
-                </button>
-                <button
-                  type="button"
-                  aria-label="格式样式"
-                  aria-pressed={showFormat}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    haptic(6);
-                    setShowFormat((v) => !v);
-                  }}
-                  className="flex h-10 w-10 items-center justify-center rounded-full transition-colors"
-                  style={{
-                    backgroundColor: showFormat ? 'var(--accent-seal-soft)' : 'transparent',
-                    color: showFormat ? 'var(--accent-seal)' : 'var(--ink-secondary)'
-                  }}
-                >
-                  <Type size={17} />
-                </button>
-              </div>
-
-              <button
-                type="button"
-                disabled={!text.trim() || flyingOut || uploading || recordingMemo}
-                onClick={() => void submitFlyUp()}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-[var(--accent-seal)] px-4 py-2 text-[13.5px] font-semibold text-[var(--ink-on-seal)] shadow-sm active:scale-95 disabled:opacity-35"
-              >
-                {uploading ? (
-                  <span>保存中…</span>
-                ) : (
-                  <>
-                    <Sparkles size={13.5} />
-                    <span>{attachToId ? '挂入旁注' : '甩入白板'}</span>
-                    <ArrowUp size={14} />
-                  </>
-                )}
-              </button>
-            </div>
+            <TearCaptureBottomToolbar
+              isCompactLandscape={isCompactLandscape}
+              uploading={uploading}
+              recordingMemo={recordingMemo}
+              listening={listening}
+              showFormat={showFormat}
+              canSubmit={Boolean((hasLiveDraft || text.trim()) && !flyingOut && !uploading && !recordingMemo)}
+              isAside={Boolean(attachToId)}
+              onPickCamera={() => cameraInputRef.current?.click()}
+              onPickFile={() => fileInputRef.current?.click()}
+              onPasteLink={() => void handlePasteLink()}
+              onToggleVoice={toggleVoice}
+              onToggleFormat={() => {
+                haptic(6);
+                setShowFormat((v) => !v);
+              }}
+              onSubmit={() => void submitFlyUp()}
+            />
 
             <input
               ref={cameraInputRef}

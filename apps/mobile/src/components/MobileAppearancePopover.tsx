@@ -63,7 +63,7 @@ export function MobileAppearanceTrigger() {
           haptic(6);
           setOpen(true);
         }}
-        className="inline-flex min-h-[38px] items-center gap-1 rounded-[10px] bg-sunken px-2.5 text-[13px] font-semibold tracking-tight text-ink-secondary ring-1 ring-[var(--hairline)] active:bg-paper"
+        className="inline-flex min-h-[44px] items-center gap-1 rounded-[10px] bg-sunken px-3 text-[13px] font-semibold tracking-tight text-ink-secondary ring-1 ring-[var(--hairline)] active:bg-paper"
       >
         <span className="font-serif text-[14px] leading-none text-ink">Aa</span>
         <span className="text-[12px]">纸墨</span>
@@ -80,6 +80,9 @@ export function MobileAppearanceTrigger() {
             onClick={() => setOpen(false)}
           >
             <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-label="纸墨与排版"
               initial={{ y: '100%' }}
               animate={{ y: 0 }}
               exit={{ y: '100%' }}
@@ -94,7 +97,7 @@ export function MobileAppearanceTrigger() {
                   type="button"
                   aria-label="关闭纸墨与排版"
                   onClick={() => setOpen(false)}
-                  className="flex h-9 w-9 items-center justify-center rounded-[8px] bg-sunken text-ink-secondary"
+                  className="flex h-11 w-11 items-center justify-center rounded-[8px] bg-sunken text-ink-secondary"
                 >
                   <X size={16} strokeWidth={1.65} />
                 </button>
@@ -152,7 +155,7 @@ export function MobileAppearanceTrigger() {
                         haptic(6);
                         setTheme(item.id);
                       }}
-                      className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-[8px] text-[13px] font-medium transition-colors"
+                      className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-[8px] text-[13px] font-medium transition-colors"
                       style={{
                         backgroundColor: active ? 'var(--surface-paper)' : 'transparent',
                         color: active ? 'var(--ink-primary)' : 'var(--ink-muted)'
@@ -178,7 +181,7 @@ export function MobileAppearanceTrigger() {
                         haptic(6);
                         setReadingVoice(v.id);
                       }}
-                      className="min-h-[38px] rounded-[8px] text-[13px] font-medium transition-colors"
+                      className="min-h-[44px] rounded-[8px] text-[13px] font-medium transition-colors"
                       style={{
                         backgroundColor: active ? 'var(--surface-paper)' : 'transparent',
                         color: active ? 'var(--ink-primary)' : 'var(--ink-muted)'
@@ -203,7 +206,7 @@ export function MobileAppearanceTrigger() {
                         haptic(6);
                         setReadingScale(sc.id);
                       }}
-                      className="min-h-[38px] rounded-[8px] text-[13px] font-medium transition-colors"
+                      className="min-h-[44px] rounded-[8px] text-[13px] font-medium transition-colors"
                       style={{
                         backgroundColor: active ? 'var(--surface-paper)' : 'transparent',
                         color: active ? 'var(--ink-primary)' : 'var(--ink-muted)'

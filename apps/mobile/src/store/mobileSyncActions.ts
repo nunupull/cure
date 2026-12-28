@@ -91,9 +91,20 @@ export function createMobileSyncActions(
   } = ctx;
 
   let syncInFlight = false;
+  let resyncRequested = false;
   let sessionGen = 0;
   const bumpSessionGen = () => {
     sessionGen += 1;
+    resyncRequested = false;
+  };
+
+  const scheduleFollowupIfQueued = (myGen: number): void => {
+    if (resyncRequested && sessionGen === myGen) {
+      resyncRequested = false;
+      queueMicrotask(() => {
+        if (sessionGen === myGen) void get().syncNow();
+      });
+    }
   };
 
   const resetForTargetKeyIfChanged = async (syncTargetKey: string): Promise<void> => {
@@ -207,7 +218,8 @@ export function createMobileSyncActions(
         blobId: normalizedId,
         bytes,
         mime,
-        filename: meta?.filename
+        filename: meta?.filename,
+        uploadedTargetKey: 'lan-bridge'
       });
       await refreshOfflineBlobStats();
       return { bytes: saved.bytes, mime: saved.mime };
@@ -224,6 +236,10 @@ export function createMobileSyncActions(
     for (const [blobId, info] of needed) {
       if (sessionGen !== genAtStart) break;
       try {
+        if (await offlineVaultCache.hasBlob(blobId)) {
+          cached += 1;
+          continue;
+        }
         const res = await ensureBlobCachedOffline(blobId, info);
         if (res) cached += 1;
         else failed += 1;
@@ -243,11 +259,13 @@ export function createMobileSyncActions(
     let active = initialSession;
     let failedUploads = 0;
     const referenced = collectVaultReferencedBlobs(get());
-    const unuploaded = await offlineVaultCache.listUnuploadedBlobs(active.syncTargetKey);
-    for (const rec of unuploaded) {
+    const pendingMetas = await offlineVaultCache.listUnuploadedBlobMetas(active.syncTargetKey);
+    for (const meta of pendingMetas) {
       if (sessionGen !== myGen) break;
-      if (!referenced.has(rec.blobId) || !/^[0-9a-f]{64}$/i.test(rec.blobId)) continue;
+      if (!referenced.has(meta.blobId) || !/^[0-9a-f]{64}$/i.test(meta.blobId)) continue;
       try {
+        const rec = await offlineVaultCache.getBlob(meta.blobId);
+        if (!rec) continue;
         const up = await cloudClient.uploadBlob(active, rec.bytes, rec.mime, onSessionUpdated);
         active = up.session;
         await offlineVaultCache.markBlobUploaded(rec.blobId, active.syncTargetKey);
@@ -260,7 +278,11 @@ export function createMobileSyncActions(
 
   const runCloudSync = async (): Promise<void> => {
     const session = get().cloudSession;
-    if (!session || syncInFlight) return;
+    if (!session) return;
+    if (syncInFlight) {
+      resyncRequested = true;
+      return;
+    }
     syncInFlight = true;
     const myGen = sessionGen;
     set({ syncStatus: 'syncing', syncError: null });
@@ -277,19 +299,30 @@ export function createMobileSyncActions(
       activeSession = preUpload.session;
 
       const outbox = await offlineVaultCache.loadCloudOutbox();
+      let remainingOutboxCount = outbox.length;
       if (outbox.length > 0) {
+        const pushedIds = new Set(outbox.map((o) => o.clientOpId));
         const res = await cloudClient.pushOps(activeSession, outbox, onSessionUpdated);
         if (sessionGen !== myGen) return;
         activeSession = res.session;
-        await offlineVaultCache.saveCloudOutbox([]);
-        set({ pendingOutboxCount: 0 });
+        const remaining = await offlineVaultCache.consumeCloudOutbox(pushedIds);
+        remainingOutboxCount = remaining.length;
+        if (remainingOutboxCount > 0) resyncRequested = true;
+        set({ pendingOutboxCount: remainingOutboxCount });
       }
       const curVault = buildVaultRecord(get(), getCachedMeta());
       const pulled = await cloudClient.pullAllIncremental(activeSession, curVault, onSessionUpdated);
       if (sessionGen !== myGen) return;
       activeSession = pulled.session;
-      applyVaultRecord(pulled.vault);
-      await offlineVaultCache.saveVault(pulled.vault);
+      // Re-apply any unpushed local ops that arrived mid-flight so UI never momentarily regresses
+      const postOutbox = await offlineVaultCache.loadCloudOutbox();
+      const mergedVault =
+        postOutbox.length > 0
+          ? cloudClient.reapplyLocalOutbox(pulled.vault, postOutbox)
+          : pulled.vault;
+      applyVaultRecord(mergedVault);
+      await offlineVaultCache.saveVault(mergedVault);
+      set({ pendingOutboxCount: postOutbox.length });
 
       const blobRes = await cacheAllVaultBlobsOffline();
       if (sessionGen !== myGen) return;
@@ -314,12 +347,17 @@ export function createMobileSyncActions(
       });
     } finally {
       syncInFlight = false;
+      scheduleFollowupIfQueued(myGen);
     }
   };
 
   const runWebDavSync = async (): Promise<void> => {
     const session = get().webdavSession;
-    if (!session || syncInFlight) return;
+    if (!session) return;
+    if (syncInFlight) {
+      resyncRequested = true;
+      return;
+    }
     const runner = getMobileWebDavSyncRunner();
     if (!runner) {
       const diag = await diagnoseMobileWebDavEndpoint(session, mobileWebDavTransport);
@@ -337,6 +375,7 @@ export function createMobileSyncActions(
     set({ syncStatus: 'syncing', syncError: null });
     try {
       const outbox = await offlineVaultCache.loadWebDavOutbox();
+      const pushedIds = new Set(outbox.map((o) => o.clientOpId));
       const curVault = buildVaultRecord(get(), getCachedMeta());
       const res = await runner.sync({
         session,
@@ -345,20 +384,23 @@ export function createMobileSyncActions(
         transport: mobileWebDavTransport
       });
       if (sessionGen !== myGen) return;
-      await offlineVaultCache.saveWebDavOutbox([]);
+      const remaining = await offlineVaultCache.consumeWebDavOutbox(pushedIds);
+      if (remaining.length > 0) resyncRequested = true;
+      const mergedVault =
+        remaining.length > 0 ? cloudClient.reapplyLocalOutbox(res.vault, remaining) : res.vault;
       const nextSession: WebDavSyncSession = {
         ...session,
         ...(res.nextCursor !== undefined ? { cursor: res.nextCursor } : {})
       };
       await offlineVaultCache.saveWebDavSession(nextSession);
-      applyVaultRecord(res.vault);
-      await offlineVaultCache.saveVault(res.vault);
+      applyVaultRecord(mergedVault);
+      await offlineVaultCache.saveVault(mergedVault);
       await refreshOfflineBlobStats();
       const failed = res.failedBlobs ?? 0;
       set({
         webdavSession: nextSession,
         connectionMode: 'webdav',
-        pendingOutboxCount: 0,
+        pendingOutboxCount: remaining.length,
         syncStatus: failed > 0 ? 'warning' : 'synced',
         syncError: failed > 0 ? `文稿已同步，但有 ${failed} 个附件校验未通过，请重试` : null,
         lastSyncedAt: Date.now()
@@ -368,12 +410,17 @@ export function createMobileSyncActions(
       set({ syncStatus: 'error', syncError: err instanceof Error ? err.message : 'WebDAV 同步失败' });
     } finally {
       syncInFlight = false;
+      scheduleFollowupIfQueued(myGen);
     }
   };
 
   const runS3Sync = async (): Promise<void> => {
     const session = get().s3Session;
-    if (!session || syncInFlight) return;
+    if (!session) return;
+    if (syncInFlight) {
+      resyncRequested = true;
+      return;
+    }
     const runner = getMobileS3SyncRunner();
     if (!runner) return;
 
@@ -382,6 +429,7 @@ export function createMobileSyncActions(
     set({ syncStatus: 'syncing', syncError: null });
     try {
       const outbox = await offlineVaultCache.loadS3Outbox();
+      const pushedIds = new Set(outbox.map((o) => o.clientOpId));
       const curVault = buildVaultRecord(get(), getCachedMeta());
       const res = await runner.sync({
         session,
@@ -390,20 +438,23 @@ export function createMobileSyncActions(
         transport: mobileWebDavTransport
       });
       if (sessionGen !== myGen) return;
-      await offlineVaultCache.saveS3Outbox([]);
+      const remaining = await offlineVaultCache.consumeS3Outbox(pushedIds);
+      if (remaining.length > 0) resyncRequested = true;
+      const mergedVault =
+        remaining.length > 0 ? cloudClient.reapplyLocalOutbox(res.vault, remaining) : res.vault;
       const nextSession: S3SyncSession = {
         ...session,
         ...(res.nextCursor !== undefined ? { cursor: res.nextCursor } : {})
       };
       await offlineVaultCache.saveS3Session(nextSession);
-      applyVaultRecord(res.vault);
-      await offlineVaultCache.saveVault(res.vault);
+      applyVaultRecord(mergedVault);
+      await offlineVaultCache.saveVault(mergedVault);
       await refreshOfflineBlobStats();
       const failed = res.failedBlobs ?? 0;
       set({
         s3Session: nextSession,
         connectionMode: 's3',
-        pendingOutboxCount: 0,
+        pendingOutboxCount: remaining.length,
         syncStatus: failed > 0 ? 'warning' : 'synced',
         syncError: failed > 0 ? `文稿已同步，但有 ${failed} 个 S3 附件传输未完成，请重试` : null,
         lastSyncedAt: Date.now()
@@ -416,6 +467,7 @@ export function createMobileSyncActions(
       });
     } finally {
       syncInFlight = false;
+      scheduleFollowupIfQueued(myGen);
     }
   };
 

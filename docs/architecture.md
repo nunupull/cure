@@ -224,7 +224,7 @@ PRAGMA cache_size = -32000;
 - `threads (id TEXT PK, desk_id TEXT, kind TEXT, from_type TEXT, from_id TEXT, from_side TEXT, to_type TEXT, to_id TEXT, to_side TEXT, route_style TEXT, label TEXT, tint TEXT, control_points_json TEXT, deleted_at_hlc TEXT)` — 连线表（`kind` 取 `'reference'` 或 `'spine'`）。
 - `blobs (blob_id TEXT PK, mime TEXT, size INT, filename TEXT, is_uploaded INT, local_present INT, created_at INT)` — 本地附件索引表。
 - `sync_outbox (id INT PK, client_op_id TEXT UNIQUE, hlc TEXT, entity_type TEXT, entity_id TEXT, kind TEXT, payload BLOB, attempts INT, created_at INT)` — 待上传的离线变更队列。
-- `search_fts` — FTS5 全文检索虚表，采用 `tokenize="unicode61 separators 'ㅤ'"`（写入时在中日韩字符两侧插入 `U+3164` 实现单字级索引，生成摘要时移除分隔符，无需额外分词词典）。
+- `search_fts` 与 `search_fts_map (leaf_id TEXT PRIMARY KEY, fts_rowid INTEGER NOT NULL) WITHOUT ROWID, STRICT`（Schema v6） — FTS5 全文检索虚表与 `O(log N)` 点查 `rowid` 映射表，采用 `tokenize="unicode61 separators 'ㅤ'"`（写入时在中日韩字符两侧插入 `U+3164` 实现单字精确与连续短语索引，生成摘要时移除分隔符，无需额外分词词典）。
 
 ### 4.4 白板渲染与 Electron 安全基线
 
