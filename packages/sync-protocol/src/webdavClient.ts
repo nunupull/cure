@@ -2,26 +2,39 @@
  * `WebDavVaultClient` — Immutable append-only WebDAV vault client (`cure-vault-v1/`):
  * - Recursive `MKCOL` collection initialization & `manifest.json` bootstrap
  * - Per-device batch push (`ops/<sanitizedDeviceId>/<timestampMs>-<clientBatchId>.json`)
- * - Bounded-concurrency incremental pull sorted deterministically by HLC
- * - Optional AES-256-GCM zero-knowledge E2EE on ops & CAS blobs
- * - Content-addressed `blobs/<sha256>` upload & strict SHA-256 digest verification on download
+ *   + lightweight `heads/<sanitizedDeviceId>.json` index to avoid `O(1 + D)` idle `PROPFIND` storms
+ * - `HTTP 429` / `503` (`Retry-After` + jittered backoff) & Nutstore concurrency=1 auto-throttling
+ * - Optional AES-256-GCM E2EE ops & HMAC-indexed CAS blobs (with `v0.3.0` plaintext-name fallback)
+ * - Strict SHA-256 digest verification on every attachment upload & download
  */
 
 import type { SequencedOp, SyncPushOp } from './contracts';
+import type { DerivedVaultKeys } from './e2ee';
 import {
-  base64ToBytes,
-  bytesToBase64,
-  computeBlobLookupId,
-  decryptPayload,
-  encryptPayload,
-  type DerivedVaultKeys
-} from './e2ee';
+  dedupeAndSequenceInboundOps,
+  decryptVaultInboundOps,
+  encryptVaultOutboundOps,
+  extractMaxHlcWallMs,
+  isBatchKeySkipped,
+  packCasBlobForUpload,
+  resolveCasBlobLookupNames,
+  unpackAndVerifyCasBlobDownload,
+  type BatchSkipSetInput
+} from './vaultCryptoHelpers';
+import {
+  computeWebDavBackoffMs,
+  isNutstoreWebDavUrl,
+  probeWebDavHeadChanges,
+  serializeWebDavDeviceHead,
+  sleepMs,
+  type WebDavHeadCacheEntry,
+  type WebDavRetryPolicy
+} from './webdavHeadsAndRetry';
 import {
   WebDavBatchFileSchema,
   WebDavSyncError,
   WebDavVaultManifestSchema,
   buildBasicAuthHeader,
-  computeSha256Hex,
   type WebDavBatchFile,
   type WebDavConnectionConfig,
   type WebDavHttpResponse,
@@ -43,6 +56,8 @@ import {
   type NormalizedWebDavEndpoint,
   type WebDavDeviceCursorMap
 } from './webdavXml';
+
+export * from './webdavHeadsAndRetry';
 
 const textDecoder = new TextDecoder();
 
@@ -67,6 +82,8 @@ export interface WebDavVaultClientOptions extends WebDavConnectionConfig {
   keys?: DerivedVaultKeys | null;
   opaqueE2eeBlobIds?: boolean;
   nowFn?: () => number;
+  maxConcurrency?: number;
+  retryPolicy?: WebDavRetryPolicy;
 }
 
 export interface WebDavPushBatchResult {
@@ -93,8 +110,14 @@ export class WebDavVaultClient {
   private keys: DerivedVaultKeys | null;
   private readonly opaqueE2eeBlobIds: boolean;
   private readonly nowFn: () => number;
+  private readonly concurrency: number;
+  private readonly retryPolicy: WebDavRetryPolicy | undefined;
   private readonly ensuredCollections = new Set<string>();
   private readonly remoteMaxBatchTsByDevice = new Map<string, number>();
+  private readonly cachedHeadByDevice = new Map<string, WebDavHeadCacheEntry>();
+  private readonly lastWrittenHeadBytesByDevice = new Map<string, number>();
+  private legacyHeadlessDevicesKnown = true;
+  private idleFastPollsSinceFullScan = 0;
   private cachedManifest: WebDavVaultManifest | null = null;
   private lastIssuedBatchTs = 0;
 
@@ -104,8 +127,13 @@ export class WebDavVaultClient {
     this.authHeader = buildBasicAuthHeader(opts.username.trim(), opts.password);
     this.timeoutMs = opts.timeoutMs ?? 30_000;
     this.keys = opts.keys ?? null;
-    this.opaqueE2eeBlobIds = opts.opaqueE2eeBlobIds ?? false;
+    this.opaqueE2eeBlobIds = opts.opaqueE2eeBlobIds ?? true;
     this.nowFn = opts.nowFn ?? Date.now;
+    this.concurrency = Math.max(
+      1,
+      opts.maxConcurrency ?? (isNutstoreWebDavUrl(this.endpoint.origin) ? 1 : 4)
+    );
+    this.retryPolicy = opts.retryPolicy;
   }
 
   setVaultKeys(keys: DerivedVaultKeys | null): void {
@@ -122,45 +150,59 @@ export class WebDavVaultClient {
     headers?: Record<string, string>,
     body?: string | Uint8Array | null
   ): Promise<WebDavHttpResponse> {
-    let res: WebDavHttpResponse;
-    try {
-      res = await this.transport.request({
-        method,
-        url,
-        headers: {
-          Authorization: this.authHeader,
-          ...(headers ?? {})
-        },
-        body: body ?? null,
-        timeoutMs: this.timeoutMs
-      });
-    } catch (err) {
-      if (err instanceof WebDavSyncError) throw err;
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new WebDavSyncError('NETWORK_ERROR', `WebDAV 网络请求失败：${msg}`);
+    const maxRetries = Math.max(0, this.retryPolicy?.maxRetries ?? 3);
+    for (let attempt = 0; ; attempt++) {
+      let res: WebDavHttpResponse;
+      try {
+        res = await this.transport.request({
+          method,
+          url,
+          headers: { Authorization: this.authHeader, ...(headers ?? {}) },
+          body: body ?? null,
+          timeoutMs: this.timeoutMs
+        });
+      } catch (err) {
+        if (err instanceof WebDavSyncError) throw err;
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new WebDavSyncError('NETWORK_ERROR', `WebDAV 网络请求失败：${msg}`);
+      }
+
+      if (res.status === 429 || res.status === 503) {
+        if (attempt < maxRetries) {
+          await sleepMs(
+            computeWebDavBackoffMs(attempt, res.headers, this.retryPolicy, this.nowFn())
+          );
+          continue;
+        }
+        throw new WebDavSyncError(
+          'RATE_LIMITED',
+          `WebDAV 请求过于频繁触发服务端限流（HTTP ${res.status}），请稍后重试`,
+          res.status
+        );
+      }
+      if (res.status === 401) {
+        throw new WebDavSyncError(
+          'AUTH_FAILED',
+          'WebDAV 认证失败（HTTP 401），请检查用户名或应用专用密码',
+          401
+        );
+      }
+      if (res.status === 403) {
+        throw new WebDavSyncError(
+          'FORBIDDEN',
+          'WebDAV 访问被拒绝（HTTP 403），请检查目录读写权限或应用密码范围',
+          403
+        );
+      }
+      if (res.status === 413) {
+        throw new WebDavSyncError(
+          'PAYLOAD_TOO_LARGE',
+          'WebDAV 单次上传超出服务器大小限制（HTTP 413）',
+          413
+        );
+      }
+      return res;
     }
-    if (res.status === 401) {
-      throw new WebDavSyncError(
-        'AUTH_FAILED',
-        'WebDAV 认证失败（HTTP 401），请检查用户名或应用专用密码',
-        401
-      );
-    }
-    if (res.status === 403) {
-      throw new WebDavSyncError(
-        'FORBIDDEN',
-        'WebDAV 访问被拒绝（HTTP 403），请检查目录读写权限或应用密码范围',
-        403
-      );
-    }
-    if (res.status === 413) {
-      throw new WebDavSyncError(
-        'PAYLOAD_TOO_LARGE',
-        'WebDAV 单次上传超出服务器大小限制（HTTP 413）',
-        413
-      );
-    }
-    return res;
   }
 
   async ensureCollection(collectionUrlNoTrailingSlash: string): Promise<void> {
@@ -211,8 +253,9 @@ export class WebDavVaultClient {
   }
 
   async readManifest(): Promise<WebDavVaultManifest | null> {
-    const url = `${this.endpoint.vaultRootUrl}/manifest.json`;
-    const res = await this.send('GET', url, { Accept: 'application/json' });
+    const res = await this.send('GET', `${this.endpoint.vaultRootUrl}/manifest.json`, {
+      Accept: 'application/json'
+    });
     if (res.status === 404) return null;
     if (res.status < 200 || res.status >= 300) {
       throw new WebDavSyncError(
@@ -248,6 +291,7 @@ export class WebDavVaultClient {
     await this.ensureCollection(this.endpoint.vaultRootUrl);
     await this.ensureCollection(`${this.endpoint.vaultRootUrl}/ops`);
     await this.ensureCollection(`${this.endpoint.vaultRootUrl}/blobs`);
+    await this.ensureCollection(`${this.endpoint.vaultRootUrl}/heads`);
 
     const secondCheck = await this.readManifest();
     if (secondCheck) return secondCheck;
@@ -255,15 +299,12 @@ export class WebDavVaultClient {
     const manifest: WebDavVaultManifest = {
       format: 'cure-webdav-v1',
       vaultId: preferredVaultId?.trim() || randomVaultId(),
-      createdAt: Date.now()
+      createdAt: this.nowFn()
     };
     const putRes = await this.send(
       'PUT',
       `${this.endpoint.vaultRootUrl}/manifest.json`,
-      {
-        'Content-Type': 'application/json; charset=utf-8',
-        'If-None-Match': '*'
-      },
+      { 'Content-Type': 'application/json; charset=utf-8', 'If-None-Match': '*' },
       JSON.stringify(manifest, null, 2)
     );
     if (putRes.status === 412) {
@@ -281,57 +322,32 @@ export class WebDavVaultClient {
     return manifest;
   }
 
-  private async encryptOutboundOps(ops: SyncPushOp[]): Promise<SyncPushOp[]> {
-    const keys = this.keys;
-    if (!keys) return ops;
-    return Promise.all(
-      ops.map(async (op) => {
-        if (op.encryptionMode === 'e2ee') return op;
-        const enc = await encryptPayload(keys.encKey, base64ToBytes(op.payload));
-        return {
-          ...op,
-          encryptionMode: 'e2ee' as const,
-          keyId: keys.keyId,
-          nonce: enc.nonce,
-          payload: enc.ciphertext
-        };
-      })
-    );
-  }
-
-  private async decryptInboundOps(ops: SyncPushOp[]): Promise<SyncPushOp[]> {
-    const out: SyncPushOp[] = [];
-    for (const op of ops) {
-      if (op.encryptionMode === 'e2ee') {
-        if (!this.keys || !op.nonce) {
-          throw new WebDavSyncError(
-            'E2EE_REQUIRED',
-            '远端包含端到端加密记录，请在同步设置中开启加密并输入对应口令'
-          );
-        }
-        if (op.keyId && op.keyId !== this.keys.keyId) {
-          throw new WebDavSyncError(
-            'E2EE_KEY_MISMATCH',
-            `加密口令或盐值不匹配（远端指纹 ${op.keyId}，当前本机指纹 ${this.keys.keyId}）`
-          );
-        }
-        try {
-          const plain = await decryptPayload(this.keys.encKey, op.nonce, op.payload);
-          out.push({
-            ...op,
-            encryptionMode: 'none',
-            keyId: null,
-            nonce: null,
-            payload: bytesToBase64(plain)
-          });
-        } catch {
-          throw new WebDavSyncError('E2EE_DECRYPT_FAILED', '端到端加密口令不正确或远端密文已被篡改');
-        }
-      } else {
-        out.push(op);
+  private async writeDeviceHeadHint(
+    sanitizedDeviceId: string,
+    latestBatchKey: string,
+    updatedAt: number
+  ): Promise<void> {
+    try {
+      const headsDir = `${this.endpoint.vaultRootUrl}/heads`;
+      await this.ensureCollection(headsDir);
+      const prevLen = this.lastWrittenHeadBytesByDevice.get(sanitizedDeviceId);
+      const { json, byteLength } = serializeWebDavDeviceHead(
+        { sanitizedDeviceId, latestBatchKey, updatedAt },
+        prevLen
+      );
+      const putRes = await this.send(
+        'PUT',
+        `${headsDir}/${encodeURIComponent(`${sanitizedDeviceId}.json`)}`,
+        { 'Content-Type': 'application/json; charset=utf-8' },
+        json
+      );
+      if (putRes.status >= 200 && putRes.status < 300) {
+        this.lastWrittenHeadBytesByDevice.set(sanitizedDeviceId, byteLength);
+        this.cachedHeadByDevice.set(sanitizedDeviceId, { signature: null, latestBatchKey });
       }
+    } catch {
+      // Best-effort index hint; authoritative op batches live under `ops/<deviceId>/`
     }
-    return out;
   }
 
   async pushOps(
@@ -387,17 +403,7 @@ export class WebDavVaultClient {
       await this.ensureCollection(deviceDirUrl);
     }
 
-    let maxOpHlcWallMs = 0;
-    for (const op of ops) {
-      const colonIdx = op.hlc.indexOf(':');
-      if (colonIdx > 0) {
-        const parsedHlcWall = Number.parseInt(op.hlc.slice(0, colonIdx), 10);
-        if (Number.isFinite(parsedHlcWall) && parsedHlcWall > maxOpHlcWallMs) {
-          maxOpHlcWallMs = parsedHlcWall;
-        }
-      }
-    }
-
+    const maxOpHlcWallMs = extractMaxHlcWallMs(ops);
     const prevKnownTs = options?.knownLastBatchKey
       ? (parseBatchKeyParts(options.knownLastBatchKey)?.timestampMs ?? 0)
       : 0;
@@ -413,7 +419,7 @@ export class WebDavVaultClient {
 
     const batchId = randomBatchId();
     const batchKey = formatWebDavBatchFilename(timestampMs, batchId);
-    const outboundOps = await this.encryptOutboundOps(ops);
+    const outboundOps = await encryptVaultOutboundOps(ops, this.keys);
 
     const batchPayload: WebDavBatchFile = {
       format: 'cure-webdav-batch-v1',
@@ -438,12 +444,8 @@ export class WebDavVaultClient {
       );
     }
 
-    return {
-      vaultId: manifest.vaultId,
-      sanitizedDeviceId,
-      batchKey,
-      acceptedCount: ops.length
-    };
+    await this.writeDeviceHeadHint(sanitizedDeviceId, batchKey, timestampMs);
+    return { vaultId: manifest.vaultId, sanitizedDeviceId, batchKey, acceptedCount: ops.length };
   }
 
   async pullOps(
@@ -451,7 +453,7 @@ export class WebDavVaultClient {
     options?: {
       maxBatches?: number;
       baseSeq?: number;
-      skipBatchKeys?: ReadonlySet<string> | Record<string, ReadonlySet<string> | readonly string[]>;
+      skipBatchKeys?: BatchSkipSetInput;
     }
   ): Promise<WebDavPullBatchesResult> {
     const prevCursor =
@@ -460,25 +462,33 @@ export class WebDavVaultClient {
         : { ...cursorInput };
     const nextCursor: WebDavDeviceCursorMap = { ...prevCursor };
 
-    const isSkippedBatch = (devId: string, batchKey: string): boolean => {
-      const sk = options?.skipBatchKeys;
-      if (!sk) return false;
-      if ('has' in sk && typeof sk.has === 'function') {
-        return sk.has(batchKey) || sk.has(`${devId}/${batchKey}`);
-      }
-      const rec = sk as Record<string, ReadonlySet<string> | readonly string[] | undefined>;
-      const devEntry = rec[devId];
-      if (!devEntry) return false;
-      if (Array.isArray(devEntry)) {
-        return devEntry.includes(batchKey);
-      }
-      return (devEntry as ReadonlySet<string>).has(batchKey);
-    };
-
     const manifest = this.cachedManifest ?? (await this.readManifest());
     if (!manifest) {
       return {
         vaultId: null,
+        ops: [],
+        nextCursor,
+        serializedCursor: serializeWebDavCursor(nextCursor),
+        fetchedBatches: 0,
+        hasMore: false
+      };
+    }
+
+    const headProbe = await probeWebDavHeadChanges({
+      vaultRootUrl: this.endpoint.vaultRootUrl,
+      prevCursor,
+      cachedHeadByDevice: this.cachedHeadByDevice,
+      send: (method, url, headers, body) => this.send(method, url, headers, body)
+    });
+    if (
+      headProbe.supported &&
+      !this.legacyHeadlessDevicesKnown &&
+      this.idleFastPollsSinceFullScan < 8 &&
+      headProbe.candidateDevices.size === 0
+    ) {
+      this.idleFastPollsSinceFullScan += 1;
+      return {
+        vaultId: manifest.vaultId,
         ops: [],
         nextCursor,
         serializedCursor: serializeWebDavCursor(nextCursor),
@@ -520,6 +530,8 @@ export class WebDavVaultClient {
       .filter((e) => e.isCollection)
       .sort((a, b) => a.name.localeCompare(b.name));
 
+    this.idleFastPollsSinceFullScan = 0;
+
     interface PendingBatchRef {
       sanitizedDeviceId: string;
       batchKey: string;
@@ -531,6 +543,13 @@ export class WebDavVaultClient {
 
     for (const devDir of deviceDirs) {
       const devId = devDir.name;
+      if (
+        headProbe.supported &&
+        this.cachedHeadByDevice.has(devId) &&
+        !headProbe.candidateDevices.has(devId)
+      ) {
+        continue;
+      }
       const devUrl = `${this.endpoint.vaultRootUrl}/ops/${encodeURIComponent(devId)}/`;
       const devRes = await this.send(
         'PROPFIND',
@@ -546,15 +565,25 @@ export class WebDavVaultClient {
           devRes.status
         );
       }
-      const lastSeen = prevCursor[devId];
-      const candidateFiles = parseWebDavMultistatusXml(textDecoder.decode(devRes.body), devUrl)
+      const allBatchNames = parseWebDavMultistatusXml(textDecoder.decode(devRes.body), devUrl)
         .filter((e) => !e.isCollection && e.name.endsWith('.json'))
         .map((e) => e.name)
-        .filter((name) => !lastSeen || compareWebDavBatchKeys(name, lastSeen) > 0)
         .sort(compareWebDavBatchKeys);
 
+      if (allBatchNames.length > 0 && headProbe.probedHeadSigs.has(devId)) {
+        this.cachedHeadByDevice.set(devId, {
+          signature: headProbe.probedHeadSigs.get(devId) ?? null,
+          latestBatchKey: allBatchNames[allBatchNames.length - 1]!
+        });
+      }
+
+      const lastSeen = prevCursor[devId];
+      const candidateFiles = allBatchNames.filter(
+        (name) => !lastSeen || compareWebDavBatchKeys(name, lastSeen) > 0
+      );
+
       for (const batchKey of candidateFiles) {
-        if (isSkippedBatch(devId, batchKey)) {
+        if (isBatchKeySkipped(devId, batchKey, options?.skipBatchKeys)) {
           const prevSkipped = maxSkippedByDevice.get(devId);
           if (!prevSkipped || compareWebDavBatchKeys(batchKey, prevSkipped) > 0) {
             maxSkippedByDevice.set(devId, batchKey);
@@ -571,6 +600,9 @@ export class WebDavVaultClient {
       }
     }
 
+    this.legacyHeadlessDevicesKnown =
+      !headProbe.supported || deviceDirs.some((d) => !headProbe.probedHeadSigs.has(d.name));
+
     unseenBatches.sort((a, b) => {
       if (a.timestampMs !== b.timestampMs) return a.timestampMs - b.timestampMs;
       const cmpKey = compareWebDavBatchKeys(a.batchKey, b.batchKey);
@@ -582,7 +614,6 @@ export class WebDavVaultClient {
     const hasMore = unseenBatches.length > maxBatches;
     const slice = hasMore ? unseenBatches.slice(0, maxBatches) : unseenBatches;
 
-    const CONCURRENCY = 4;
     const downloadedBatches: Array<{ ref: PendingBatchRef; file: WebDavBatchFile }> = new Array(
       slice.length
     );
@@ -613,7 +644,7 @@ export class WebDavVaultClient {
       }
     };
     await Promise.all(
-      Array.from({ length: Math.min(CONCURRENCY, slice.length) }, () => worker())
+      Array.from({ length: Math.min(this.concurrency, slice.length) }, () => worker())
     );
 
     const rawCollected: Array<{ op: SyncPushOp; createdAt: number }> = [];
@@ -622,14 +653,10 @@ export class WebDavVaultClient {
       if (!prev || compareWebDavBatchKeys(item.ref.batchKey, prev) > 0) {
         nextCursor[item.ref.sanitizedDeviceId] = item.ref.batchKey;
       }
-      const decryptedOps = await this.decryptInboundOps(item.file.ops);
-      for (const op of decryptedOps) {
-        rawCollected.push({ op, createdAt: item.file.createdAt });
-      }
+      const decryptedOps = await decryptVaultInboundOps(item.file.ops, this.keys, 'WebDAV');
+      for (const op of decryptedOps) rawCollected.push({ op, createdAt: item.file.createdAt });
     }
 
-    // Once all non-skipped unseen batches are drained (!hasMore), advance cursor over batches
-    // uploaded by this client in the current cycle so future cycles do not re-download them.
     if (!hasMore) {
       for (const [devId, maxSkippedKey] of maxSkippedByDevice) {
         const cur = nextCursor[devId];
@@ -639,24 +666,7 @@ export class WebDavVaultClient {
       }
     }
 
-    const byClientOpId = new Map<string, { op: SyncPushOp; createdAt: number }>();
-    for (const entry of rawCollected) {
-      if (!byClientOpId.has(entry.op.clientOpId)) {
-        byClientOpId.set(entry.op.clientOpId, entry);
-      }
-    }
-    const sorted = [...byClientOpId.values()].sort((a, b) => {
-      if (a.op.hlc !== b.op.hlc) return a.op.hlc < b.op.hlc ? -1 : 1;
-      return a.op.clientOpId < b.op.clientOpId ? -1 : a.op.clientOpId > b.op.clientOpId ? 1 : 0;
-    });
-
-    const baseSeq = options?.baseSeq ?? 0;
-    const ops: SequencedOp[] = sorted.map((entry, idx) => ({
-      ...entry.op,
-      seq: baseSeq + idx + 1,
-      serverTime: entry.createdAt
-    }));
-
+    const ops = dedupeAndSequenceInboundOps(rawCollected, options?.baseSeq ?? 0);
     return {
       vaultId: manifest.vaultId,
       ops,
@@ -667,55 +677,41 @@ export class WebDavVaultClient {
     };
   }
 
-  private async resolveRemoteBlobName(plainBlobId: string): Promise<string> {
-    const normalized = plainBlobId.trim().toLowerCase();
-    if (!/^[0-9a-f]{64}$/.test(normalized)) {
-      throw new WebDavSyncError('BLOB_HASH_MISMATCH', `无效的附件 SHA-256 标识：${plainBlobId}`);
-    }
-    if (this.keys && this.opaqueE2eeBlobIds) {
-      return computeBlobLookupId(this.keys.macKey, normalized);
-    }
-    return normalized;
-  }
-
   async hasRemoteBlob(plainBlobId: string): Promise<boolean> {
-    const remoteName = await this.resolveRemoteBlobName(plainBlobId);
-    const url = `${this.endpoint.vaultRootUrl}/blobs/${remoteName}`;
-    const res = await this.send('HEAD', url);
-    if (res.status === 404) return false;
-    return res.status >= 200 && res.status < 300;
+    const { primaryName, legacyPlainFallback } = await resolveCasBlobLookupNames(
+      plainBlobId,
+      this.keys,
+      this.opaqueE2eeBlobIds
+    );
+    const res = await this.send('HEAD', `${this.endpoint.vaultRootUrl}/blobs/${primaryName}`);
+    if (res.status >= 200 && res.status < 300) return true;
+    if (res.status === 404 && legacyPlainFallback) {
+      const fb = await this.send(
+        'HEAD',
+        `${this.endpoint.vaultRootUrl}/blobs/${legacyPlainFallback}`
+      );
+      return fb.status >= 200 && fb.status < 300;
+    }
+    return false;
   }
 
   async uploadBlob(plainBlobId: string, plainBytes: Uint8Array): Promise<void> {
-    const expectedSha = plainBlobId.trim().toLowerCase();
-    if (!/^[0-9a-f]{64}$/.test(expectedSha)) {
-      throw new WebDavSyncError('BLOB_HASH_MISMATCH', `无效的附件 SHA-256 标识：${plainBlobId}`);
-    }
-    const localSha = await computeSha256Hex(plainBytes);
-    if (localSha !== expectedSha) {
-      throw new WebDavSyncError(
-        'BLOB_HASH_MISMATCH',
-        `本地附件摘要不匹配（期望 ${expectedSha}，实际 ${localSha}）`
-      );
-    }
-
+    const { expectedSha, primaryName } = await resolveCasBlobLookupNames(
+      plainBlobId,
+      this.keys,
+      this.opaqueE2eeBlobIds
+    );
     await this.ensureVaultInitialized();
-    if (await this.hasRemoteBlob(expectedSha)) return;
+    const headPrimary = await this.send(
+      'HEAD',
+      `${this.endpoint.vaultRootUrl}/blobs/${primaryName}`
+    );
+    if (headPrimary.status >= 200 && headPrimary.status < 300) return;
 
-    let uploadBytes: Uint8Array = plainBytes;
-    if (this.keys) {
-      const enc = await encryptPayload(this.keys.encKey, plainBytes);
-      const nonceBytes = base64ToBytes(enc.nonce);
-      const ctBytes = base64ToBytes(enc.ciphertext);
-      uploadBytes = new Uint8Array(nonceBytes.byteLength + ctBytes.byteLength);
-      uploadBytes.set(nonceBytes, 0);
-      uploadBytes.set(ctBytes, nonceBytes.byteLength);
-    }
-
-    const remoteName = await this.resolveRemoteBlobName(expectedSha);
+    const uploadBytes = await packCasBlobForUpload(expectedSha, plainBytes, this.keys);
     const putRes = await this.send(
       'PUT',
-      `${this.endpoint.vaultRootUrl}/blobs/${remoteName}`,
+      `${this.endpoint.vaultRootUrl}/blobs/${primaryName}`,
       { 'Content-Type': 'application/octet-stream' },
       uploadBytes
     );
@@ -729,12 +725,15 @@ export class WebDavVaultClient {
   }
 
   async downloadBlob(plainBlobId: string): Promise<Uint8Array | null> {
-    const expectedSha = plainBlobId.trim().toLowerCase();
-    if (!/^[0-9a-f]{64}$/.test(expectedSha)) {
-      throw new WebDavSyncError('BLOB_HASH_MISMATCH', `无效的附件 SHA-256 标识：${plainBlobId}`);
+    const { expectedSha, primaryName, legacyPlainFallback } = await resolveCasBlobLookupNames(
+      plainBlobId,
+      this.keys,
+      this.opaqueE2eeBlobIds
+    );
+    let getRes = await this.send('GET', `${this.endpoint.vaultRootUrl}/blobs/${primaryName}`);
+    if (getRes.status === 404 && legacyPlainFallback) {
+      getRes = await this.send('GET', `${this.endpoint.vaultRootUrl}/blobs/${legacyPlainFallback}`);
     }
-    const remoteName = await this.resolveRemoteBlobName(expectedSha);
-    const getRes = await this.send('GET', `${this.endpoint.vaultRootUrl}/blobs/${remoteName}`);
     if (getRes.status === 404) return null;
     if (getRes.status < 200 || getRes.status >= 300) {
       throw new WebDavSyncError(
@@ -743,38 +742,6 @@ export class WebDavVaultClient {
         getRes.status
       );
     }
-
-    let plainBytes = getRes.body;
-    if (this.keys) {
-      if (plainBytes.byteLength <= 12) {
-        throw new WebDavSyncError(
-          'E2EE_DECRYPT_FAILED',
-          `远端加密附件 ${expectedSha.slice(0, 12)} 长度异常或已损坏`
-        );
-      }
-      const nonce = plainBytes.subarray(0, 12);
-      const ct = plainBytes.subarray(12);
-      try {
-        plainBytes = await decryptPayload(
-          this.keys.encKey,
-          bytesToBase64(nonce),
-          bytesToBase64(ct)
-        );
-      } catch {
-        throw new WebDavSyncError(
-          'E2EE_DECRYPT_FAILED',
-          `加密附件 ${expectedSha.slice(0, 12)} 解密校验失败（口令不匹配或文件已被篡改）`
-        );
-      }
-    }
-
-    const actualSha = await computeSha256Hex(plainBytes);
-    if (actualSha !== expectedSha) {
-      throw new WebDavSyncError(
-        'BLOB_HASH_MISMATCH',
-        `远端附件 ${expectedSha.slice(0, 12)} SHA-256 摘要校验失败（期望 ${expectedSha}，实际 ${actualSha}）`
-      );
-    }
-    return plainBytes;
+    return unpackAndVerifyCasBlobDownload(expectedSha, getRes.body, this.keys, 'WebDAV');
   }
 }

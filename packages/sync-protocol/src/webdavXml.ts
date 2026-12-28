@@ -34,9 +34,9 @@ export interface WebDavPropfindEntry {
 
 function decodePathSegmentSafe(seg: string): string {
   try {
-    return decodeURIComponent(seg);
+    return decodeURIComponent(seg).normalize('NFC');
   } catch {
-    return seg;
+    return seg.normalize('NFC');
   }
 }
 

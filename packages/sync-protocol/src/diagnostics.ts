@@ -14,6 +14,7 @@ import {
 } from './webdav';
 
 export * from './pairing';
+export * from './s3Diagnostics';
 
 export type SyncDiagnosticErrorCode =
   | 'INVALID_URL'

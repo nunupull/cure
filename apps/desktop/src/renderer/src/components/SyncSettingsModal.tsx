@@ -1,8 +1,9 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { AlertTriangle, Cloud, HardDrive, Lock, RefreshCw, X } from 'lucide-react';
+import { AlertTriangle, Cloud, Database, HardDrive, Lock, RefreshCw, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type {
   CureServerPairingProfile,
+  S3PairingProfile,
   SyncPairingBundle,
   WebDavPairingProfile
 } from '@cure/sync-protocol';
@@ -12,6 +13,7 @@ import { useVaultStore } from '../store/vaultStore';
 import { AppearanceSettingsSection } from './settings/AppearanceSettingsSection';
 import { CureServerSyncPanel } from './settings/CureServerSyncPanel';
 import { LocalVaultStorageSection } from './settings/LocalVaultStorageSection';
+import { S3SyncPanel } from './settings/S3SyncPanel';
 import { ImportPairingCodeBar, LanMobileBridgeSection } from './settings/SyncPairingAndLanSection';
 import { WebDavSyncPanel } from './settings/WebDavSyncPanel';
 
@@ -27,19 +29,22 @@ export function SyncSettingsModal() {
   const syncState = useSyncExternalStore(syncController.subscribe, syncController.getState);
   const session = useSyncExternalStore(syncController.subscribe, syncController.getSession);
   const webdavSession = useSyncExternalStore(syncController.subscribe, syncController.getWebDavSession);
+  const s3Session = useSyncExternalStore(syncController.subscribe, syncController.getS3Session);
   const activeBackend = syncController.getActiveBackend();
   const activeE2ee = syncController.getActiveE2ee();
 
-  const [syncTab, setSyncTab] = useState<'cure-server' | 'webdav'>('cure-server');
+  const [syncTab, setSyncTab] = useState<'cure-server' | 'webdav' | 's3'>('cure-server');
   const [serverPrefill, setServerPrefill] = useState<CureServerPairingProfile | null>(null);
   const [webdavPrefill, setWebdavPrefill] = useState<WebDavPairingProfile | null>(null);
+  const [s3Prefill, setS3Prefill] = useState<S3PairingProfile | null>(null);
   const [attSummary, setAttSummary] = useState({ totalRequired: 0, missingLocal: 0, pendingUpload: 0 });
 
   useEffect(() => {
     if (!open) return;
     void useVaultStore.getState().refreshOutboxCount();
     void syncController.getAttachmentSummary().then(setAttSummary).catch(() => {});
-    if (activeBackend === 'webdav') setSyncTab('webdav');
+    if (activeBackend === 's3') setSyncTab('s3');
+    else if (activeBackend === 'webdav') setSyncTab('webdav');
     else if (activeBackend === 'cure-server') setSyncTab('cure-server');
   }, [open, activeBackend, syncState.lastSyncedAt]);
 
@@ -56,6 +61,9 @@ export function SyncSettingsModal() {
     } else if (p.kind === 'webdav') {
       setSyncTab('webdav');
       setWebdavPrefill({ ...p });
+    } else if (p.kind === 's3') {
+      setSyncTab('s3');
+      setS3Prefill({ ...p });
     } else {
       toast('该配对码为局域网手机直连码，请在手机端打开「局域网直连」粘贴连接');
     }
@@ -78,9 +86,7 @@ export function SyncSettingsModal() {
     <div
       className="fixed inset-0 flex items-center justify-center bg-[var(--surface-scrim)] p-4"
       style={{ zIndex: 'var(--z-modal)' }}
-      onPointerDown={(e) => {
-        if (e.target === e.currentTarget) setOpen(false);
-      }}
+      onPointerDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}
     >
       <div
         role="dialog"
@@ -108,7 +114,7 @@ export function SyncSettingsModal() {
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <h3 className="flex items-center gap-1.5 text-[12px] font-semibold tracking-wider text-ink-muted uppercase">
                 <Cloud size={13.5} />
-                多设备云同步（自建服务 / WebDAV 网盘与 NAS）
+                多设备云同步（自建服务 / WebDAV / S3 对象存储）
               </h3>
               <div className="cure-tabular flex flex-wrap items-center gap-1.5 text-[12px]">
                 <span
@@ -130,9 +136,7 @@ export function SyncSettingsModal() {
                 >
                   {activeE2ee?.enabled && <Lock size={11} />}
                   {statusLabel}
-                  {syncState.lastSyncedAt
-                    ? ` · ${new Date(syncState.lastSyncedAt).toLocaleTimeString()}`
-                    : ''}
+                  {syncState.lastSyncedAt ? ` · ${new Date(syncState.lastSyncedAt).toLocaleTimeString()}` : ''}
                 </span>
                 <span className="rounded-full bg-sunken px-2.5 py-0.5 text-ink-secondary">
                   待同步队列：{outboxCount}
@@ -143,46 +147,53 @@ export function SyncSettingsModal() {
 
             <div className="flex flex-col gap-3 rounded-[var(--radius-md)] bg-sunken/70 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1 rounded-[var(--radius-xs)] bg-paper p-0.5 text-[12.5px]">
+                <div className="flex flex-wrap items-center gap-1 rounded-[var(--radius-xs)] bg-paper p-0.5 text-[12.5px]">
                   <button
                     type="button"
                     aria-pressed={syncTab === 'cure-server'}
                     onClick={() => setSyncTab('cure-server')}
-                    className="inline-flex items-center gap-1.5 rounded-[4px] px-3 py-1 font-medium"
+                    className="inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 font-medium"
                     style={{
-                      backgroundColor:
-                        syncTab === 'cure-server' ? 'var(--accent-seal-soft)' : 'transparent',
-                      color:
-                        syncTab === 'cure-server' ? 'var(--accent-seal)' : 'var(--ink-secondary)'
+                      backgroundColor: syncTab === 'cure-server' ? 'var(--accent-seal-soft)' : 'transparent',
+                      color: syncTab === 'cure-server' ? 'var(--accent-seal)' : 'var(--ink-secondary)'
                     }}
                   >
                     <Cloud size={13} />
-                    自建同步服务器
-                    {activeBackend === 'cure-server' && (
-                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--sem-success)]" />
-                    )}
+                    自建同步服务
+                    {activeBackend === 'cure-server' && <span className="h-1.5 w-1.5 rounded-full bg-[var(--sem-success)]" />}
                   </button>
                   <button
                     type="button"
                     aria-pressed={syncTab === 'webdav'}
                     onClick={() => setSyncTab('webdav')}
-                    className="inline-flex items-center gap-1.5 rounded-[4px] px-3 py-1 font-medium"
+                    className="inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 font-medium"
                     style={{
-                      backgroundColor:
-                        syncTab === 'webdav' ? 'var(--accent-seal-soft)' : 'transparent',
+                      backgroundColor: syncTab === 'webdav' ? 'var(--accent-seal-soft)' : 'transparent',
                       color: syncTab === 'webdav' ? 'var(--accent-seal)' : 'var(--ink-secondary)'
                     }}
                   >
                     <HardDrive size={13} />
-                    WebDAV 网盘 / NAS
-                    {activeBackend === 'webdav' && (
-                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--sem-success)]" />
-                    )}
+                    WebDAV / NAS
+                    {activeBackend === 'webdav' && <span className="h-1.5 w-1.5 rounded-full bg-[var(--sem-success)]" />}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={syncTab === 's3'}
+                    onClick={() => setSyncTab('s3')}
+                    className="inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 font-medium"
+                    style={{
+                      backgroundColor: syncTab === 's3' ? 'var(--accent-seal-soft)' : 'transparent',
+                      color: syncTab === 's3' ? 'var(--accent-seal)' : 'var(--ink-secondary)'
+                    }}
+                  >
+                    <Database size={13} />
+                    S3 对象存储
+                    {activeBackend === 's3' && <span className="h-1.5 w-1.5 rounded-full bg-[var(--sem-success)]" />}
                   </button>
                 </div>
 
                 <span className="text-[12px] text-ink-secondary">
-                  加密模式：{activeE2ee?.enabled ? `端到端加密（${activeE2ee.keyId}）` : '默认明文'}
+                  加密：{activeE2ee?.enabled ? `端到端加密（${activeE2ee.keyId}）` : '默认明文'}
                 </span>
               </div>
 
@@ -191,8 +202,7 @@ export function SyncSettingsModal() {
                   <span className="inline-flex min-w-0 flex-1 items-center gap-1.5">
                     <AlertTriangle size={13.5} className="shrink-0" />
                     <span>
-                      {syncState.lastError ??
-                        `有 ${missingLocalBlobCount} 份同步附件尚未下载或未通过 SHA-256 校验`}
+                      {syncState.lastError ?? `有 ${missingLocalBlobCount} 份同步附件尚未下载或未通过 SHA-256 校验`}
                     </span>
                   </span>
                   {activeBackend !== 'none' && (
@@ -202,10 +212,7 @@ export function SyncSettingsModal() {
                       onClick={() => void syncController.syncNow()}
                       className="cure-wash inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--sem-danger)]/40 bg-paper px-2.5 py-0.5 text-[12px] font-medium text-[var(--sem-danger)]"
                     >
-                      <RefreshCw
-                        size={11.5}
-                        className={syncState.status === 'syncing' ? 'animate-spin' : ''}
-                      />
+                      <RefreshCw size={11.5} className={syncState.status === 'syncing' ? 'animate-spin' : ''} />
                       重试同步附件
                     </button>
                   )}
@@ -220,11 +227,17 @@ export function SyncSettingsModal() {
                   defaultServerUrl={meta?.serverUrl ?? 'http://127.0.0.1:8787'}
                   prefill={serverPrefill}
                 />
-              ) : (
+              ) : syncTab === 'webdav' ? (
                 <WebDavSyncPanel
                   webdavSession={webdavSession}
                   syncState={syncState}
                   prefill={webdavPrefill}
+                />
+              ) : (
+                <S3SyncPanel
+                  s3Session={s3Session}
+                  syncState={syncState}
+                  prefill={s3Prefill}
                 />
               )}
 
@@ -233,9 +246,7 @@ export function SyncSettingsModal() {
           </section>
 
           <LanMobileBridgeSection open={open} />
-
           <AppearanceSettingsSection open={open} />
-
           <LocalVaultStorageSection
             open={open}
             activeDeskId={activeDeskId}

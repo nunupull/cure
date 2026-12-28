@@ -8,6 +8,7 @@ import {
   buildSyncTargetKey,
   buildWebDavSyncTargetKey,
   compareWebDavBatchKeys,
+  computeBlobLookupId,
   computeSha256Hex,
   createFetchWebDavTransport,
   decodeSyncPairingBundle,
@@ -17,12 +18,14 @@ import {
   encodeSyncPairingBundle,
   generateSaltBase64,
   generateSelfHostDockerCompose,
+  isNutstoreWebDavUrl,
   parseWebDavCursor,
   parseWebDavMultistatusXml,
   serializeWebDavCursor,
   type SequencedOp,
   type SyncPushOp,
   type WebDavBlobDescriptor,
+  type WebDavHttpTransport,
   type WebDavLocalSyncStore
 } from '../index';
 
@@ -1049,5 +1052,176 @@ describe('Connection Diagnostics, Pairing Bundle URI, and Self-Host Docker Compo
     expect(() =>
       generateSelfHostDockerCompose({ port: 8787, publicDomain: 'bad.com"\n  privileged: true' })
     ).toThrow();
+  });
+});
+
+describe('WebDAV v0.4.0 Hardening (E2EE HMAC blob + v0.3.0 fallback, heads/ O(1) idle poll, 503/429 backoff, NFD->NFC)', () => {
+  it('defaults opaqueE2eeBlobIds to true for cross-device HMAC lookup and falls back to v0.3.0 plaintext blob names on 404', async () => {
+    const srv = await startLocalWebDavServer();
+    activeServers.push(srv);
+
+    const salt = generateSaltBase64();
+    const keys = await deriveVaultKeys('v040-cross-device-blob-fix', salt, 10_000);
+    const transport = createFetchWebDavTransport();
+
+    // Simulate a legacy v0.3.0 Desktop client that uploaded an E2EE blob under `blobs/<plainSha256>`
+    const legacyV030Client = new WebDavVaultClient({
+      url: srv.baseUrl,
+      remotePath: '/CureVault',
+      username: 'researcher',
+      password: 'app-token-9876',
+      transport,
+      keys,
+      opaqueE2eeBlobIds: false
+    });
+    const legacyBytes = new TextEncoder().encode('Legacy v0.3.0 Desktop E2EE Attachment');
+    const legacySha = await computeSha256Hex(legacyBytes);
+    const legacyHmacName = await computeBlobLookupId(keys.macKey, legacySha);
+
+    await legacyV030Client.uploadBlob(legacySha, legacyBytes);
+    expect(srv.files.has(`/dav/CureVault/cure-vault-v1/blobs/${legacySha}`)).toBe(true);
+    expect(srv.files.has(`/dav/CureVault/cure-vault-v1/blobs/${legacyHmacName}`)).toBe(false);
+
+    // Default v0.4.0 client (`opaqueE2eeBlobIds` omitted -> true) MUST transparently read v0.3.0 blob AND upload new blobs via HMAC!
+    const v040Client = new WebDavVaultClient({
+      url: srv.baseUrl,
+      remotePath: '/CureVault',
+      username: 'researcher',
+      password: 'app-token-9876',
+      transport,
+      keys
+    });
+    expect(await v040Client.hasRemoteBlob(legacySha)).toBe(true);
+    const recovered = await v040Client.downloadBlob(legacySha);
+    expect(new TextDecoder().decode(recovered!)).toBe('Legacy v0.3.0 Desktop E2EE Attachment');
+
+    const newBytes = new TextEncoder().encode('New v0.4.0 Cross-Device E2EE Attachment');
+    const newSha = await computeSha256Hex(newBytes);
+    const newHmacName = await computeBlobLookupId(keys.macKey, newSha);
+    await v040Client.uploadBlob(newSha, newBytes);
+    expect(srv.files.has(`/dav/CureVault/cure-vault-v1/blobs/${newHmacName}`)).toBe(true);
+    expect(srv.files.has(`/dav/CureVault/cure-vault-v1/blobs/${newSha}`)).toBe(false);
+  });
+
+  it('skips O(D) ops PROPFINDs when heads/ is unchanged, falls back cleanly for headless v0.3.0 devices, and retries HTTP 503/429', async () => {
+    expect(isNutstoreWebDavUrl('https://dav.jianguoyun.com/dav/')).toBe(true);
+    expect(isNutstoreWebDavUrl('https://cloud.example.com/remote.php/dav/')).toBe(false);
+
+    const srv = await startLocalWebDavServer({ dialect: 'nutstore' });
+    activeServers.push(srv);
+
+    const devA = createMemoryWebDavDevice({ deviceId: 'nutstore-dev-a', url: srv.baseUrl });
+    const devB = createMemoryWebDavDevice({ deviceId: 'nutstore-dev-b', url: srv.baseUrl });
+
+    devA.outbox.push(
+      makeFieldOp({
+        clientOpId: 'head-op-a1',
+        hlc: '0001735400500001:0001:a',
+        entityId: 'leaf-h1',
+        field: 'title',
+        value: '坚果云头部索引卡片 A'
+      })
+    );
+    devB.outbox.push(
+      makeFieldOp({
+        clientOpId: 'head-op-b1',
+        hlc: '0001735400500002:0001:b',
+        entityId: 'leaf-h2',
+        field: 'title',
+        value: '坚果云头部索引卡片 B'
+      })
+    );
+    await devA.engine.syncNow();
+    await devB.engine.syncNow();
+
+    const devObserver = createMemoryWebDavDevice({ deviceId: 'nutstore-observer', url: srv.baseUrl });
+    await devObserver.engine.syncNow();
+    expect(devObserver.applied).toHaveLength(2);
+
+    // Idle poll on multi-device vault MUST issue only 1 PROPFIND (`heads/`), skipping `ops/` & `ops/<dev>/`!
+    const propfindsBeforeIdle = srv.counts.PROPFIND!;
+    const getsBeforeIdle = srv.counts.GET!;
+    await devObserver.engine.syncNow();
+    expect(srv.counts.PROPFIND! - propfindsBeforeIdle).toBe(1);
+    expect(srv.counts.GET! - getsBeforeIdle).toBe(0);
+
+    // Verify HTTP 503 BlockedTemporarily + 429 Retry-After backoff recovery & RATE_LIMITED exhaustion
+    const baseTransport = createFetchWebDavTransport();
+    let throttlesRemaining = 2;
+    const flakyNutstoreTransport: WebDavHttpTransport = {
+      request: async (req) => {
+        if (throttlesRemaining > 0) {
+          throttlesRemaining -= 1;
+          return {
+            status: throttlesRemaining === 1 ? 503 : 429,
+            headers: { 'retry-after': '0' },
+            body: new TextEncoder().encode('BlockedTemporarily')
+          };
+        }
+        return baseTransport.request(req);
+      }
+    };
+
+    const resilientClient = new WebDavVaultClient({
+      url: srv.baseUrl,
+      remotePath: '/Cure空间/研究课题',
+      username: 'researcher',
+      password: 'app-token-9876',
+      transport: flakyNutstoreTransport,
+      retryPolicy: { maxRetries: 3, baseDelayMs: 5, maxDelayMs: 30 }
+    });
+    const manifest = await resilientClient.readManifest();
+    expect(manifest?.format).toBe('cure-webdav-v1');
+    expect(throttlesRemaining).toBe(0);
+
+    const alwaysBlockedClient = new WebDavVaultClient({
+      url: srv.baseUrl,
+      remotePath: '/Cure空间/研究课题',
+      username: 'researcher',
+      password: 'app-token-9876',
+      transport: {
+        request: async () => ({
+          status: 503,
+          headers: { 'retry-after': '0' },
+          body: new TextEncoder().encode('BlockedTemporarily')
+        })
+      },
+      retryPolicy: { maxRetries: 1, baseDelayMs: 5, maxDelayMs: 15 }
+    });
+    await expect(alwaysBlockedClient.readManifest()).rejects.toMatchObject({
+      code: 'RATE_LIMITED',
+      status: 503
+    } satisfies Partial<WebDavSyncError>);
+  });
+
+  it('normalizes macOS NFD percent-encoded href segments to NFC during PROPFIND XML parsing', () => {
+    // 'Café-ガ' decomposed in NFD ('Cafe\u0301-\u30AB\u3099') vs NFC ('Café-ガ')
+    const nfdSegment = 'Cafe\u0301-\u30AB\u3099'.normalize('NFD');
+    const nfcSegment = 'Café-ガ'.normalize('NFC');
+    expect(nfdSegment).not.toBe(nfcSegment);
+
+    const encodedNfd = encodeURIComponent(nfdSegment);
+    const xml = `<?xml version="1.0" encoding="utf-8"?>
+      <D:multistatus xmlns:D="DAV:">
+        <D:response>
+          <D:href>/dav/${encodedNfd}/</D:href>
+          <D:propstat>
+            <D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop>
+            <D:status>HTTP/1.1 200 OK</D:status>
+          </D:propstat>
+        </D:response>
+        <D:response>
+          <D:href>/dav/${encodedNfd}/1735400000001-b1.json</D:href>
+          <D:propstat>
+            <D:prop><D:resourcetype/><D:getcontentlength>128</D:getcontentlength></D:prop>
+            <D:status>HTTP/1.1 200 OK</D:status>
+          </D:propstat>
+        </D:response>
+      </D:multistatus>`;
+
+    const entries = parseWebDavMultistatusXml(xml, `https://nas.example.com/dav/${nfcSegment}/`);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.name).toBe('1735400000001-b1.json');
+    expect(entries[0]!.decodedPath).toBe(`/dav/${nfcSegment}/1735400000001-b1.json`);
   });
 });

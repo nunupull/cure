@@ -61,10 +61,25 @@ export const LanBridgePairingProfileSchema = z.object({
 });
 export type LanBridgePairingProfile = z.infer<typeof LanBridgePairingProfileSchema>;
 
+export const S3PairingProfileSchema = z.object({
+  kind: z.literal('s3'),
+  endpoint: HttpUrlStringSchema,
+  bucket: z.string().min(1).max(256),
+  region: z.string().max(128).optional(),
+  accessKeyId: z.string().min(1).max(256),
+  secretAccessKey: z.string().max(512).optional(),
+  keyPrefix: z.string().max(512).optional(),
+  forcePathStyle: z.boolean().optional(),
+  vaultId: z.string().max(128).optional(),
+  e2ee: CureSyncE2eeBundleSchema.optional()
+});
+export type S3PairingProfile = z.infer<typeof S3PairingProfileSchema>;
+
 export const SyncPairingProfileSchema = z.discriminatedUnion('kind', [
   CureServerPairingProfileSchema,
   WebDavPairingProfileSchema,
-  LanBridgePairingProfileSchema
+  LanBridgePairingProfileSchema,
+  S3PairingProfileSchema
 ]);
 export type SyncPairingProfile = z.infer<typeof SyncPairingProfileSchema>;
 
@@ -133,6 +148,15 @@ function sanitizeProfileSecrets(
       ...rest,
       ...(cleanE2ee ? { e2ee: cleanE2ee } : {}),
       ...(includeSecrets && password ? { password } : {})
+    };
+  }
+  if (profile.kind === 's3') {
+    const { secretAccessKey, e2ee, ...rest } = profile;
+    const cleanE2ee = sanitizeE2eeBundle(e2ee, includeSecrets);
+    return {
+      ...rest,
+      ...(cleanE2ee ? { e2ee: cleanE2ee } : {}),
+      ...(includeSecrets && secretAccessKey ? { secretAccessKey } : {})
     };
   }
   const { token, url, urls, ...rest } = profile;

@@ -182,14 +182,32 @@ export interface WebDavIpcRequest {
   method: 'GET' | 'PUT' | 'HEAD' | 'MKCOL' | 'PROPFIND';
   url: string;
   headers?: Record<string, string>;
+  body?: Uint8Array | null;
   bodyBase64?: string | null;
+  binaryResponse?: boolean;
   timeoutMs?: number;
 }
 
 export interface WebDavIpcResponse {
   status: number;
   headers: Record<string, string>;
+  body?: Uint8Array;
   bodyBase64: string;
+}
+
+export interface S3IpcRequest {
+  method: 'GET' | 'PUT' | 'HEAD';
+  url: string;
+  headers?: Record<string, string>;
+  body?: Uint8Array | null;
+  bodyBase64?: string | null;
+  timeoutMs?: number;
+}
+
+export interface S3IpcResponse {
+  status: number;
+  headers: Record<string, string>;
+  body: Uint8Array;
 }
 
 export type ManuscriptExportFormat = 'docx' | 'html' | 'zip' | 'md';
@@ -330,9 +348,19 @@ export interface CureDesktopApi {
   saveBlobBytes: (params: {
     filename: string;
     mime: string;
-    base64: string;
+    bytes?: Uint8Array;
+    base64?: string;
+    expectedBlobId?: string;
     isUploaded?: boolean;
   }) => Promise<BlobMeta>;
+  writeBlobBytes: (params: {
+    filename: string;
+    mime: string;
+    bytes: Uint8Array;
+    expectedBlobId?: string;
+    isUploaded?: boolean;
+  }) => Promise<BlobMeta>;
+  readBlobBytes: (blobId: string) => Promise<Uint8Array | null>;
   resolveBlobUrl: (blobId: string, mime: string) => Promise<string | null>;
   listPendingBlobs: () => Promise<BlobMeta[]>;
   readBlobBase64: (blobId: string) => Promise<string | null>;
@@ -350,6 +378,9 @@ export interface CureDesktopApi {
   executeWebDavRequest: (req: WebDavIpcRequest) => Promise<WebDavIpcResponse>;
   getWebDavCursor: (targetKey: string) => Promise<string | null>;
   setWebDavCursor: (targetKey: string, cursor: string | null) => Promise<void>;
+  executeS3Request: (req: S3IpcRequest) => Promise<S3IpcResponse>;
+  getS3Cursor: (targetKey: string) => Promise<string | null>;
+  setS3Cursor: (targetKey: string, cursor: string | null) => Promise<void>;
   exportManuscript: (params: {
     deskId: string;
     format: ManuscriptExportFormat;

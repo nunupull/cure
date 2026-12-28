@@ -1,0 +1,435 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { App, BrowserWindow, Dialog, IpcMain, IpcMainInvokeEvent, Shell } from 'electron';
+import { classifyFile, sanitizeFilename, type BlobMeta } from '@cure/core';
+import type { SqlitePool } from '../db/pool';
+import {
+  ingestLocalFileToCasDir,
+  isValidVaultBlobId,
+  stageBlobForExternalOpen
+} from '../blobProtocol';
+import { clipWebPageSafely, extractArticleFromHtml } from '../clipper';
+import { parseDocumentBuffer } from '../docParser';
+import type { VaultMirrorManager } from '../vaultMirror';
+import type {
+  ExportVaultBackupResult,
+  ImportedDocumentPayload,
+  ParsedDocumentPayload,
+  RestoreVaultBackupResult
+} from '../../shared/ipc';
+
+const MAX_INLINE_BLOB_BYTES = 128 * 1024 * 1024;
+const MAX_SYNC_BLOB_BYTES = 64 * 1024 * 1024;
+
+function isSameOrInsidePath(parent: string, child: string): boolean {
+  const rel = path.relative(parent, child);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+export async function storeBlobBytesInCas(params: {
+  db: SqlitePool;
+  blobsDir: string;
+  filename: string;
+  mime: string;
+  bytes: Uint8Array;
+  expectedBlobId?: string;
+  isUploaded?: boolean;
+}): Promise<BlobMeta> {
+  const buf = Buffer.isBuffer(params.bytes)
+    ? params.bytes
+    : Buffer.from(params.bytes.buffer, params.bytes.byteOffset, params.bytes.byteLength);
+  if (buf.byteLength > MAX_INLINE_BLOB_BYTES) {
+    throw new Error('附件超过 128 MiB 限制');
+  }
+  const blobId = crypto.createHash('sha256').update(buf).digest('hex');
+  if (
+    params.expectedBlobId &&
+    /^[0-9a-f]{64}$/i.test(params.expectedBlobId) &&
+    blobId !== params.expectedBlobId.toLowerCase()
+  ) {
+    throw new Error(`附件 SHA-256 摘要校验未通过（期望 ${params.expectedBlobId.slice(0, 12)}…，实际 ${blobId.slice(0, 12)}…）`);
+  }
+  fs.mkdirSync(params.blobsDir, { recursive: true });
+  const dest = path.join(params.blobsDir, blobId);
+  if (!fs.existsSync(dest)) {
+    const tmp = `${dest}.tmp-${crypto.randomUUID().slice(0, 8)}`;
+    fs.writeFileSync(tmp, buf);
+    fs.renameSync(tmp, dest);
+  }
+  const isUploaded = Boolean(params.isUploaded);
+  const meta: BlobMeta = {
+    blobId,
+    mime: params.mime || 'application/octet-stream',
+    size: buf.byteLength,
+    filename: path.basename(params.filename || 'attachment') || 'attachment',
+    isUploaded,
+    localPresent: true,
+    createdAt: Date.now()
+  };
+  await params.db.run(
+    `INSERT INTO blobs(blob_id, mime, size, filename, is_uploaded, local_present, created_at)
+     VALUES (?, ?, ?, ?, ?, 1, ?)
+     ON CONFLICT(blob_id) DO UPDATE SET
+       local_present = 1,
+       is_uploaded = CASE WHEN excluded.is_uploaded = 1 THEN 1 ELSE blobs.is_uploaded END,
+       filename = excluded.filename`,
+    [meta.blobId, meta.mime, meta.size, meta.filename, isUploaded ? 1 : 0, meta.createdAt]
+  );
+  return meta;
+}
+
+export async function readLocalBlobBytesFromCas(
+  blobsDir: string,
+  blobId: string,
+  maxBytes = MAX_SYNC_BLOB_BYTES
+): Promise<Uint8Array | null> {
+  if (!isValidVaultBlobId(String(blobId ?? ''))) return null;
+  const filePath = path.join(blobsDir, blobId.toLowerCase());
+  if (!fs.existsSync(filePath)) return null;
+  const stat = fs.statSync(filePath);
+  if (stat.size > maxBytes) {
+    throw new Error(`单个同步附件超过 ${Math.round(maxBytes / (1024 * 1024))} MiB 上限`);
+  }
+  const buf = await fs.promises.readFile(filePath);
+  return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+}
+
+export interface RegisterBlobClipperIpcDeps {
+  app: Pick<App, 'getPath' | 'getPreferredSystemLanguages'>;
+  dialog: Pick<Dialog, 'showOpenDialog' | 'showSaveDialog'>;
+  shell: Pick<Shell, 'openPath' | 'showItemInFolder'>;
+  ipcMain: Pick<IpcMain, 'handle'>;
+  isTrustedSender: (event: IpcMainInvokeEvent) => boolean;
+  getMainWindow: () => BrowserWindow | null;
+  getPool: () => SqlitePool;
+  userDataPath: string;
+  vaultDir: string;
+  blobsDir: string;
+  vaultMirror: VaultMirrorManager;
+  onMirrorDirChanged: (mirrorDir: string | null) => void;
+  promptExportVaultBackup: () => Promise<ExportVaultBackupResult>;
+  promptRestoreVaultBackup: () => Promise<RestoreVaultBackupResult>;
+}
+
+export function registerBlobClipperIpc(deps: RegisterBlobClipperIpcDeps): void {
+  const {
+    app, dialog, shell, ipcMain, isTrustedSender, getMainWindow, getPool,
+    userDataPath, vaultDir, blobsDir, vaultMirror, onMirrorDirChanged,
+    promptExportVaultBackup, promptRestoreVaultBackup
+  } = deps;
+
+  ipcMain.handle('cure:mirror:status', (event) => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+    return vaultMirror.getStatus();
+  });
+
+  ipcMain.handle('cure:mirror:pick-enable', async (event) => {
+    const win = getMainWindow();
+    if (!isTrustedSender(event) || !win) throw new Error('Untrusted sender');
+    const res = await dialog.showOpenDialog(win, {
+      title: '选择本地同步文件夹',
+      properties: ['openDirectory', 'createDirectory']
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    const picked = path.resolve(res.filePaths[0]!);
+    const norm = (p: string) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+    if (
+      isSameOrInsidePath(norm(vaultDir), norm(picked)) ||
+      isSameOrInsidePath(norm(picked), norm(vaultDir)) ||
+      isSameOrInsidePath(norm(userDataPath), norm(picked)) ||
+      isSameOrInsidePath(norm(picked), norm(userDataPath))
+    ) {
+      return { ...vaultMirror.getStatus(), lastError: '不能选择应用内部数据目录或其上级目录作为同步文件夹' };
+    }
+    const status = await vaultMirror.start(picked);
+    if (status.enabled && status.dir) onMirrorDirChanged(status.dir);
+    return status;
+  });
+
+  ipcMain.handle('cure:mirror:sync-now', async (event) => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+    return vaultMirror.syncAllToDisk();
+  });
+
+  ipcMain.handle('cure:mirror:disable', (event) => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+    vaultMirror.stop();
+    onMirrorDirChanged(null);
+    return vaultMirror.getStatus();
+  });
+
+  ipcMain.handle('cure:backup:export', async (event) => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+    return promptExportVaultBackup();
+  });
+
+  ipcMain.handle('cure:backup:pick-restore', async (event) => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+    return promptRestoreVaultBackup();
+  });
+
+  ipcMain.handle(
+    'cure:export:file',
+    async (
+      event,
+      params: { suggestedName: string; filters: Array<{ name: string; extensions: string[] }>; content: string }
+    ) => {
+      const win = getMainWindow();
+      if (!isTrustedSender(event) || !win) throw new Error('Untrusted sender');
+      const ext = params.filters[0]?.extensions[0] ?? 'md';
+      const defaultPath = path.join(app.getPath('documents'), sanitizeFilename(params.suggestedName, ext));
+      const res = await dialog.showSaveDialog(win, { defaultPath, filters: params.filters });
+      if (res.canceled || !res.filePath) return { saved: false };
+      fs.writeFileSync(res.filePath, params.content, 'utf8');
+      return { saved: true, filePath: res.filePath };
+    }
+  );
+
+  ipcMain.handle(
+    'cure:import:text-file',
+    async (event, params: { title?: string; filters: Array<{ name: string; extensions: string[] }> }) => {
+      const win = getMainWindow();
+      if (!isTrustedSender(event) || !win) throw new Error('Untrusted sender');
+      const res = await dialog.showOpenDialog(win, {
+        title: params.title ?? '导入文件',
+        properties: ['openFile'],
+        filters: params.filters
+      });
+      if (res.canceled || res.filePaths.length === 0) return null;
+      const srcPath = res.filePaths[0]!;
+      if (fs.statSync(srcPath).size > 5 * 1024 * 1024) throw new Error('导入文件体积超过 5 MiB 上限');
+      return { filename: path.basename(srcPath), content: fs.readFileSync(srcPath, 'utf8') };
+    }
+  );
+
+  ipcMain.handle('cure:export:pdf', async (event, suggestedName: string) => {
+    const win = getMainWindow();
+    if (!isTrustedSender(event) || !win) throw new Error('Untrusted sender');
+    const defaultPath = path.join(app.getPath('documents'), sanitizeFilename(suggestedName, 'pdf'));
+    const res = await dialog.showSaveDialog(win, {
+      defaultPath,
+      filters: [{ name: 'PDF Document', extensions: ['pdf'] }]
+    });
+    if (res.canceled || !res.filePath) return { saved: false };
+    const langs = app.getPreferredSystemLanguages();
+    const useLetter = langs[0]?.startsWith('en-US') || langs[0]?.startsWith('en-CA');
+    const pdf = await win.webContents.printToPDF({
+      pageSize: useLetter ? 'Letter' : 'A4',
+      printBackground: true,
+      margins: { top: 0.6, bottom: 0.6, left: 0.6, right: 0.6 }
+    });
+    fs.writeFileSync(res.filePath, pdf);
+    return { saved: true, filePath: res.filePath };
+  });
+
+  ipcMain.handle('cure:blob:import-pdf', async (event) => {
+    const win = getMainWindow();
+    if (!isTrustedSender(event) || !win) throw new Error('Untrusted sender');
+    const res = await dialog.showOpenDialog(win, {
+      title: '导入 PDF 文献',
+      properties: ['openFile'],
+      filters: [{ name: 'PDF Document', extensions: ['pdf'] }]
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    const srcPath = res.filePaths[0]!;
+    const stat = fs.statSync(srcPath);
+    if (stat.size > 512 * 1024 * 1024) throw new Error('单个 PDF 体积超过 512 MiB 上限');
+    const blobId = await ingestLocalFileToCasDir(srcPath, blobsDir);
+    const meta: BlobMeta = {
+      blobId, mime: 'application/pdf', size: stat.size,
+      filename: path.basename(srcPath), isUploaded: false, localPresent: true, createdAt: Date.now()
+    };
+    await getPool().run(
+      `INSERT INTO blobs(blob_id, mime, size, filename, is_uploaded, local_present, created_at)
+       VALUES (?, ?, ?, ?, 0, 1, ?)
+       ON CONFLICT(blob_id) DO UPDATE SET local_present = 1, filename = excluded.filename`,
+      [meta.blobId, meta.mime, meta.size, meta.filename, meta.createdAt]
+    );
+    return meta;
+  });
+
+  ipcMain.handle('cure:doc:pick-import', async (event): Promise<ImportedDocumentPayload | null> => {
+    const win = getMainWindow();
+    if (!isTrustedSender(event) || !win) throw new Error('Untrusted sender');
+    const res = await dialog.showOpenDialog(win, {
+      title: '导入文档到书摘',
+      properties: ['openFile'],
+      filters: [
+        {
+          name: '所有支持文档',
+          extensions: [
+            'pdf', 'docx', 'epub', 'pptx', 'xlsx', 'csv', 'tsv',
+            'html', 'htm', 'rtf', 'md', 'markdown', 'txt', 'srt', 'vtt'
+          ]
+        },
+        { name: 'PDF 文献', extensions: ['pdf'] },
+        { name: 'Word / EPUB / PPT / Excel', extensions: ['docx', 'epub', 'pptx', 'xlsx', 'csv', 'tsv', 'rtf'] },
+        { name: 'HTML / Markdown / 文本', extensions: ['html', 'htm', 'md', 'markdown', 'txt', 'srt', 'vtt'] }
+      ]
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    const srcPath = res.filePaths[0]!;
+    const stat = fs.statSync(srcPath);
+    const filename = path.basename(srcPath);
+    const info = classifyFile(filename);
+    const maxSize = info.sourceKind === 'pdf' ? 512 * 1024 * 1024 : 64 * 1024 * 1024;
+    if (stat.size > maxSize) throw new Error(`文件体积超过 ${info.sourceKind === 'pdf' ? '512' : '64'} MiB 上限`);
+
+    const blobId = await ingestLocalFileToCasDir(srcPath, blobsDir);
+    const blob: BlobMeta = {
+      blobId, mime: info.mime, size: stat.size, filename,
+      isUploaded: false, localPresent: true, createdAt: Date.now()
+    };
+    await getPool().run(
+      `INSERT INTO blobs(blob_id, mime, size, filename, is_uploaded, local_present, created_at)
+       VALUES (?, ?, ?, ?, 0, 1, ?)
+       ON CONFLICT(blob_id) DO UPDATE SET local_present = 1, filename = excluded.filename`,
+      [blob.blobId, blob.mime, blob.size, blob.filename, blob.createdAt]
+    );
+    if (info.sourceKind === 'pdf') return { blob, parsed: null };
+    const buffer = fs.readFileSync(path.join(blobsDir, blobId));
+    return { blob, parsed: await parseDocumentBuffer({ buffer, filename, mime: info.mime }) };
+  });
+
+  ipcMain.handle(
+    'cure:doc:parse-blob',
+    async (event, params: { blobId: string; filename: string; mime?: string }): Promise<ParsedDocumentPayload> => {
+      if (!isTrustedSender(event) || !isValidVaultBlobId(String(params?.blobId ?? ''))) {
+        throw new Error('无效的文档附件标识');
+      }
+      const filePath = path.join(blobsDir, params.blobId);
+      if (!fs.existsSync(filePath)) throw new Error('未找到本地文档附件');
+      if (fs.statSync(filePath).size > 64 * 1024 * 1024) throw new Error('文档体积超过 64 MiB 解析上限');
+      return parseDocumentBuffer({
+        buffer: fs.readFileSync(filePath),
+        filename: String(params.filename || 'document.txt'),
+        mime: params.mime
+      });
+    }
+  );
+
+  ipcMain.handle(
+    'cure:blob:open-external',
+    async (event, params: { blobId: string; filename: string }): Promise<{ ok: boolean; error?: string }> => {
+      if (!isTrustedSender(event) || !isValidVaultBlobId(String(params?.blobId ?? ''))) {
+        return { ok: false, error: '无效的附件标识' };
+      }
+      const staged = stageBlobForExternalOpen({
+        blobsDir, blobId: params.blobId, filename: String(params.filename || 'attachment')
+      });
+      if (!staged.ok) return staged;
+      if (staged.blockedExt) {
+        shell.showItemInFolder(staged.destPath);
+        return {
+          ok: false,
+          error: `出于安全策略，禁止直接运行 .${staged.blockedExt} 可执行或脚本文件；已在文件夹中为你定位`
+        };
+      }
+      const errMsg = await shell.openPath(staged.destPath);
+      return errMsg ? { ok: false, error: errMsg } : { ok: true };
+    }
+  );
+
+  ipcMain.handle(
+    'cure:blob:export-file',
+    async (event, params: { blobId: string; filename: string }): Promise<{ saved: boolean; filePath?: string }> => {
+      const win = getMainWindow();
+      if (!isTrustedSender(event) || !win || !isValidVaultBlobId(String(params?.blobId ?? ''))) {
+        return { saved: false };
+      }
+      const srcPath = path.join(blobsDir, params.blobId);
+      if (!fs.existsSync(srcPath)) throw new Error('本地未找到该附件文件');
+      const rawName = path.basename(String(params.filename || 'attachment'));
+      const defaultPath = path.join(app.getPath('documents'), rawName.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_'));
+      const res = await dialog.showSaveDialog(win, { defaultPath });
+      if (res.canceled || !res.filePath) return { saved: false };
+      fs.copyFileSync(srcPath, res.filePath);
+      return { saved: true, filePath: res.filePath };
+    }
+  );
+
+  ipcMain.handle(
+    'cure:blob:save-bytes',
+    async (
+      event,
+      params: {
+        filename: string; mime: string; bytes?: Uint8Array; base64?: string;
+        expectedBlobId?: string; isUploaded?: boolean;
+      }
+    ) => {
+      if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+      const rawBytes =
+        params.bytes instanceof Uint8Array
+          ? params.bytes
+          : Buffer.from(String(params.base64 ?? ''), 'base64');
+      return storeBlobBytesInCas({
+        db: getPool(), blobsDir, filename: params.filename, mime: params.mime,
+        bytes: rawBytes, expectedBlobId: params.expectedBlobId, isUploaded: params.isUploaded
+      });
+    }
+  );
+
+  ipcMain.handle(
+    'cure:blob:write-bytes',
+    async (
+      event,
+      params: {
+        filename: string; mime: string; bytes: Uint8Array;
+        expectedBlobId?: string; isUploaded?: boolean;
+      }
+    ) => {
+      if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+      if (!(params?.bytes instanceof Uint8Array)) throw new Error('无效的二进制附件数据');
+      return storeBlobBytesInCas({
+        db: getPool(), blobsDir, filename: params.filename, mime: params.mime,
+        bytes: params.bytes, expectedBlobId: params.expectedBlobId, isUploaded: params.isUploaded
+      });
+    }
+  );
+
+  ipcMain.handle('cure:blob:read-bytes', async (event, blobId: string): Promise<Uint8Array | null> => {
+    if (!isTrustedSender(event)) return null;
+    return readLocalBlobBytesFromCas(blobsDir, blobId);
+  });
+
+  ipcMain.handle('cure:blob:read-base64', async (event, blobId: string): Promise<string | null> => {
+    if (!isTrustedSender(event)) return null;
+    const bytes = await readLocalBlobBytesFromCas(blobsDir, blobId);
+    return bytes ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64') : null;
+  });
+
+  ipcMain.handle('cure:blob:list-pending', async (event): Promise<BlobMeta[]> => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+    const rows = await getPool().queryOnWriter<Record<string, unknown>>(
+      'SELECT blob_id, mime, size, filename, is_uploaded, local_present, created_at FROM blobs WHERE local_present = 1 AND is_uploaded = 0 ORDER BY created_at ASC'
+    );
+    return rows.map((r) => ({
+      blobId: String(r.blob_id), mime: String(r.mime), size: Number(r.size),
+      filename: String(r.filename), isUploaded: false, localPresent: true, createdAt: Number(r.created_at)
+    }));
+  });
+
+  ipcMain.handle('cure:blob:mark-uploaded', async (event, blobId: string) => {
+    if (!isTrustedSender(event) || !isValidVaultBlobId(blobId)) return;
+    await getPool().run('UPDATE blobs SET is_uploaded = 1 WHERE blob_id = ?', [blobId]);
+  });
+
+  ipcMain.handle('cure:blob:has-local', async (event, blobId: string): Promise<boolean> => {
+    if (!isTrustedSender(event) || !isValidVaultBlobId(blobId)) return false;
+    return fs.existsSync(path.join(blobsDir, blobId));
+  });
+
+  ipcMain.handle('cure:clip:url', async (event, url: string) => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+    return clipWebPageSafely(url);
+  });
+
+  ipcMain.handle('cure:clip:html', async (event, html: string, sourceUrl?: string) => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+    if (typeof html !== 'string' || html.length > 5 * 1024 * 1024) {
+      throw new Error('HTML 内容无效或超过 5 MiB 上限');
+    }
+    return extractArticleFromHtml(html, sourceUrl || 'https://offline.local/');
+  });
+}

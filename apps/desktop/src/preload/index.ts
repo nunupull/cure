@@ -49,6 +49,8 @@ const api: CureDesktopApi = {
   exportBlobFile: (params) => ipcRenderer.invoke('cure:blob:export-file', params),
   ocrImageBlob: (blobId) => ipcRenderer.invoke('cure:ocr:image-blob', blobId),
   saveBlobBytes: (params) => ipcRenderer.invoke('cure:blob:save-bytes', params),
+  writeBlobBytes: (params) => ipcRenderer.invoke('cure:blob:write-bytes', params),
+  readBlobBytes: (blobId) => ipcRenderer.invoke('cure:blob:read-bytes', blobId),
   resolveBlobUrl: async (blobId, mime) =>
     `cure-blob://vault/${encodeURIComponent(blobId)}?type=${encodeURIComponent(mime)}`,
   listPendingBlobs: () => ipcRenderer.invoke('cure:blob:list-pending'),
@@ -68,6 +70,10 @@ const api: CureDesktopApi = {
   getWebDavCursor: (targetKey) => ipcRenderer.invoke('cure:sync:webdav-cursor-get', targetKey),
   setWebDavCursor: (targetKey, cursor) =>
     ipcRenderer.invoke('cure:sync:webdav-cursor-set', { targetKey, cursor }),
+  executeS3Request: (req) => ipcRenderer.invoke('cure:sync:s3-request', req),
+  getS3Cursor: (targetKey) => ipcRenderer.invoke('cure:sync:s3-cursor-get', targetKey),
+  setS3Cursor: (targetKey, cursor) =>
+    ipcRenderer.invoke('cure:sync:s3-cursor-set', { targetKey, cursor }),
   exportManuscript: (params) => ipcRenderer.invoke('cure:manuscript:export', params),
   listLeafHistory: (leafId) => ipcRenderer.invoke('cure:history:list', leafId),
   recordLeafHistory: (params) => ipcRenderer.invoke('cure:history:record', params),

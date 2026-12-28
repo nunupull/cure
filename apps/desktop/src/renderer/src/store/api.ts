@@ -570,18 +570,21 @@ function createWebFallbackApi(): CureDesktopApi {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       return { saved: true };
     },
-    ocrImageBlob: async () => ({
-      ok: false,
-      lang: '',
-      text: '',
-      words: [],
-      error: '仅桌面端支持系统原生 OCR'
-    }),
-    saveBlobBytes: async ({ filename, mime, base64, isUploaded }) => {
-      const bytes = base64ToUint8(base64);
+    ocrImageBlob: async () => ({ ok: false, lang: '', text: '', words: [], error: '仅桌面端支持系统原生 OCR' }),
+    saveBlobBytes: async ({ filename, mime, bytes, base64, isUploaded }) => {
+      const raw = bytes ?? base64ToUint8(base64 ?? '');
+      const copy = new Uint8Array(raw.byteLength);
+      copy.set(raw);
+      return saveWebBuffer(filename, mime, copy.buffer, Boolean(isUploaded));
+    },
+    writeBlobBytes: async ({ filename, mime, bytes, isUploaded }) => {
       const copy = new Uint8Array(bytes.byteLength);
       copy.set(bytes);
       return saveWebBuffer(filename, mime, copy.buffer, Boolean(isUploaded));
+    },
+    readBlobBytes: async (blobId) => {
+      const buf = await getWebBlob(blobId);
+      return buf ? new Uint8Array(buf) : null;
     },
     resolveBlobUrl: async (blobId, mime) => {
       const cached = objectUrlCache.get(blobId);
@@ -652,62 +655,61 @@ function createWebFallbackApi(): CureDesktopApi {
       const timer = window.setTimeout(() => ctrl.abort(), req.timeoutMs ?? 20_000);
       try {
         let body: BodyInit | undefined;
-        if (req.bodyBase64) {
-          const bytes = base64ToUint8(req.bodyBase64);
-          const copy = new Uint8Array(bytes.byteLength);
-          copy.set(bytes);
-          body = copy;
-        }
-        const res = await fetch(req.url, {
-          method: req.method,
-          headers: req.headers,
-          body,
-          signal: ctrl.signal
-        });
+        const srcBytes = req.body ?? (req.bodyBase64 ? base64ToUint8(req.bodyBase64) : null);
+        if (srcBytes) { const copy = new Uint8Array(srcBytes.byteLength); copy.set(srcBytes); body = copy; }
+        const res = await fetch(req.url, { method: req.method, headers: req.headers, body, signal: ctrl.signal });
         const headers: Record<string, string> = {};
-        res.headers.forEach((val, key) => {
-          headers[key.toLowerCase()] = val;
-        });
+        res.headers.forEach((val, key) => { headers[key.toLowerCase()] = val; });
         const buf = req.method === 'HEAD' ? new Uint8Array(0) : new Uint8Array(await res.arrayBuffer());
-        return { status: res.status, headers, bodyBase64: uint8ToBase64(buf) };
-      } finally {
-        window.clearTimeout(timer);
-      }
+        return { status: res.status, headers, body: buf, bodyBase64: req.binaryResponse ? '' : uint8ToBase64(buf) };
+      } finally { window.clearTimeout(timer); }
     },
     getWebDavCursor: async (targetKey) => {
       try {
-        const raw = localStorage.getItem('cure:webdav-cursor');
-        if (!raw) return null;
-        const parsed = JSON.parse(raw) as { targetKey?: string; cursor?: string | null };
+        const parsed = JSON.parse(localStorage.getItem('cure:webdav-cursor') ?? '') as { targetKey?: string; cursor?: string | null };
         return parsed.targetKey === targetKey ? (parsed.cursor ?? null) : null;
-      } catch {
-        return null;
-      }
+      } catch { return null; }
     },
     setWebDavCursor: async (targetKey, cursor) => {
       if (!cursor) localStorage.removeItem('cure:webdav-cursor');
       else localStorage.setItem('cure:webdav-cursor', JSON.stringify({ targetKey, cursor }));
+    },
+    executeS3Request: async (req) => {
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), req.timeoutMs ?? 20_000);
+      try {
+        let body: BodyInit | undefined;
+        const srcBytes = req.body ?? (req.bodyBase64 ? base64ToUint8(req.bodyBase64) : null);
+        if (srcBytes) { const copy = new Uint8Array(srcBytes.byteLength); copy.set(srcBytes); body = copy; }
+        const res = await fetch(req.url, { method: req.method, headers: req.headers, body, signal: ctrl.signal });
+        const headers: Record<string, string> = {};
+        res.headers.forEach((val, key) => { headers[key.toLowerCase()] = val; });
+        const buf = req.method === 'HEAD' ? new Uint8Array(0) : new Uint8Array(await res.arrayBuffer());
+        return { status: res.status, headers, body: buf };
+      } finally { window.clearTimeout(timer); }
+    },
+    getS3Cursor: async (targetKey) => {
+      try {
+        const parsed = JSON.parse(localStorage.getItem('cure:s3-cursor') ?? '') as { targetKey?: string; cursor?: string | null };
+        return parsed.targetKey === targetKey ? (parsed.cursor ?? null) : null;
+      } catch { return null; }
+    },
+    setS3Cursor: async (targetKey, cursor) => {
+      if (!cursor) localStorage.removeItem('cure:s3-cursor');
+      else localStorage.setItem('cure:s3-cursor', JSON.stringify({ targetKey, cursor }));
     },
     exportManuscript: undefined as unknown as CureDesktopApi['exportManuscript'],
     listLeafHistory: async (leafId) => {
       try {
         const raw = localStorage.getItem(`cure:leaf-history:${leafId}`);
         return raw ? JSON.parse(raw) : [];
-      } catch {
-        return [];
-      }
+      } catch { return []; }
     },
     recordLeafHistory: async ({ leafId, title, contentMd, source = 'edit' }) => {
       const list = await createWebFallbackApi().listLeafHistory(leafId);
       const rev = {
-        revId: `rev-${Date.now().toString(36)}`,
-        leafId,
-        contentHash: `${title.length}:${contentMd.length}`,
-        createdAt: Date.now(),
-        source,
-        title,
-        contentMd,
-        deviceId: 'web-preview'
+        revId: `rev-${Date.now().toString(36)}`, leafId, contentHash: `${title.length}:${contentMd.length}`,
+        createdAt: Date.now(), source, title, contentMd, deviceId: 'web-preview'
       };
       localStorage.setItem(`cure:leaf-history:${leafId}`, JSON.stringify([rev, ...list].slice(0, 50)));
       return rev;
@@ -721,28 +723,18 @@ function createWebFallbackApi(): CureDesktopApi {
       const target = list.find((r) => r.revId === targetRevId);
       if (!target) throw new Error('未找到历史版本');
       return {
-        leafId,
-        title: target.title || '未命名卡片',
-        plainText: target.contentMd,
-        contentMd: target.contentMd,
-        updatedAt: Date.now(),
-        yjsUpdateBase64: '',
-        restoredRevision: target,
-        backupRevision: target
+        leafId, title: target.title || '未命名卡片', plainText: target.contentMd, contentMd: target.contentMd,
+        updatedAt: Date.now(), yjsUpdateBase64: '', restoredRevision: target, backupRevision: target
       };
     },
     saveAiConfig: async (cfg) => {
       let prevEmbedding = '';
       if (cfg.embeddingModel === undefined) {
         try {
-          const prev = JSON.parse(sessionStorage.getItem('cure:ai-config') ?? '{}') as { embeddingModel?: string };
-          prevEmbedding = prev.embeddingModel ?? '';
+          prevEmbedding = (JSON.parse(sessionStorage.getItem('cure:ai-config') ?? '{}') as { embeddingModel?: string }).embeddingModel ?? '';
         } catch {}
       }
-      sessionStorage.setItem(
-        'cure:ai-config',
-        JSON.stringify({ ...cfg, embeddingModel: cfg.embeddingModel ?? prevEmbedding })
-      );
+      sessionStorage.setItem('cure:ai-config', JSON.stringify({ ...cfg, embeddingModel: cfg.embeddingModel ?? prevEmbedding }));
     },
     loadAiConfig: async () => {
       try {
@@ -750,27 +742,14 @@ function createWebFallbackApi(): CureDesktopApi {
         if (raw) return JSON.parse(raw);
       } catch {}
       return {
-        baseUrl: 'http://127.0.0.1:11434/v1',
-        model: 'qwen2.5:7b',
-        embeddingModel: '',
-        apiKey: '',
-        maxSteps: 8,
-        maxTotalTokens: 32000,
-        maxWriteOps: 12
+        baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b', embeddingModel: '', apiKey: '',
+        maxSteps: 8, maxTotalTokens: 32000, maxWriteOps: 12
       };
     },
     runAiPrompt: async () => ({
-      ok: false,
-      reply: '',
-      error: '浏览器预览模式暂不支持直接调用 AI 接口，请在 Cure 桌面端使用 AI 助手。',
-      steps: [],
+      ok: false, reply: '', error: '浏览器预览模式暂不支持直接调用 AI 接口，请在 Cure 桌面端使用 AI 助手。', steps: [],
       budget: {
-        steps: 0,
-        promptTokens: 0,
-        completionTokens: 0,
-        totalTokens: 0,
-        writeOps: 0,
-        elapsedMs: 0,
+        steps: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, writeOps: 0, elapsedMs: 0,
         limits: { maxSteps: 8, maxTotalTokens: 32000, maxWriteOps: 12, maxDurationMs: 90000 }
       }
     }),
@@ -782,5 +761,6 @@ function createWebFallbackApi(): CureDesktopApi {
   };
 }
 
-export const desktopApi: CureDesktopApi = window.cureApi ?? createWebFallbackApi();
-export const isElectronEnv = Boolean(window.cureApi);
+const hostCureApi = typeof window !== 'undefined' ? window.cureApi : undefined;
+export const desktopApi: CureDesktopApi = hostCureApi ?? createWebFallbackApi();
+export const isElectronEnv = Boolean(hostCureApi);

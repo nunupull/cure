@@ -56,6 +56,7 @@ export type WebDavErrorCode =
   | 'AUTH_FAILED'
   | 'FORBIDDEN'
   | 'NOT_FOUND'
+  | 'RATE_LIMITED'
   | 'INVALID_MANIFEST'
   | 'INVALID_BATCH'
   | 'E2EE_REQUIRED'

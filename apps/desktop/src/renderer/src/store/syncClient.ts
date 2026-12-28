@@ -1,72 +1,60 @@
 /**
  * Unified Desktop Sync Controller:
- * - Supports Cure Self-Hosted Sync Server (REST + WebSocket + S3 redirect) and WebDAV Sync
- *   (`@cure/sync-protocol` + Electron main-process `webdavProxy`).
- * - Monotonic generation guard (`sessionGen`), strict target isolation (`bindSyncTarget`),
- *   dedicated WebDAV cursor key (`webdav_cursor`), and SHA-256 attachment verification.
+ * - Supports Cure Self-Hosted Sync Server, WebDAV Sync, and Serverless S3 Direct Sync
+ *   (Cloudflare R2 / MinIO / Aliyun OSS / AWS S3).
+ * - Monotonic `sessionGen`, isolated `bindSyncTarget` + `webdav_cursor` + `s3_cursor`,
+ *   zero-copy `Uint8Array` IPC, and SHA-256 attachment integrity gate.
  */
 
 import {
-  SyncEngine, WebDavSyncEngine, WebDavVaultClient,
-  base64ToBytes, buildSyncTargetKey, buildWebDavSyncTargetKey, bytesToBase64,
+  S3SyncEngine, S3VaultClient, SyncEngine, WebDavSyncEngine, WebDavVaultClient,
+  base64ToBytes, buildS3SyncTargetKey, buildSyncTargetKey, buildWebDavSyncTargetKey, bytesToBase64,
   computeBlobLookupId, decodeSyncPairingBundle, decryptPayload, deriveVaultKeys,
-  diagnoseCureSyncServer, diagnoseWebDavEndpoint, encryptPayload, generateSaltBase64,
-  normalizeCureServerUrl, normalizeWebDavEndpoint,
+  diagnoseCureSyncServer, diagnoseS3Endpoint, diagnoseWebDavEndpoint, encryptPayload,
+  generateSaltBase64, normalizeCureServerUrl, normalizeS3Endpoint, normalizeWebDavEndpoint,
   type DerivedVaultKeys, type LocalSyncStore, type PullResponse, type PushResponse,
-  type SequencedOp, type SyncEndpointDiagnostic, type SyncOpEnvelope, type SyncPairingBundle,
-  type SyncState, type SyncTransport, type WebDavBlobDescriptor, type WebDavConnectionConfig,
-  type WebDavHttpTransport
+  type S3ConnectionConfig, type S3HttpTransport, type SequencedOp, type SyncEndpointDiagnostic,
+  type SyncOpEnvelope, type SyncPairingBundle, type SyncState, type SyncTransport,
+  type WebDavBlobDescriptor, type WebDavConnectionConfig, type WebDavHttpTransport,
+  type WebDavLocalSyncStore
 } from '@cure/sync-protocol';
 import { classifyFile } from '@cure/core';
+import { extractCureBlobIdsFromText } from '../components/reading/pdfAreaSnip';
 import { desktopApi } from './api';
 import { useVaultStore } from './vaultStore';
 import { ydocHub } from './ydocHub';
 
-export interface SyncE2eeConfig {
-  enabled: boolean;
-  passphrase: string;
-  salt: string;
-  keyId: string;
-}
-
+export interface SyncE2eeConfig { enabled: boolean; passphrase: string; salt: string; keyId: string; }
 export interface SyncSession {
-  kind?: 'cure-server';
-  serverUrl: string;
-  username: string;
-  vaultId: string;
-  accessToken: string;
-  refreshToken: string;
-  e2ee?: SyncE2eeConfig;
+  kind?: 'cure-server'; serverUrl: string; username: string; vaultId: string;
+  accessToken: string; refreshToken: string; e2ee?: SyncE2eeConfig;
 }
-
 export interface WebDavSyncSession {
-  kind: 'webdav';
-  url: string;
-  remotePath: string;
-  username: string;
-  password: string;
-  vaultId: string | null;
-  targetKey: string;
-  e2ee?: SyncE2eeConfig;
+  kind: 'webdav'; url: string; remotePath: string; username: string; password: string;
+  vaultId: string | null; targetKey: string; e2ee?: SyncE2eeConfig;
 }
-
-type PersistedSyncSession = SyncSession | WebDavSyncSession;
-
-export interface SyncDeviceInfo {
-  id: string;
-  name: string;
-  last_seen_at: number;
-  revoked_at: number | null;
+export interface S3SyncSession {
+  kind: 's3'; endpoint: string; bucket: string; region: string;
+  accessKeyId: string; secretAccessKey: string; keyPrefix: string;
+  forcePathStyle?: boolean; vaultId: string | null; targetKey: string; e2ee?: SyncE2eeConfig;
 }
+type PersistedSyncSession = SyncSession | WebDavSyncSession | S3SyncSession;
+
+export interface SyncDeviceInfo { id: string; name: string; last_seen_at: number; revoked_at: number | null; }
 
 const textEncoder = new TextEncoder();
+const toBodyBytes = (b?: string | Uint8Array | null): Uint8Array | null =>
+  typeof b === 'string' ? textEncoder.encode(b) : b instanceof Uint8Array ? b : null;
 
 class SyncController {
   private session: SyncSession | null = null;
   private webdavSession: WebDavSyncSession | null = null;
+  private s3Session: S3SyncSession | null = null;
   private engine: SyncEngine | null = null;
   private webdavClient: WebDavVaultClient | null = null;
   private webdavEngine: WebDavSyncEngine | null = null;
+  private s3Client: S3VaultClient | null = null;
+  private s3Engine: S3SyncEngine | null = null;
   private ws: WebSocket | null = null;
   private sessionGen = 0;
   private cachedKeys: { cacheKey: string; keys: DerivedVaultKeys } | null = null;
@@ -84,32 +72,37 @@ class SyncController {
   getState = (): SyncState => this.state;
   getSession = (): SyncSession | null => this.session;
   getWebDavSession = (): WebDavSyncSession | null => this.webdavSession;
-  getActiveBackend = (): 'none' | 'cure-server' | 'webdav' =>
-    this.webdavSession ? 'webdav' : this.session ? 'cure-server' : 'none';
-  hasActiveTarget = (): boolean => Boolean(this.session || this.webdavSession);
-  getActiveE2ee = (): SyncE2eeConfig | undefined => this.webdavSession?.e2ee ?? this.session?.e2ee;
+  getS3Session = (): S3SyncSession | null => this.s3Session;
+  getActiveBackend = (): 'none' | 'cure-server' | 'webdav' | 's3' =>
+    this.s3Session ? 's3' : this.webdavSession ? 'webdav' : this.session ? 'cure-server' : 'none';
+  hasActiveTarget = (): boolean => Boolean(this.session || this.webdavSession || this.s3Session);
+  getActiveE2ee = (): SyncE2eeConfig | undefined =>
+    this.s3Session?.e2ee ?? this.webdavSession?.e2ee ?? this.session?.e2ee;
 
-  private emit(): void {
-    for (const fn of this.listeners) fn();
-  }
+  private emit(): void { for (const fn of this.listeners) fn(); }
 
   createDesktopWebDavTransport(): WebDavHttpTransport {
     return {
       request: async (req) => {
-        const bodyBase64 =
-          typeof req.body === 'string'
-            ? bytesToBase64(textEncoder.encode(req.body))
-            : req.body instanceof Uint8Array
-              ? bytesToBase64(req.body)
-              : null;
         const res = await desktopApi.executeWebDavRequest({
-          method: req.method, url: req.url, headers: req.headers, bodyBase64, timeoutMs: req.timeoutMs
+          method: req.method, url: req.url, headers: req.headers,
+          body: toBodyBytes(req.body), binaryResponse: true, timeoutMs: req.timeoutMs
         });
         return {
-          status: res.status,
-          headers: res.headers,
-          body: res.bodyBase64 ? base64ToBytes(res.bodyBase64) : new Uint8Array(0)
+          status: res.status, headers: res.headers,
+          body: res.body instanceof Uint8Array ? res.body : res.bodyBase64 ? base64ToBytes(res.bodyBase64) : new Uint8Array(0)
         };
+      }
+    };
+  }
+
+  createDesktopS3Transport(): S3HttpTransport {
+    return {
+      request: async (req) => {
+        const res = await desktopApi.executeS3Request({
+          method: req.method, url: req.url, headers: req.headers, body: toBodyBytes(req.body), timeoutMs: req.timeoutMs
+        });
+        return { status: res.status, headers: res.headers, body: res.body };
       }
     };
   }
@@ -141,37 +134,33 @@ class SyncController {
       const raw = await desktopApi.loadSyncSession();
       if (!raw || gen !== this.sessionGen) return;
       const parsed = JSON.parse(raw) as PersistedSyncSession;
-      if (parsed.kind === 'webdav' && parsed.url && parsed.username) {
-        this.webdavSession = parsed;
-        this.session = null;
+      if (parsed.kind === 's3' && parsed.endpoint && parsed.bucket && parsed.accessKeyId) {
+        this.s3Session = parsed; this.webdavSession = null; this.session = null;
+        await this.initS3Engine(gen);
+      } else if (parsed.kind === 'webdav' && parsed.url && parsed.username) {
+        this.webdavSession = parsed; this.s3Session = null; this.session = null;
         await this.initWebDavEngine(gen);
-        if (gen !== this.sessionGen) return;
-        this.emit();
-        void this.syncNow();
-        return;
-      }
-      if ('serverUrl' in parsed && parsed.serverUrl && parsed.accessToken && parsed.vaultId) {
-        this.session = { ...parsed, kind: 'cure-server' };
-        this.webdavSession = null;
+      } else if ('serverUrl' in parsed && parsed.serverUrl && parsed.accessToken && parsed.vaultId) {
+        this.session = { ...parsed, kind: 'cure-server' }; this.webdavSession = null; this.s3Session = null;
         this.initServerEngine(gen);
         this.connectWs(gen);
-        this.emit();
-        void this.syncNow();
+      } else {
+        return;
       }
+      if (gen !== this.sessionGen) return;
+      this.emit();
+      void this.syncNow();
     } catch {}
   }
 
-  testConnection(rawUrl: string): Promise<SyncEndpointDiagnostic> {
-    return diagnoseCureSyncServer(rawUrl);
-  }
-
+  testConnection(rawUrl: string): Promise<SyncEndpointDiagnostic> { return diagnoseCureSyncServer(rawUrl); }
   testWebDavConnection(config: WebDavConnectionConfig): Promise<SyncEndpointDiagnostic> {
     return diagnoseWebDavEndpoint(config, this.createDesktopWebDavTransport());
   }
-
-  decodePairingUri(rawUri: string): SyncPairingBundle {
-    return decodeSyncPairingBundle(rawUri);
+  testS3Connection(config: S3ConnectionConfig): Promise<SyncEndpointDiagnostic> {
+    return diagnoseS3Endpoint(config, this.createDesktopS3Transport());
   }
+  decodePairingUri(rawUri: string): SyncPairingBundle { return decodeSyncPairingBundle(rawUri); }
 
   async getAttachmentSummary(): Promise<{ totalRequired: number; missingLocal: number; pendingUpload: number }> {
     const [required, pending] = await Promise.all([
@@ -185,11 +174,16 @@ class SyncController {
     return { totalRequired: required.length, missingLocal, pendingUpload: pending.length };
   }
 
+  private async resetRemoteCursorsOnSwitch(targetKey: string): Promise<void> {
+    const bindRes = await desktopApi.bindSyncTarget(targetKey);
+    if (bindRes.switched) {
+      await Promise.all([desktopApi.setWebDavCursor('', null), desktopApi.setS3Cursor('', null)]);
+      useVaultStore.setState((cur) => ({ meta: cur.meta ? { ...cur.meta, lastPulledSeq: 0 } : cur.meta }));
+    }
+  }
+
   async authenticate(params: {
-    mode: 'login' | 'register';
-    serverUrl: string;
-    username: string;
-    password: string;
+    mode: 'login' | 'register'; serverUrl: string; username: string; password: string;
     e2ee?: { enabled: boolean; passphrase: string; salt: string };
   }): Promise<void> {
     const base = normalizeCureServerUrl(params.serverUrl);
@@ -200,10 +194,8 @@ class SyncController {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        username: params.username.trim(),
-        password: params.password,
-        deviceId,
-        deviceName: `Cure Desktop (${navigator.platform || 'PC'})`
+        username: params.username.trim(), password: params.password,
+        deviceId, deviceName: `Cure Desktop (${navigator.platform || 'PC'})`
       })
     });
     if (gen !== this.sessionGen) return;
@@ -219,14 +211,11 @@ class SyncController {
     this.teardownEnginesOnly();
     if (!e2eeConfig) this.cachedKeys = null;
     const resolvedUser = data.user?.username ?? params.username.trim();
-    const bindRes = await desktopApi.bindSyncTarget(buildSyncTargetKey(base, data.defaultVaultId, resolvedUser));
+    await this.resetRemoteCursorsOnSwitch(buildSyncTargetKey(base, data.defaultVaultId, resolvedUser));
     if (gen !== this.sessionGen) return;
-    if (bindRes.switched) {
-      await desktopApi.setWebDavCursor('', null);
-      useVaultStore.setState((cur) => ({ meta: cur.meta ? { ...cur.meta, lastPulledSeq: 0 } : cur.meta }));
-    }
 
     this.webdavSession = null;
+    this.s3Session = null;
     this.session = {
       kind: 'cure-server', serverUrl: base, username: resolvedUser, vaultId: data.defaultVaultId,
       accessToken: data.accessToken, refreshToken: data.refreshToken,
@@ -244,45 +233,31 @@ class SyncController {
   }
 
   async connectWebDav(params: {
-    url: string;
-    remotePath?: string;
-    username: string;
-    password: string;
+    url: string; remotePath?: string; username: string; password: string;
     e2ee?: { enabled: boolean; passphrase: string; salt: string };
   }): Promise<SyncEndpointDiagnostic> {
-    const cleanUrl = params.url.trim();
-    const cleanPath = (params.remotePath ?? '/CureSync').trim() || '/CureSync';
-    const cleanUser = params.username.trim();
+    const cleanUrl = params.url.trim(), cleanPath = (params.remotePath ?? '/CureSync').trim() || '/CureSync', cleanUser = params.username.trim();
     const endpoint = normalizeWebDavEndpoint(cleanUrl, cleanPath);
     const e2eeConfig = await this.buildOptionalE2ee(params.e2ee);
-
     const gen = ++this.sessionGen;
-    const diag = await this.testWebDavConnection({
-      url: cleanUrl, remotePath: cleanPath, username: cleanUser, password: params.password
-    });
+    const diag = await this.testWebDavConnection({ url: cleanUrl, remotePath: cleanPath, username: cleanUser, password: params.password });
     if (!diag.ok) throw new Error(diag.humanMessage);
     if (gen !== this.sessionGen) return diag;
 
     this.teardownEnginesOnly();
     if (!e2eeConfig) this.cachedKeys = null;
     const targetKey = buildWebDavSyncTargetKey({ url: cleanUrl, remotePath: cleanPath, username: cleanUser });
-    const bindRes = await desktopApi.bindSyncTarget(targetKey);
+    await this.resetRemoteCursorsOnSwitch(targetKey);
     if (gen !== this.sessionGen) return diag;
-    if (bindRes.switched) {
-      await desktopApi.setWebDavCursor(targetKey, null);
-      useVaultStore.setState((cur) => ({ meta: cur.meta ? { ...cur.meta, lastPulledSeq: 0 } : cur.meta }));
-    }
 
-    this.session = null;
+    this.session = null; this.s3Session = null;
     this.webdavSession = {
       kind: 'webdav', url: cleanUrl, remotePath: cleanPath, username: cleanUser, password: params.password,
       vaultId: diag.vaultId ?? useVaultStore.getState().meta?.vaultId ?? null, targetKey,
       ...(e2eeConfig ? { e2ee: e2eeConfig } : {})
     };
     await desktopApi.saveSyncSession(JSON.stringify(this.webdavSession));
-    await useVaultStore.getState().updateSyncSettings({
-      serverUrl: endpoint.baseUrl, syncEnabled: true, encryptionMode: e2eeConfig?.enabled ? 'e2ee' : 'none'
-    });
+    await useVaultStore.getState().updateSyncSettings({ serverUrl: endpoint.baseUrl, syncEnabled: true, encryptionMode: e2eeConfig?.enabled ? 'e2ee' : 'none' });
     if (gen !== this.sessionGen) return diag;
     await this.initWebDavEngine(gen);
     this.emit();
@@ -290,22 +265,67 @@ class SyncController {
     return diag;
   }
 
+  async connectS3(params: {
+    endpoint: string; bucket: string; region?: string; accessKeyId: string;
+    secretAccessKey: string; keyPrefix?: string; forcePathStyle?: boolean;
+    e2ee?: { enabled: boolean; passphrase: string; salt: string };
+  }): Promise<SyncEndpointDiagnostic> {
+    const cleanEndpoint = params.endpoint.trim(), cleanBucket = params.bucket.trim();
+    const cleanRegion = (params.region ?? '').trim() || 'auto', cleanAk = params.accessKeyId.trim(), cleanPrefix = (params.keyPrefix ?? '').trim();
+    const norm = normalizeS3Endpoint({
+      endpoint: cleanEndpoint, bucket: cleanBucket, region: cleanRegion,
+      keyPrefix: cleanPrefix, forcePathStyle: params.forcePathStyle
+    });
+    const e2eeConfig = await this.buildOptionalE2ee(params.e2ee);
+    const gen = ++this.sessionGen;
+    const diag = await this.testS3Connection({
+      endpoint: cleanEndpoint, bucket: cleanBucket, region: cleanRegion, accessKeyId: cleanAk,
+      secretAccessKey: params.secretAccessKey, keyPrefix: cleanPrefix, forcePathStyle: params.forcePathStyle
+    });
+    if (!diag.ok) throw new Error(diag.humanMessage);
+    if (gen !== this.sessionGen) return diag;
+
+    this.teardownEnginesOnly();
+    if (!e2eeConfig) this.cachedKeys = null;
+    const targetKey = buildS3SyncTargetKey({ endpoint: cleanEndpoint, bucket: cleanBucket, keyPrefix: cleanPrefix, accessKeyId: cleanAk });
+    await this.resetRemoteCursorsOnSwitch(targetKey);
+    if (gen !== this.sessionGen) return diag;
+
+    this.session = null; this.webdavSession = null;
+    this.s3Session = {
+      kind: 's3', endpoint: cleanEndpoint, bucket: cleanBucket, region: norm.region,
+      accessKeyId: cleanAk, secretAccessKey: params.secretAccessKey, keyPrefix: norm.normalizedPrefix,
+      forcePathStyle: norm.forcePathStyle, vaultId: diag.vaultId ?? useVaultStore.getState().meta?.vaultId ?? null, targetKey,
+      ...(e2eeConfig ? { e2ee: e2eeConfig } : {})
+    };
+    await desktopApi.saveSyncSession(JSON.stringify(this.s3Session));
+    await useVaultStore.getState().updateSyncSettings({ serverUrl: `${norm.origin}/${norm.bucket}`, syncEnabled: true, encryptionMode: e2eeConfig?.enabled ? 'e2ee' : 'none' });
+    if (gen !== this.sessionGen) return diag;
+    await this.initS3Engine(gen);
+    this.emit();
+    await this.syncNow();
+    return diag;
+  }
+
+  private async persistActiveE2eePatch(e2ee?: SyncE2eeConfig): Promise<void> {
+    const patch = <T extends { e2ee?: SyncE2eeConfig }>(s: T): T => {
+      const { e2ee: _r, ...rest } = s;
+      return (e2ee ? { ...rest, e2ee } : rest) as T;
+    };
+    if (this.session) { this.session = patch(this.session); await desktopApi.saveSyncSession(JSON.stringify(this.session)); }
+    else if (this.webdavSession) { this.webdavSession = patch(this.webdavSession); await desktopApi.saveSyncSession(JSON.stringify(this.webdavSession)); }
+    else if (this.s3Session) { this.s3Session = patch(this.s3Session); await desktopApi.saveSyncSession(JSON.stringify(this.s3Session)); }
+  }
+
   async configureE2ee(params: {
     enabled: boolean; passphrase?: string; salt?: string;
   }): Promise<{ enabled: boolean; keyId: string | null; salt: string | null }> {
-    if (!this.session && !this.webdavSession) throw new Error('请先连接同步服务器或 WebDAV 网盘');
+    if (!this.hasActiveTarget()) throw new Error('请先连接同步服务器、WebDAV 网盘或 S3 对象存储');
     if (!params.enabled) {
       this.cachedKeys = null;
       this.webdavClient?.setVaultKeys(null);
-      if (this.session) {
-        const { e2ee: _r, ...rest } = this.session;
-        this.session = rest;
-        await desktopApi.saveSyncSession(JSON.stringify(this.session));
-      } else if (this.webdavSession) {
-        const { e2ee: _r, ...rest } = this.webdavSession;
-        this.webdavSession = rest;
-        await desktopApi.saveSyncSession(JSON.stringify(this.webdavSession));
-      }
+      this.s3Client?.setVaultKeys(null);
+      await this.persistActiveE2eePatch(undefined);
       await useVaultStore.getState().updateSyncSettings({ encryptionMode: 'none' });
       this.emit();
       return { enabled: false, keyId: null, salt: null };
@@ -317,34 +337,24 @@ class SyncController {
     const keys = await deriveVaultKeys(passphrase, salt);
     this.cachedKeys = { cacheKey: `${passphrase}\0${salt}`, keys };
     this.webdavClient?.setVaultKeys(keys);
-    const e2ee: SyncE2eeConfig = { enabled: true, passphrase, salt, keyId: keys.keyId };
-    if (this.session) {
-      this.session = { ...this.session, e2ee };
-      await desktopApi.saveSyncSession(JSON.stringify(this.session));
-    } else if (this.webdavSession) {
-      this.webdavSession = { ...this.webdavSession, e2ee };
-      await desktopApi.saveSyncSession(JSON.stringify(this.webdavSession));
-    }
+    this.s3Client?.setVaultKeys(keys);
+    await this.persistActiveE2eePatch({ enabled: true, passphrase, salt, keyId: keys.keyId });
     await useVaultStore.getState().updateSyncSettings({ encryptionMode: 'e2ee' });
     this.emit();
     return { enabled: true, keyId: keys.keyId, salt };
   }
 
   private teardownEnginesOnly(): void {
-    this.engine?.cancel();
-    this.webdavEngine?.cancel();
+    this.engine?.cancel(); this.webdavEngine?.cancel(); this.s3Engine?.cancel();
     this.disconnectWs();
-    this.engine = null;
-    this.webdavEngine = null;
-    this.webdavClient = null;
+    this.engine = null; this.webdavEngine = null; this.webdavClient = null;
+    this.s3Engine = null; this.s3Client = null;
   }
 
   resetLocalSyncRuntime(): void {
     this.sessionGen += 1;
     this.teardownEnginesOnly();
-    this.cachedKeys = null;
-    this.session = null;
-    this.webdavSession = null;
+    this.cachedKeys = null; this.session = null; this.webdavSession = null; this.s3Session = null;
     this.state = { ...this.state, status: 'idle', pendingCount: 0, lastSyncedAt: null, lastError: null };
     this.emit();
   }
@@ -357,8 +367,7 @@ class SyncController {
     this.emit();
     if (prevServer?.refreshToken) {
       void fetch(`${prevServer.serverUrl}/v1/auth/logout`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ refreshToken: prevServer.refreshToken })
       }).catch(() => {});
     }
@@ -383,8 +392,7 @@ class SyncController {
       if (!this.session || expectedGen !== this.sessionGen) return false;
       try {
         const res = await fetch(`${this.session.serverUrl}/v1/auth/refresh`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ refreshToken: this.session.refreshToken })
         });
         if (!res.ok || expectedGen !== this.sessionGen || !this.session) return false;
@@ -393,9 +401,7 @@ class SyncController {
         this.session = { ...this.session, accessToken: data.accessToken, refreshToken: data.refreshToken };
         await desktopApi.saveSyncSession(JSON.stringify(this.session));
         return true;
-      } catch {
-        return false;
-      }
+      } catch { return false; }
     })().finally(() => { this.refreshPromise = null; });
     this.refreshPromise = run;
     return run;
@@ -426,11 +432,9 @@ class SyncController {
 
   private async saveDownloadedLocalBlob(desc: WebDavBlobDescriptor, bytes: Uint8Array, expectedGen: number): Promise<void> {
     if (expectedGen !== this.sessionGen) return;
-    await desktopApi.saveBlobBytes({
-      filename: desc.filename || 'attachment',
-      mime: desc.mime || 'application/octet-stream',
-      base64: bytesToBase64(bytes),
-      isUploaded: true
+    await desktopApi.writeBlobBytes({
+      filename: desc.filename || 'attachment', mime: desc.mime || 'application/octet-stream',
+      bytes, expectedBlobId: /^[0-9a-f]{64}$/i.test(desc.blobId) ? desc.blobId : undefined, isUploaded: true
     });
     this.emit();
   }
@@ -451,16 +455,64 @@ class SyncController {
       });
     }
     for (const leaf of st.leaves.values()) {
-      if (leaf.kind !== 'asset' || leaf.deletedAtHlc !== null) continue;
-      const bid = typeof leaf.widgetData?.blobId === 'string' ? leaf.widgetData.blobId : null;
-      if (!bid || needed.has(bid)) continue;
-      needed.set(bid, {
-        blobId: bid,
-        filename: typeof leaf.widgetData?.filename === 'string' ? leaf.widgetData.filename : leaf.title || 'attachment',
-        mime: typeof leaf.widgetData?.mime === 'string' ? leaf.widgetData.mime : 'application/octet-stream'
-      });
+      if (leaf.deletedAtHlc !== null) continue;
+      if (leaf.kind === 'asset') {
+        const bid = typeof leaf.widgetData?.blobId === 'string' ? leaf.widgetData.blobId : null;
+        if (bid && !needed.has(bid)) {
+          needed.set(bid, {
+            blobId: bid,
+            filename: typeof leaf.widgetData?.filename === 'string' ? leaf.widgetData.filename : leaf.title || 'attachment',
+            mime: typeof leaf.widgetData?.mime === 'string' ? leaf.widgetData.mime : 'application/octet-stream'
+          });
+        }
+      }
+      for (const id of extractCureBlobIdsFromText(leaf.contentMd)) {
+        if (!needed.has(id)) needed.set(id, { blobId: id, filename: `inline-${id.slice(0, 8)}.png`, mime: 'image/png' });
+      }
+    }
+    for (const ann of st.annotations.values()) {
+      if (ann.deletedAtHlc !== null) continue;
+      for (const id of extractCureBlobIdsFromText(ann.quote)) {
+        if (!needed.has(id)) needed.set(id, { blobId: id, filename: `pdf-snip-${id.slice(0, 8)}.png`, mime: 'image/png' });
+      }
     }
     return [...needed.values()];
+  }
+
+  private buildChunkedOpLogStore(
+    expectedGen: number,
+    getCursor: () => Promise<string | null>,
+    setCursor: (cursor: string) => Promise<void>
+  ): WebDavLocalSyncStore {
+    return {
+      getCursor,
+      setCursor: async (cursor) => { if (expectedGen === this.sessionGen) await setCursor(cursor); },
+      peekOutbox: (limit) => desktopApi.peekOutbox(limit),
+      countOutbox: () => desktopApi.countOutbox(),
+      removeOutbox: (ids) => desktopApi.removeOutbox(ids),
+      applyRemoteOps: (ops) => this.applyPlaintextRemoteOps(ops, expectedGen),
+      listPendingUploadBlobs: async () =>
+        (await desktopApi.listPendingBlobs()).map((b) => ({ blobId: b.blobId, mime: b.mime, filename: b.filename })),
+      readLocalBlob: (blobId) => desktopApi.readBlobBytes(blobId),
+      markBlobUploaded: (blobId) => desktopApi.markBlobUploaded(blobId),
+      listRequiredRemoteBlobs: () => this.collectRequiredRemoteBlobs(),
+      hasLocalBlob: (blobId) => desktopApi.hasLocalBlob(blobId),
+      saveDownloadedBlob: (desc, bytes) => this.saveDownloadedLocalBlob(desc, bytes, expectedGen)
+    };
+  }
+
+  private bindChunkedEngineState(
+    engine: { subscribe: (fn: (s: SyncState & { vaultId: string | null }) => void) => () => void },
+    expectedGen: number,
+    onVaultId: (vid: string) => void
+  ): void {
+    engine.subscribe((next) => {
+      if (expectedGen !== this.sessionGen) return;
+      this.state = next;
+      if (next.vaultId) onVaultId(next.vaultId);
+      useVaultStore.setState({ outboxCount: next.pendingCount });
+      this.emit();
+    });
   }
 
   private async initWebDavEngine(expectedGen: number): Promise<void> {
@@ -468,47 +520,44 @@ class SyncController {
     const wSession = this.webdavSession;
     const keys = await this.getActiveKeys();
     if (expectedGen !== this.sessionGen) return;
-    const client = new WebDavVaultClient({
-      url: wSession.url, remotePath: wSession.remotePath,
-      username: wSession.username, password: wSession.password,
-      transport: this.createDesktopWebDavTransport(), keys
+    this.webdavClient = new WebDavVaultClient({
+      url: wSession.url, remotePath: wSession.remotePath, username: wSession.username, password: wSession.password,
+      transport: this.createDesktopWebDavTransport(), keys, opaqueE2eeBlobIds: Boolean(keys)
     });
-    this.webdavClient = client;
-    const engine = new WebDavSyncEngine(
-      useVaultStore.getState().meta?.deviceId ?? 'local',
-      client,
-      {
-        getCursor: () => desktopApi.getWebDavCursor(wSession.targetKey),
-        setCursor: async (cursor) => {
-          if (expectedGen === this.sessionGen) await desktopApi.setWebDavCursor(wSession.targetKey, cursor);
-        },
-        peekOutbox: (limit) => desktopApi.peekOutbox(limit),
-        countOutbox: () => desktopApi.countOutbox(),
-        removeOutbox: (ids) => desktopApi.removeOutbox(ids),
-        applyRemoteOps: (ops) => this.applyPlaintextRemoteOps(ops, expectedGen),
-        listPendingUploadBlobs: async () =>
-          (await desktopApi.listPendingBlobs()).map((b) => ({ blobId: b.blobId, mime: b.mime, filename: b.filename })),
-        readLocalBlob: async (blobId) => {
-          const b64 = await desktopApi.readBlobBase64(blobId);
-          return b64 ? base64ToBytes(b64) : null;
-        },
-        markBlobUploaded: (blobId) => desktopApi.markBlobUploaded(blobId),
-        listRequiredRemoteBlobs: () => this.collectRequiredRemoteBlobs(),
-        hasLocalBlob: (blobId) => desktopApi.hasLocalBlob(blobId),
-        saveDownloadedBlob: (desc, bytes) => this.saveDownloadedLocalBlob(desc, bytes, expectedGen)
-      },
+    this.webdavEngine = new WebDavSyncEngine(
+      useVaultStore.getState().meta?.deviceId ?? 'local', this.webdavClient,
+      this.buildChunkedOpLogStore(expectedGen, () => desktopApi.getWebDavCursor(wSession.targetKey), (c) => desktopApi.setWebDavCursor(wSession.targetKey, c)),
       wSession.vaultId ?? useVaultStore.getState().meta?.vaultId ?? undefined
     );
-    this.webdavEngine = engine;
-    engine.subscribe((next) => {
-      if (expectedGen !== this.sessionGen) return;
-      this.state = next;
-      if (next.vaultId && this.webdavSession && this.webdavSession.vaultId !== next.vaultId) {
-        this.webdavSession = { ...this.webdavSession, vaultId: next.vaultId };
+    this.bindChunkedEngineState(this.webdavEngine, expectedGen, (vid) => {
+      if (this.webdavSession && this.webdavSession.vaultId !== vid) {
+        this.webdavSession = { ...this.webdavSession, vaultId: vid };
         void desktopApi.saveSyncSession(JSON.stringify(this.webdavSession));
       }
-      useVaultStore.setState({ outboxCount: next.pendingCount });
-      this.emit();
+    });
+  }
+
+  private async initS3Engine(expectedGen: number): Promise<void> {
+    if (!this.s3Session || expectedGen !== this.sessionGen) return;
+    const sSession = this.s3Session;
+    const keys = await this.getActiveKeys();
+    if (expectedGen !== this.sessionGen) return;
+    this.s3Client = new S3VaultClient({
+      endpoint: sSession.endpoint, bucket: sSession.bucket, region: sSession.region,
+      accessKeyId: sSession.accessKeyId, secretAccessKey: sSession.secretAccessKey,
+      keyPrefix: sSession.keyPrefix, forcePathStyle: sSession.forcePathStyle,
+      transport: this.createDesktopS3Transport(), keys, opaqueE2eeBlobIds: Boolean(keys)
+    });
+    this.s3Engine = new S3SyncEngine(
+      useVaultStore.getState().meta?.deviceId ?? 'local', this.s3Client,
+      this.buildChunkedOpLogStore(expectedGen, () => desktopApi.getS3Cursor(sSession.targetKey), (c) => desktopApi.setS3Cursor(sSession.targetKey, c)),
+      sSession.vaultId ?? useVaultStore.getState().meta?.vaultId ?? undefined
+    );
+    this.bindChunkedEngineState(this.s3Engine, expectedGen, (vid) => {
+      if (this.s3Session && this.s3Session.vaultId !== vid) {
+        this.s3Session = { ...this.s3Session, vaultId: vid };
+        void desktopApi.saveSyncSession(JSON.stringify(this.s3Session));
+      }
     });
   }
 
@@ -564,12 +613,8 @@ class SyncController {
             try {
               const plain = await decryptPayload(keys.encKey, op.nonce, op.payload);
               decrypted.push({ ...op, encryptionMode: 'none', keyId: null, nonce: null, payload: bytesToBase64(plain) });
-            } catch {
-              throw new Error('需要匹配口令解密：口令不正确或密文校验失败');
-            }
-          } else {
-            decrypted.push(op);
-          }
+            } catch { throw new Error('需要匹配口令解密：口令不正确或密文校验失败'); }
+          } else { decrypted.push(op); }
         }
         await this.applyPlaintextRemoteOps(decrypted, expectedGen);
       }
@@ -618,9 +663,10 @@ class SyncController {
           const head = await this.blobAuthedFetch(`/v1/vaults/${encodeURIComponent(vaultId)}/blobs/${encodeURIComponent(remoteId)}`, { method: 'HEAD' });
           if (expectedGen !== this.sessionGen) return;
           if (head.ok) { await desktopApi.markBlobUploaded(blob.blobId); continue; }
-          const b64 = await desktopApi.readBlobBase64(blob.blobId);
-          if (!b64) { failedBlobs += 1; continue; }
-          const plain = base64ToBytes(b64);
+          const rawPlain = await desktopApi.readBlobBytes(blob.blobId);
+          if (!rawPlain) { failedBlobs += 1; continue; }
+          const plain = new Uint8Array(rawPlain.byteLength);
+          plain.set(rawPlain);
           let bodyBytes: Uint8Array<ArrayBuffer> = plain;
           let mimeHeader = blob.mime || 'application/octet-stream';
           if (keys) {
@@ -694,15 +740,10 @@ class SyncController {
       ws.onclose = (ev) => {
         if (!this.session || expectedGen !== this.sessionGen) return;
         const schedule = (): void => {
-          if (this.session && expectedGen === this.sessionGen) {
-            this.reconnectTimer = window.setTimeout(() => this.connectWs(expectedGen), 5000);
-          }
+          if (this.session && expectedGen === this.sessionGen) this.reconnectTimer = window.setTimeout(() => this.connectWs(expectedGen), 5000);
         };
         if (ev.code === 4001) {
-          void this.refreshAccessToken(expectedGen).then((ok) => {
-            if (ok && expectedGen === this.sessionGen) this.connectWs(expectedGen);
-            else schedule();
-          });
+          void this.refreshAccessToken(expectedGen).then((ok) => { if (ok && expectedGen === this.sessionGen) this.connectWs(expectedGen); else schedule(); });
           return;
         }
         schedule();
@@ -718,6 +759,7 @@ class SyncController {
 
   async syncNow(): Promise<void> {
     const gen = this.sessionGen;
+    if (this.s3Engine) { await this.s3Engine.syncNow(); return; }
     if (this.webdavEngine) { await this.webdavEngine.syncNow(); return; }
     if (!this.engine) return;
     await this.engine.syncNow();
