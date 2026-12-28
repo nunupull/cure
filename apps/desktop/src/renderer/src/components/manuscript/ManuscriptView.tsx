@@ -1,8 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowDown,
-  ArrowUp,
   BookOpen,
   Code2,
   Compass,
@@ -29,6 +27,7 @@ import { CureEditor } from '../../editor/CureEditor';
 import { InteractiveLeafSandbox } from '../widget/InteractiveLeafSandbox';
 import { ManuscriptAsideCard } from './ManuscriptAsideCard';
 import { ManuscriptExportPopover } from './ManuscriptExportPopover';
+import { ManuscriptOutlineRail } from './ManuscriptOutlineRail';
 import { ManuscriptReferencesSection } from './ManuscriptReferencesSection';
 import {
   compileLiveManuscriptBibliography,
@@ -225,6 +224,7 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
         <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto">
           <button
             type="button"
+            aria-label={showOutline ? '收起笔记大纲' : '展开笔记大纲'}
             onClick={() => {
               if (focusMode) setFocusMode(false);
               toggleOutline();
@@ -239,6 +239,7 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
 
           <button
             type="button"
+            aria-pressed={isCurated}
             title={
               isCurated
                 ? '已锁定顺序：拖动白板卡片不会打乱当前笔记顺序（点击切回自动跟随）'
@@ -328,69 +329,20 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
       {/* Main area: optional outline + centered manuscript stream + Tufte marginalia gutter */}
       <div className="relative flex min-h-0 flex-1">
         {showOutline && (
-          <aside className="cure-no-print w-56 shrink-0 overflow-y-auto border-r border-[var(--hairline)] bg-shell/60 px-2.5 py-3">
-            <div className="mb-2 px-2 text-[12px] font-medium tracking-wider text-ink-muted uppercase">
-              笔记大纲（可调序）
-            </div>
-            {projection.chapters.map((chap) => (
-              <div key={chap.id} className="mb-3">
-                {chap.title && (
-                  <div className="mb-1 truncate px-2 text-[12px] font-semibold text-ink-secondary">
-                    {chap.title}
-                  </div>
-                )}
-                {chap.items.map((item) => (
-                  <div
-                    key={item.placement.id}
-                    className="group/out cure-wash flex items-center justify-between gap-1 rounded-[var(--radius-xs)] px-2 py-1 text-[12.5px] text-ink"
-                    onMouseEnter={() => setHoveredLeaf(item.leaf.id)}
-                    onMouseLeave={() => setHoveredLeaf(null)}
-                  >
-                    <button
-                      type="button"
-                      className="min-w-0 flex-1 truncate text-left"
-                      onClick={() => {
-                        setActivePlacementId(item.placement.id);
-                        bodyElMap.current
-                          .get(item.placement.id)
-                          ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                        requestScrollToPlacement(item.placement.id);
-                      }}
-                    >
-                      <span className="cure-tabular mr-1.5 text-[12px] text-ink-faint">
-                        {item.index + 1}.
-                      </span>
-                      {item.leaf.title || '未命名卡片'}
-                    </button>
-                    <div className="flex shrink-0 items-center opacity-0 group-hover/out:opacity-100">
-                      <button
-                        type="button"
-                        disabled={item.index === 0}
-                        title="上移"
-                        className="p-0.5 text-ink-muted disabled:opacity-25"
-                        onClick={() =>
-                          reorderPlacementInManuscript(desk.id, item.placement.id, item.index - 1)
-                        }
-                      >
-                        <ArrowUp size={12} />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={item.index === projection.flatBody.length - 1}
-                        title="下移"
-                        className="p-0.5 text-ink-muted disabled:opacity-25"
-                        onClick={() =>
-                          reorderPlacementInManuscript(desk.id, item.placement.id, item.index + 1)
-                        }
-                      >
-                        <ArrowDown size={12} />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ))}
-          </aside>
+          <ManuscriptOutlineRail
+            deskId={desk.id}
+            projection={projection}
+            activePlacementId={activePlacementId}
+            onSelectPlacement={(placementId) => {
+              setActivePlacementId(placementId);
+              bodyElMap.current
+                .get(placementId)
+                ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              requestScrollToPlacement(placementId);
+            }}
+            onHoverLeaf={setHoveredLeaf}
+            onReorderPlacement={reorderPlacementInManuscript}
+          />
         )}
 
         {/* Scrollable editorial sheet */}
@@ -489,9 +441,11 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
                                 }
                               }}
                             >
-                              <div className="cure-no-print pointer-events-none absolute -top-3.5 right-1.5 z-10 flex items-center gap-0.5 rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper/95 px-1 py-0.5 opacity-0 shadow-xs backdrop-blur-sm transition-opacity group-hover/seg:pointer-events-auto group-hover/seg:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
+                              <div className="cure-no-print pointer-events-none absolute -top-3.5 right-1.5 z-10 flex items-center gap-0.5 rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper/95 px-1 py-0.5 opacity-0 shadow-xs backdrop-blur-sm transition-opacity group-hover/seg:pointer-events-auto group-hover/seg:opacity-100 group-focus-within/seg:pointer-events-auto group-focus-within/seg:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
                                 <button
                                   type="button"
+                                  aria-label="编辑当前节过渡句"
+                                  aria-pressed={editingBridgeId === item.placement.id}
                                   title="添加当前笔记专属过渡句（不改原卡片）"
                                   className="cure-wash rounded px-1.5 py-0.5 text-[12px] text-ink-muted"
                                   onClick={() =>
@@ -505,6 +459,8 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
                                 {item.leaf.kind === 'note' && (
                                   <button
                                     type="button"
+                                    aria-label={isSource ? '切回富文本编辑' : '切换为 Markdown 源码编辑'}
+                                    aria-pressed={isSource}
                                     title={isSource ? '切回富文本' : 'Markdown 源码'}
                                     className="cure-wash rounded p-1 text-ink-muted"
                                     style={{ color: isSource ? 'var(--accent-seal)' : undefined }}
@@ -522,6 +478,7 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
                                 )}
                                 <button
                                   type="button"
+                                  aria-label="查看反向链接与来源"
                                   title="查看反向链接与来源"
                                   className="cure-wash rounded p-1 text-ink-muted"
                                   onClick={() => setInspectorLeafId(item.leaf.id)}
@@ -530,6 +487,7 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
                                 </button>
                                 <button
                                   type="button"
+                                  aria-label="在白板上定位此卡片"
                                   title="在白板上定位此卡片"
                                   className="cure-wash rounded p-1 text-ink-muted"
                                   onClick={() => {
@@ -545,6 +503,7 @@ export function ManuscriptView({ deskId }: { deskId: string }) {
 
                               {(item.placement.bridgeNote || editingBridgeId === item.placement.id) && (
                                 <input
+                                  aria-label="当前节过渡句"
                                   value={item.placement.bridgeNote}
                                   autoFocus={editingBridgeId === item.placement.id}
                                   placeholder="写一句仅属于当前笔记的过渡句…"

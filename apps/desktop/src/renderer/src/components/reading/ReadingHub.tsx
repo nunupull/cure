@@ -6,7 +6,7 @@ import {
 import { toast } from 'sonner';
 import { getSourceKindBadge, type Annotation, type Leaf } from '@cure/core';
 import { desktopApi } from '../../store/api';
-import { useVaultStore } from '../../store/vaultStore';
+import { undoStack, useVaultStore } from '../../store/vaultStore';
 import { useUiStore } from '../../store/uiStore';
 import { serializeBibTeX } from '../manuscript/manuscriptClientExport';
 import { ReadingAnnotationRail } from './ReadingAnnotationRail';
@@ -447,6 +447,27 @@ export function ReadingHub() {
           }}
           onUpdateAnnotation={(id, patch) => updateAnnotation(id, patch)}
           onDeleteAnnotation={(id) => deleteAnnotation(id)}
+          onRestoreAnnotation={(snap) => {
+            const topUndo = undoStack.getSnapshot();
+            if (
+              topUndo.canUndo &&
+              topUndo.undoLabel === '删除高亮批注' &&
+              !useVaultStore.getState().annotations.has(snap.id)
+            ) {
+              undoStack.undo();
+              if (useVaultStore.getState().annotations.has(snap.id)) {
+                setActiveAnnId(snap.id);
+                return;
+              }
+            }
+            const recreated = createAnnotation({
+              sourceId: snap.sourceId, kind: snap.kind, page: snap.page, rotation: snap.rotation,
+              rects: snap.rects, quote: snap.quote, note: snap.note, color: snap.color,
+              anchorPrefix: snap.anchorPrefix, anchorSuffix: snap.anchorSuffix
+            });
+            if (snap.leafId) updateAnnotation(recreated.id, { leafId: snap.leafId });
+            setActiveAnnId(recreated.id);
+          }}
           onSendToDesk={handleSend}
           onJumpToLeaf={(leafId) => void handleJumpToLeaf(leafId)}
         />

@@ -3,15 +3,16 @@
  */
 import {
   S3SyncEngine, S3VaultClient, SyncEngine, VaultStreamClient, WebDavSyncEngine, WebDavVaultClient,
-  base64ToBytes, buildS3SyncTargetKey, buildSyncTargetKey, buildWebDavSyncTargetKey, bytesToBase64,
-  computeBlobLookupId, decodeSyncPairingBundle, decryptPayload, deriveVaultKeys,
-  diagnoseCureSyncServer, diagnoseS3Endpoint, diagnoseWebDavEndpoint, encryptPayload,
+  base64ToBytes, buildS3SyncTargetKey, buildSyncTargetKey, buildWebDavSyncTargetKey,
+  decodeSyncPairingBundle, decryptSyncOpBatch, deriveVaultKeyring, deriveVaultKeys,
+  diagnoseCureSyncServer, diagnoseS3Endpoint, diagnoseWebDavEndpoint, encryptSyncOpEnvelope,
   generateSaltBase64, normalizeCureServerUrl, normalizeS3Endpoint, normalizeWebDavEndpoint,
-  type DerivedVaultKeys, type LocalSyncStore, type PullResponse, type PushResponse,
+  packCasBlobForUpload, resolveCasBlobLookupNames, unpackAndVerifyCasBlobDownload,
+  type CureSyncE2eeEpoch, type LocalSyncStore, type PullResponse, type PushResponse,
   type S3ConnectionConfig, type S3HttpTransport, type SequencedOp, type SyncEndpointDiagnostic,
   type SyncOpEnvelope, type SyncPairingBundle, type SyncState, type SyncTransport,
-  type WebDavBlobDescriptor, type WebDavConnectionConfig, type WebDavHttpTransport,
-  type WebDavLocalSyncStore
+  type VaultKeyring, type WebDavBlobDescriptor, type WebDavConnectionConfig,
+  type WebDavHttpTransport, type WebDavLocalSyncStore
 } from '@cure/sync-protocol';
 import { classifyFile } from '@cure/core';
 import { extractCureBlobIdsFromText } from '../components/reading/pdfAreaSnip';
@@ -19,7 +20,10 @@ import { desktopApi } from './api';
 import { useVaultStore } from './vaultStore';
 import { ydocHub } from './ydocHub';
 
-export interface SyncE2eeConfig { enabled: boolean; passphrase: string; salt: string; keyId: string; }
+export type SyncE2eeEpoch = CureSyncE2eeEpoch;
+export interface SyncE2eeConfig {
+  enabled: boolean; passphrase: string; salt: string; keyId: string; previousEpochs?: SyncE2eeEpoch[];
+}
 export interface SyncSession {
   kind?: 'cure-server'; serverUrl: string; username: string; vaultId: string;
   accessToken: string; refreshToken: string; e2ee?: SyncE2eeConfig;
@@ -52,7 +56,7 @@ class SyncController {
   private s3Engine: S3SyncEngine | null = null;
   private streamClient: VaultStreamClient | null = null;
   private sessionGen = 0;
-  private cachedKeys: { cacheKey: string; keys: DerivedVaultKeys } | null = null;
+  private cachedKeyring: { cacheKey: string; keyring: VaultKeyring } | null = null;
   private state: SyncState = { status: 'idle', pendingCount: 0, lastSyncedAt: null, lastError: null, batchSize: 50 };
   private listeners = new Set<() => void>();
   private lifecycleStop: (() => void) | null = null;
@@ -102,15 +106,12 @@ class SyncController {
       this.lifecycleStop = null;
     };
   }
-
   stopAutoSyncLifecycle(): void { this.lifecycleStop?.(); }
-
   createDesktopWebDavTransport(): WebDavHttpTransport {
     return {
       request: async (req) => {
         const res = await desktopApi.executeWebDavRequest({
-          method: req.method, url: req.url, headers: req.headers,
-          body: toBodyBytes(req.body), binaryResponse: true, timeoutMs: req.timeoutMs
+          method: req.method, url: req.url, headers: req.headers, body: toBodyBytes(req.body), binaryResponse: true, timeoutMs: req.timeoutMs
         });
         return {
           status: res.status, headers: res.headers,
@@ -119,37 +120,54 @@ class SyncController {
       }
     };
   }
-
   createDesktopS3Transport(): S3HttpTransport {
     return {
       request: async (req) => {
-        const res = await desktopApi.executeS3Request({
-          method: req.method, url: req.url, headers: req.headers, body: toBodyBytes(req.body), timeoutMs: req.timeoutMs
-        });
+        const res = await desktopApi.executeS3Request({ method: req.method, url: req.url, headers: req.headers, body: toBodyBytes(req.body), timeoutMs: req.timeoutMs });
         return { status: res.status, headers: res.headers, body: res.body };
       }
     };
   }
 
-  private async getActiveKeys(): Promise<DerivedVaultKeys | null> {
+  private mergeHistoricalEpochs(primaryKeyId: string, candidates: ReadonlyArray<SyncE2eeEpoch | undefined>): SyncE2eeEpoch[] {
+    const seen = new Set<string>([primaryKeyId]);
+    const out: SyncE2eeEpoch[] = [];
+    for (const c of candidates) {
+      if (!c || !c.salt || !c.keyId || seen.has(c.keyId)) continue;
+      seen.add(c.keyId);
+      out.push(c.passphrase ? { passphrase: c.passphrase, salt: c.salt, keyId: c.keyId } : { salt: c.salt, keyId: c.keyId });
+      if (out.length >= 8) break;
+    }
+    return out;
+  }
+
+  private async getActiveKeyring(): Promise<VaultKeyring | null> {
     const cfg = this.getActiveE2ee();
     if (!cfg?.enabled || !cfg.passphrase || !cfg.salt) return null;
-    const cacheKey = `${cfg.passphrase}\0${cfg.salt}`;
-    if (this.cachedKeys?.cacheKey === cacheKey) return this.cachedKeys.keys;
-    const keys = await deriveVaultKeys(cfg.passphrase, cfg.salt);
-    this.cachedKeys = { cacheKey, keys };
-    return keys;
+    const prevSpecs = (cfg.previousEpochs ?? [])
+      .filter((e): e is { passphrase: string; salt: string; keyId: string } => Boolean(e.passphrase && e.salt))
+      .slice(0, 8)
+      .map((e) => ({ passphrase: e.passphrase, saltBase64: e.salt }));
+    const cacheKey = [cfg.passphrase, cfg.salt, ...prevSpecs.map((p) => `${p.passphrase}\x1f${p.saltBase64}`)].join('\0');
+    if (this.cachedKeyring?.cacheKey === cacheKey) return this.cachedKeyring.keyring;
+    const keyring = await deriveVaultKeyring({ passphrase: cfg.passphrase, saltBase64: cfg.salt }, prevSpecs);
+    this.cachedKeyring = { cacheKey, keyring };
+    return keyring;
   }
 
   private async buildOptionalE2ee(input?: {
-    enabled: boolean; passphrase: string; salt: string;
+    enabled: boolean; passphrase: string; salt: string; previousEpochs?: SyncE2eeEpoch[];
   }): Promise<SyncE2eeConfig | undefined> {
     if (!input?.enabled) return undefined;
     if (input.passphrase.length < 8) throw new Error('加密口令至少需要 8 个字符');
     const salt = input.salt.trim() || generateSaltBase64();
     const keys = await deriveVaultKeys(input.passphrase, salt);
-    this.cachedKeys = { cacheKey: `${input.passphrase}\0${salt}`, keys };
-    return { enabled: true, passphrase: input.passphrase, salt, keyId: keys.keyId };
+    this.cachedKeyring = null;
+    const previousEpochs = this.mergeHistoricalEpochs(keys.keyId, input.previousEpochs ?? []);
+    return {
+      enabled: true, passphrase: input.passphrase, salt, keyId: keys.keyId,
+      ...(previousEpochs.length > 0 ? { previousEpochs } : {})
+    };
   }
 
   async hydrate(): Promise<void> {
@@ -166,14 +184,10 @@ class SyncController {
         await this.initWebDavEngine(gen);
       } else if ('serverUrl' in parsed && parsed.serverUrl && parsed.accessToken && parsed.vaultId) {
         this.session = { ...parsed, kind: 'cure-server' }; this.webdavSession = null; this.s3Session = null;
-        this.initServerEngine(gen);
-        this.connectWs(gen);
-      } else {
-        return;
-      }
+        this.initServerEngine(gen); this.connectWs(gen);
+      } else return;
       if (gen !== this.sessionGen) return;
-      this.emit();
-      void this.syncNow();
+      this.emit(); void this.syncNow();
     } catch {}
   }
 
@@ -199,7 +213,7 @@ class SyncController {
 
   async authenticate(params: {
     mode: 'login' | 'register'; serverUrl: string; username: string; password: string;
-    e2ee?: { enabled: boolean; passphrase: string; salt: string };
+    e2ee?: { enabled: boolean; passphrase: string; salt: string; previousEpochs?: SyncE2eeEpoch[] };
   }): Promise<void> {
     const base = normalizeCureServerUrl(params.serverUrl);
     const e2eeConfig = await this.buildOptionalE2ee(params.e2ee);
@@ -216,7 +230,7 @@ class SyncController {
     if (!res.ok || !data.accessToken || !data.refreshToken || !data.defaultVaultId) throw new Error(data.error ?? `HTTP ${res.status}`);
 
     this.teardownEnginesOnly();
-    if (!e2eeConfig) this.cachedKeys = null;
+    if (!e2eeConfig) this.cachedKeyring = null;
     const resolvedUser = data.user?.username ?? params.username.trim();
     await this.resetRemoteCursorsOnSwitch(buildSyncTargetKey(base, data.defaultVaultId, resolvedUser));
     if (gen !== this.sessionGen) return;
@@ -235,7 +249,7 @@ class SyncController {
 
   async connectWebDav(params: {
     url: string; remotePath?: string; username: string; password: string;
-    e2ee?: { enabled: boolean; passphrase: string; salt: string };
+    e2ee?: { enabled: boolean; passphrase: string; salt: string; previousEpochs?: SyncE2eeEpoch[] };
   }): Promise<SyncEndpointDiagnostic> {
     const cleanUrl = params.url.trim(), cleanPath = (params.remotePath ?? '/CureSync').trim() || '/CureSync', cleanUser = params.username.trim();
     const endpoint = normalizeWebDavEndpoint(cleanUrl, cleanPath);
@@ -246,7 +260,7 @@ class SyncController {
     if (gen !== this.sessionGen) return diag;
 
     this.teardownEnginesOnly();
-    if (!e2eeConfig) this.cachedKeys = null;
+    if (!e2eeConfig) this.cachedKeyring = null;
     const targetKey = buildWebDavSyncTargetKey({ url: cleanUrl, remotePath: cleanPath, username: cleanUser });
     await this.resetRemoteCursorsOnSwitch(targetKey);
     if (gen !== this.sessionGen) return diag;
@@ -260,16 +274,14 @@ class SyncController {
     await desktopApi.saveSyncSession(JSON.stringify(this.webdavSession));
     await useVaultStore.getState().updateSyncSettings({ serverUrl: endpoint.baseUrl, syncEnabled: true, encryptionMode: e2eeConfig?.enabled ? 'e2ee' : 'none' });
     if (gen !== this.sessionGen) return diag;
-    await this.initWebDavEngine(gen);
-    this.emit();
-    await this.syncNow();
+    await this.initWebDavEngine(gen); this.emit(); await this.syncNow();
     return diag;
   }
 
   async connectS3(params: {
     endpoint: string; bucket: string; region?: string; accessKeyId: string;
     secretAccessKey: string; keyPrefix?: string; forcePathStyle?: boolean;
-    e2ee?: { enabled: boolean; passphrase: string; salt: string };
+    e2ee?: { enabled: boolean; passphrase: string; salt: string; previousEpochs?: SyncE2eeEpoch[] };
   }): Promise<SyncEndpointDiagnostic> {
     const cleanEndpoint = params.endpoint.trim(), cleanBucket = params.bucket.trim();
     const cleanRegion = (params.region ?? '').trim() || 'auto', cleanAk = params.accessKeyId.trim(), cleanPrefix = (params.keyPrefix ?? '').trim();
@@ -287,7 +299,7 @@ class SyncController {
     if (gen !== this.sessionGen) return diag;
 
     this.teardownEnginesOnly();
-    if (!e2eeConfig) this.cachedKeys = null;
+    if (!e2eeConfig) this.cachedKeyring = null;
     const targetKey = buildS3SyncTargetKey({ endpoint: cleanEndpoint, bucket: cleanBucket, keyPrefix: cleanPrefix, accessKeyId: cleanAk });
     await this.resetRemoteCursorsOnSwitch(targetKey);
     if (gen !== this.sessionGen) return diag;
@@ -302,9 +314,7 @@ class SyncController {
     await desktopApi.saveSyncSession(JSON.stringify(this.s3Session));
     await useVaultStore.getState().updateSyncSettings({ serverUrl: `${norm.origin}/${norm.bucket}`, syncEnabled: true, encryptionMode: e2eeConfig?.enabled ? 'e2ee' : 'none' });
     if (gen !== this.sessionGen) return diag;
-    await this.initS3Engine(gen);
-    this.emit();
-    await this.syncNow();
+    await this.initS3Engine(gen); this.emit(); await this.syncNow();
     return diag;
   }
 
@@ -320,29 +330,43 @@ class SyncController {
 
   async configureE2ee(params: {
     enabled: boolean; passphrase?: string; salt?: string;
-  }): Promise<{ enabled: boolean; keyId: string | null; salt: string | null }> {
+    previousEpochs?: SyncE2eeEpoch[]; clearPreviousEpochs?: boolean;
+    extraPreviousEpoch?: { passphrase: string; salt: string };
+  }): Promise<{ enabled: boolean; keyId: string | null; salt: string | null; historicalCount: number }> {
     if (!this.hasActiveTarget()) throw new Error('请先连接同步服务器、WebDAV 网盘或 S3 对象存储');
     if (!params.enabled) {
-      this.cachedKeys = null;
-      this.webdavClient?.setVaultKeys(null);
-      this.s3Client?.setVaultKeys(null);
+      this.cachedKeyring = null; this.webdavClient?.setVaultKeys(null); this.s3Client?.setVaultKeys(null);
       await this.persistActiveE2eePatch(undefined);
       await useVaultStore.getState().updateSyncSettings({ encryptionMode: 'none' });
       this.emit();
-      return { enabled: false, keyId: null, salt: null };
+      return { enabled: false, keyId: null, salt: null, historicalCount: 0 };
     }
-
-    const passphrase = params.passphrase ?? '';
+    const prev = this.getActiveE2ee();
+    const passphrase = params.passphrase ?? prev?.passphrase ?? '';
     if (passphrase.length < 8) throw new Error('加密口令至少需要 8 个字符');
-    const salt = (params.salt ?? '').trim() || generateSaltBase64();
-    const keys = await deriveVaultKeys(passphrase, salt);
-    this.cachedKeys = { cacheKey: `${passphrase}\0${salt}`, keys };
-    this.webdavClient?.setVaultKeys(keys);
-    this.s3Client?.setVaultKeys(keys);
-    await this.persistActiveE2eePatch({ enabled: true, passphrase, salt, keyId: keys.keyId });
+    const salt = (params.salt ?? prev?.salt ?? '').trim() || generateSaltBase64();
+    const primaryKeys = await deriveVaultKeys(passphrase, salt);
+    let extraEpoch: SyncE2eeEpoch | undefined;
+    if (params.extraPreviousEpoch) {
+      if (params.extraPreviousEpoch.passphrase.length < 8) throw new Error('历史旧口令至少需要 8 个字符');
+      const exSalt = params.extraPreviousEpoch.salt.trim();
+      if (!exSalt) throw new Error('请填写历史旧密钥对应的盐值');
+      const exKeys = await deriveVaultKeys(params.extraPreviousEpoch.passphrase, exSalt);
+      extraEpoch = { passphrase: params.extraPreviousEpoch.passphrase, salt: exSalt, keyId: exKeys.keyId };
+    }
+    const rolledCurrent =
+      !params.clearPreviousEpochs && prev?.enabled && prev.passphrase && prev.salt && prev.keyId !== primaryKeys.keyId
+        ? { passphrase: prev.passphrase, salt: prev.salt, keyId: prev.keyId } : undefined;
+    const previousEpochs = params.clearPreviousEpochs
+      ? this.mergeHistoricalEpochs(primaryKeys.keyId, [extraEpoch])
+      : this.mergeHistoricalEpochs(primaryKeys.keyId, [rolledCurrent, extraEpoch, ...(params.previousEpochs ?? prev?.previousEpochs ?? [])]);
+    const nextCfg: SyncE2eeConfig = { enabled: true, passphrase, salt, keyId: primaryKeys.keyId, ...(previousEpochs.length > 0 ? { previousEpochs } : {}) };
+    this.cachedKeyring = null; await this.persistActiveE2eePatch(nextCfg);
+    const keyring = await this.getActiveKeyring();
+    this.webdavClient?.setVaultKeys(keyring); this.s3Client?.setVaultKeys(keyring);
     await useVaultStore.getState().updateSyncSettings({ encryptionMode: 'e2ee' });
     this.emit();
-    return { enabled: true, keyId: keys.keyId, salt };
+    return { enabled: true, keyId: primaryKeys.keyId, salt, historicalCount: previousEpochs.length };
   }
 
   private teardownEnginesOnly(): void {
@@ -355,7 +379,7 @@ class SyncController {
   resetLocalSyncRuntime(): void {
     this.sessionGen += 1;
     this.teardownEnginesOnly();
-    this.cachedKeys = null; this.session = null; this.webdavSession = null; this.s3Session = null;
+    this.cachedKeyring = null; this.session = null; this.webdavSession = null; this.s3Session = null;
     this.state = { ...this.state, status: 'idle', pendingCount: 0, lastSyncedAt: null, lastError: null };
     this.emit();
   }
@@ -467,25 +491,17 @@ class SyncController {
     for (const src of st.sources.values()) {
       if (!src.blobId || src.deletedAtHlc !== null || needed.has(src.blobId)) continue;
       const fallbackName =
-        src.siteName && /\.[a-z0-9]{1,8}$/i.test(src.siteName)
-          ? src.siteName
-          : src.kind === 'pdf' ? `${src.title || 'document'}.pdf` : src.title || 'document';
-      needed.set(src.blobId, {
-        blobId: src.blobId, filename: fallbackName,
-        mime: src.kind === 'pdf' ? 'application/pdf' : classifyFile(fallbackName).mime
-      });
+        src.siteName && /\.[a-z0-9]{1,8}$/i.test(src.siteName) ? src.siteName : src.kind === 'pdf' ? `${src.title || 'document'}.pdf` : src.title || 'document';
+      needed.set(src.blobId, { blobId: src.blobId, filename: fallbackName, mime: src.kind === 'pdf' ? 'application/pdf' : classifyFile(fallbackName).mime });
     }
     for (const leaf of st.leaves.values()) {
       if (leaf.deletedAtHlc !== null) continue;
-      if (leaf.kind === 'asset') {
-        const bid = typeof leaf.widgetData?.blobId === 'string' ? leaf.widgetData.blobId : null;
-        if (bid && !needed.has(bid)) {
-          needed.set(bid, {
-            blobId: bid,
-            filename: typeof leaf.widgetData?.filename === 'string' ? leaf.widgetData.filename : leaf.title || 'attachment',
-            mime: typeof leaf.widgetData?.mime === 'string' ? leaf.widgetData.mime : 'application/octet-stream'
-          });
-        }
+      const bid = leaf.kind === 'asset' && typeof leaf.widgetData?.blobId === 'string' ? leaf.widgetData.blobId : null;
+      if (bid && !needed.has(bid)) {
+        needed.set(bid, {
+          blobId: bid, filename: typeof leaf.widgetData?.filename === 'string' ? leaf.widgetData.filename : leaf.title || 'attachment',
+          mime: typeof leaf.widgetData?.mime === 'string' ? leaf.widgetData.mime : 'application/octet-stream'
+        });
       }
       for (const id of extractCureBlobIdsFromText(leaf.contentMd)) {
         if (!needed.has(id)) needed.set(id, { blobId: id, filename: `inline-${id.slice(0, 8)}.png`, mime: 'image/png' });
@@ -512,6 +528,7 @@ class SyncController {
       countOutbox: () => desktopApi.countOutbox(),
       removeOutbox: (ids) => desktopApi.removeOutbox(ids),
       applyRemoteOps: (ops) => this.applyPlaintextRemoteOps(ops, expectedGen),
+      buildCheckpointSnapshotOps: () => desktopApi.buildCheckpointSnapshotOps(),
       listPendingUploadBlobs: async () =>
         (await desktopApi.listPendingBlobs()).map((b) => ({ blobId: b.blobId, mime: b.mime, filename: b.filename })),
       readLocalBlob: (blobId) => desktopApi.readBlobBytes(blobId),
@@ -539,11 +556,11 @@ class SyncController {
   private async initWebDavEngine(expectedGen: number): Promise<void> {
     if (!this.webdavSession || expectedGen !== this.sessionGen) return;
     const wSession = this.webdavSession;
-    const keys = await this.getActiveKeys();
+    const keyring = await this.getActiveKeyring();
     if (expectedGen !== this.sessionGen) return;
     this.webdavClient = new WebDavVaultClient({
       url: wSession.url, remotePath: wSession.remotePath, username: wSession.username, password: wSession.password,
-      transport: this.createDesktopWebDavTransport(), keys, opaqueE2eeBlobIds: Boolean(keys)
+      transport: this.createDesktopWebDavTransport(), keys: keyring, opaqueE2eeBlobIds: Boolean(keyring)
     });
     this.webdavEngine = new WebDavSyncEngine(
       useVaultStore.getState().meta?.deviceId ?? 'local', this.webdavClient,
@@ -561,13 +578,13 @@ class SyncController {
   private async initS3Engine(expectedGen: number): Promise<void> {
     if (!this.s3Session || expectedGen !== this.sessionGen) return;
     const sSession = this.s3Session;
-    const keys = await this.getActiveKeys();
+    const keyring = await this.getActiveKeyring();
     if (expectedGen !== this.sessionGen) return;
     this.s3Client = new S3VaultClient({
       endpoint: sSession.endpoint, bucket: sSession.bucket, region: sSession.region,
       accessKeyId: sSession.accessKeyId, secretAccessKey: sSession.secretAccessKey,
       keyPrefix: sSession.keyPrefix, forcePathStyle: sSession.forcePathStyle,
-      transport: this.createDesktopS3Transport(), keys, opaqueE2eeBlobIds: Boolean(keys)
+      transport: this.createDesktopS3Transport(), keys: keyring, opaqueE2eeBlobIds: Boolean(keyring)
     });
     this.s3Engine = new S3SyncEngine(
       useVaultStore.getState().meta?.deviceId ?? 'local', this.s3Client,
@@ -587,15 +604,9 @@ class SyncController {
     const deviceId = useVaultStore.getState().meta?.deviceId ?? 'local';
     const transport: SyncTransport = {
       push: async (vaultId, devId, ops): Promise<PushResponse> => {
-        const keys = await this.getActiveKeys();
-        const outbound: SyncOpEnvelope[] = keys
-          ? await Promise.all(
-              ops.map(async (op) => {
-                if (op.encryptionMode === 'e2ee') return op;
-                const enc = await encryptPayload(keys.encKey, base64ToBytes(op.payload));
-                return { ...op, encryptionMode: 'e2ee' as const, keyId: keys.keyId, nonce: enc.nonce, payload: enc.ciphertext };
-              })
-            )
+        const keyring = await this.getActiveKeyring();
+        const outbound: SyncOpEnvelope[] = keyring
+          ? await Promise.all(ops.map((op) => encryptSyncOpEnvelope(op, keyring)))
           : ops;
         const res = await this.authedFetch(`/v1/vaults/${encodeURIComponent(vaultId)}/push`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -625,18 +636,8 @@ class SyncController {
       removeOutbox: (ids) => desktopApi.removeOutbox(ids),
       applyRemoteOps: async (ops: SequencedOp[]) => {
         if (expectedGen !== this.sessionGen) return;
-        const keys = ops.some((o) => o.encryptionMode === 'e2ee') ? await this.getActiveKeys() : null;
-        const decrypted: SequencedOp[] = [];
-        for (const op of ops) {
-          if (op.encryptionMode === 'e2ee') {
-            if (!keys || !op.nonce) throw new Error('需要口令解密：请先在同步设置中开启端到端加密，并填入一致的口令与盐值');
-            if (op.keyId && op.keyId !== keys.keyId) throw new Error(`需要匹配口令解密：远端密钥指纹 ${op.keyId} 与本机 ${keys.keyId} 不一致`);
-            try {
-              const plain = await decryptPayload(keys.encKey, op.nonce, op.payload);
-              decrypted.push({ ...op, encryptionMode: 'none', keyId: null, nonce: null, payload: bytesToBase64(plain) });
-            } catch { throw new Error('需要匹配口令解密：口令不正确或密文校验失败'); }
-          } else { decrypted.push(op); }
-        }
+        const hasEncrypted = ops.some((o) => o.encryptionMode === 'e2ee');
+        const decrypted = hasEncrypted ? await decryptSyncOpBatch(ops, await this.getActiveKeyring()) : ops;
         await this.applyPlaintextRemoteOps(decrypted, expectedGen);
       }
     };
@@ -674,36 +675,27 @@ class SyncController {
     const vaultId = this.session.vaultId;
     let failedBlobs = 0;
     try {
-      const keys = await this.getActiveKeys();
+      const keyring = await this.getActiveKeyring();
       if (expectedGen !== this.sessionGen) return;
 
       for (const blob of await desktopApi.listPendingBlobs()) {
         if (!this.session || expectedGen !== this.sessionGen) return;
         try {
-          const remoteId = keys ? await computeBlobLookupId(keys.macKey, blob.blobId) : blob.blobId;
-          const head = await this.blobAuthedFetch(`/v1/vaults/${encodeURIComponent(vaultId)}/blobs/${encodeURIComponent(remoteId)}`, { method: 'HEAD' });
+          const lookup = await resolveCasBlobLookupNames(blob.blobId, keyring, Boolean(keyring));
+          const head = await this.blobAuthedFetch(`/v1/vaults/${encodeURIComponent(vaultId)}/blobs/${encodeURIComponent(lookup.primaryName)}`, { method: 'HEAD' });
           if (expectedGen !== this.sessionGen) return;
           if (head.ok) { await desktopApi.markBlobUploaded(blob.blobId); continue; }
           const rawPlain = await desktopApi.readBlobBytes(blob.blobId);
           if (!rawPlain) { failedBlobs += 1; continue; }
-          const plain = new Uint8Array(rawPlain.byteLength);
-          plain.set(rawPlain);
-          let bodyBytes: Uint8Array<ArrayBuffer> = plain;
-          let mimeHeader = blob.mime || 'application/octet-stream';
-          if (keys) {
-            const enc = await encryptPayload(keys.encKey, plain);
-            const nonceBytes = base64ToBytes(enc.nonce);
-            const ctBytes = base64ToBytes(enc.ciphertext);
-            bodyBytes = new Uint8Array(nonceBytes.byteLength + ctBytes.byteLength);
-            bodyBytes.set(nonceBytes, 0);
-            bodyBytes.set(ctBytes, nonceBytes.byteLength);
-            mimeHeader = 'application/octet-stream';
-          }
-          const put = await this.blobAuthedFetch(`/v1/vaults/${encodeURIComponent(vaultId)}/blobs/${encodeURIComponent(remoteId)}`, {
+          const packed = await packCasBlobForUpload(lookup.expectedSha, rawPlain, keyring);
+          const bodyBytes = new Uint8Array(packed.byteLength);
+          bodyBytes.set(packed);
+          const mimeHeader = keyring ? 'application/octet-stream' : (blob.mime || 'application/octet-stream');
+          const put = await this.blobAuthedFetch(`/v1/vaults/${encodeURIComponent(vaultId)}/blobs/${encodeURIComponent(lookup.primaryName)}`, {
             method: 'PUT',
             headers: {
               'Content-Type': 'application/octet-stream', 'x-cure-mime': mimeHeader,
-              'x-cure-e2ee': keys ? '1' : '0', 'x-cure-sha256': await this.sha256Hex(bodyBytes)
+              'x-cure-e2ee': keyring ? '1' : '0', 'x-cure-sha256': await this.sha256Hex(bodyBytes)
             },
             body: bodyBytes
           });
@@ -717,20 +709,24 @@ class SyncController {
         if (!this.session || expectedGen !== this.sessionGen) return;
         if (await desktopApi.hasLocalBlob(meta.blobId)) continue;
         try {
-          const remoteId = keys ? await computeBlobLookupId(keys.macKey, meta.blobId) : meta.blobId;
-          const getRes = await this.blobAuthedFetch(`/v1/vaults/${encodeURIComponent(vaultId)}/blobs/${encodeURIComponent(remoteId)}`, { method: 'GET' });
-          if (!getRes.ok || expectedGen !== this.sessionGen) {
-            if (!getRes.ok) failedBlobs += 1;
-            continue;
+          const lookup = await resolveCasBlobLookupNames(meta.blobId, keyring, Boolean(keyring));
+          let fetchedBytes: Uint8Array | null = null;
+          let isLegacyPlain = false;
+          for (const candidateName of [lookup.primaryName, ...lookup.fallbackNames]) {
+            const getRes = await this.blobAuthedFetch(`/v1/vaults/${encodeURIComponent(vaultId)}/blobs/${encodeURIComponent(candidateName)}`, { method: 'GET' });
+            if (expectedGen !== this.sessionGen) return;
+            if (getRes.ok) {
+              fetchedBytes = new Uint8Array(await getRes.arrayBuffer());
+              isLegacyPlain = candidateName === lookup.legacyPlainFallback || getRes.headers.get('x-cure-e2ee') === '0';
+              break;
+            }
+            if (getRes.status !== 404) break;
           }
-          let bytes = new Uint8Array(await getRes.arrayBuffer());
-          if (keys) {
-            if (bytes.byteLength <= 12) { failedBlobs += 1; continue; }
-            bytes = await decryptPayload(keys.encKey, bytesToBase64(bytes.subarray(0, 12)), bytesToBase64(bytes.subarray(12)));
-          }
-          const actualSha = await this.sha256Hex(bytes);
-          if (/^[0-9a-f]{64}$/i.test(meta.blobId) && actualSha !== meta.blobId.toLowerCase()) { failedBlobs += 1; continue; }
-          await this.saveDownloadedLocalBlob(meta, bytes, expectedGen);
+          if (!fetchedBytes) { failedBlobs += 1; continue; }
+          const verified = await unpackAndVerifyCasBlobDownload(
+            lookup.expectedSha, fetchedBytes, isLegacyPlain ? null : keyring, '同步服务'
+          );
+          await this.saveDownloadedLocalBlob(meta, verified, expectedGen);
         } catch { failedBlobs += 1; }
       }
 

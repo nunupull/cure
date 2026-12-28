@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
-  ArchiveRestore, Database, Download, FolderOpen,
-  HardDrive, RefreshCw, ShieldCheck, Trash2, Upload
+  Database, Download, FolderOpen,
+  HardDrive, RefreshCw, Trash2, Upload
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -20,6 +20,7 @@ import { desktopApi, isElectronEnv } from '../../store/api';
 import { syncController } from '../../store/syncClient';
 import { useUiStore } from '../../store/uiStore';
 import { useVaultStore } from '../../store/vaultStore';
+import { VaultBackupPanel } from './VaultBackupPanel';
 
 interface LocalVaultStorageSectionProps {
   open: boolean;
@@ -63,48 +64,6 @@ export function LocalVaultStorageSection({
       .map((id) => s.threads.get(id))
       .filter((x): x is Thread => Boolean(x));
     return { desk, placements, folios, threads, leavesById: s.leaves };
-  };
-
-  const handleExportFullBackup = async (): Promise<void> => {
-    setBackupBusy(true);
-    try {
-      const res = await desktopApi.exportVaultBackup();
-      if (!res.saved) return;
-      const c = res.counts;
-      const sizeText = typeof res.archiveBytes === 'number' ? ` · ${formatFileSize(res.archiveBytes)}` : '';
-      if (c && c.missingRemoteBlobs > 0) {
-        toast.warning(
-          `已导出整库备份（${c.leaves} 张卡片、${c.blobs} 份附件${sizeText}；另有 ${c.missingRemoteBlobs} 份云端未下载附件未包含）`
-        );
-      } else {
-        toast.success(
-          `已导出整库备份（${c?.desks ?? 0} 个白板、${c?.leaves ?? 0} 张卡片、${c?.blobs ?? 0} 份附件${sizeText}）`
-        );
-      }
-    } catch (err) {
-      toast.error(`导出备份失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setBackupBusy(false);
-    }
-  };
-
-  const handleRestoreFullBackup = async (): Promise<void> => {
-    setBackupBusy(true);
-    try {
-      const res = await desktopApi.pickAndRestoreVaultBackup();
-      if (!res.restored) return;
-      syncController.resetLocalSyncRuntime();
-      await useVaultStore.getState().bootstrap({ fullReset: true });
-      onCloseModal();
-      const c = res.counts;
-      toast.success(
-        `已恢复本地文库（${c?.desks ?? 0} 个白板、${c?.leaves ?? 0} 张卡片、${c?.blobs ?? 0} 份附件均已通过 SHA-256 校验）`
-      );
-    } catch (err) {
-      toast.error(`恢复备份失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setBackupBusy(false);
-    }
   };
 
   const handleImportFile = async (): Promise<void> => {
@@ -289,26 +248,12 @@ export function LocalVaultStorageSection({
       )}
 
       {isElectronEnv && (
-        <div className="mb-2.5 flex flex-wrap gap-2">
-          <button
-            type="button"
-            disabled={backupBusy}
-            onClick={() => void handleExportFullBackup()}
-            className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-xs)] border border-[var(--accent-seal)]/45 bg-paper px-3 py-1.5 text-[12.5px] font-medium text-ink disabled:opacity-50"
-          >
-            <ShieldCheck size={13.5} className="text-[var(--accent-seal)]" />
-            导出整库备份 (.curebak)
-          </button>
-          <button
-            type="button"
-            disabled={backupBusy}
-            onClick={() => void handleRestoreFullBackup()}
-            className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-3 py-1.5 text-[12.5px] font-medium text-ink disabled:opacity-50"
-          >
-            <ArchiveRestore size={13.5} />
-            从备份恢复文库
-          </button>
-        </div>
+        <VaultBackupPanel
+          open={open}
+          busy={backupBusy}
+          setBusy={setBackupBusy}
+          onCloseModal={onCloseModal}
+        />
       )}
 
       <div className="flex flex-wrap gap-2">

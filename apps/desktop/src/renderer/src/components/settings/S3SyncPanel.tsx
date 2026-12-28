@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Lock, LogOut, QrCode, RefreshCw, Wifi } from 'lucide-react';
 import { toast } from 'sonner';
-import type { S3PairingProfile, SyncEndpointDiagnostic, SyncState } from '@cure/sync-protocol';
+import type { CureSyncE2eeEpoch, S3PairingProfile, SyncEndpointDiagnostic, SyncState } from '@cure/sync-protocol';
 import { syncController, type S3SyncSession } from '../../store/syncClient';
 import { SyncPairingQrBox } from './SyncPairingAndLanSection';
 import { ConnectedE2eeAccordion, PreConnectE2eeFields } from './SyncSecurityAndDockerPanels';
@@ -59,6 +59,7 @@ export function S3SyncPanel({ s3Session, syncState, prefill }: S3SyncPanelProps)
   const [e2eeEnabled, setE2eeEnabled] = useState(false);
   const [e2eePassphrase, setE2eePassphrase] = useState('');
   const [e2eeSalt, setE2eeSalt] = useState('');
+  const [e2eePreviousEpochs, setE2eePreviousEpochs] = useState<CureSyncE2eeEpoch[]>([]);
   const [pairingOpen, setPairingOpen] = useState(false);
 
   useEffect(() => {
@@ -84,6 +85,9 @@ export function S3SyncPanel({ s3Session, syncState, prefill }: S3SyncPanelProps)
       setE2eeEnabled(true);
       if (prefill.e2ee.salt) setE2eeSalt(prefill.e2ee.salt);
       if (prefill.e2ee.passphrase) setE2eePassphrase(prefill.e2ee.passphrase);
+      setE2eePreviousEpochs(prefill.e2ee.previousEpochs ?? []);
+    } else {
+      setE2eePreviousEpochs([]);
     }
     setDiag(null);
   }, [prefill]);
@@ -103,9 +107,15 @@ export function S3SyncPanel({ s3Session, syncState, prefill }: S3SyncPanelProps)
       return null;
     }
     const e2ee = s3Session?.e2ee?.enabled
-      ? { enabled: true, salt: s3Session.e2ee.salt, keyId: s3Session.e2ee.keyId, passphrase: s3Session.e2ee.passphrase }
+      ? {
+          enabled: true, salt: s3Session.e2ee.salt, keyId: s3Session.e2ee.keyId, passphrase: s3Session.e2ee.passphrase,
+          ...(s3Session.e2ee.previousEpochs?.length ? { previousEpochs: s3Session.e2ee.previousEpochs } : {})
+        }
       : e2eeEnabled
-        ? { enabled: true, salt: e2eeSalt || undefined, passphrase: e2eePassphrase || undefined }
+        ? {
+            enabled: true, salt: e2eeSalt || undefined, passphrase: e2eePassphrase || undefined,
+            ...(e2eePreviousEpochs.length ? { previousEpochs: e2eePreviousEpochs } : {})
+          }
         : undefined;
     return {
       kind: 's3',
@@ -121,7 +131,7 @@ export function S3SyncPanel({ s3Session, syncState, prefill }: S3SyncPanelProps)
     };
   }, [
     s3Session, endpoint, bucket, region, keyPrefix, accessKeyId,
-    secretAccessKey, forcePathStyle, e2eeEnabled, e2eeSalt, e2eePassphrase
+    secretAccessKey, forcePathStyle, e2eeEnabled, e2eeSalt, e2eePassphrase, e2eePreviousEpochs
   ]);
 
   const handleTest = async (): Promise<void> => {
@@ -208,7 +218,7 @@ export function S3SyncPanel({ s3Session, syncState, prefill }: S3SyncPanelProps)
         try {
           const res = await syncController.connectS3({
             endpoint, bucket, region, accessKeyId, secretAccessKey, keyPrefix, forcePathStyle,
-            ...(e2eeEnabled ? { e2ee: { enabled: true, passphrase: e2eePassphrase, salt: e2eeSalt } } : {})
+            ...(e2eeEnabled ? { e2ee: { enabled: true, passphrase: e2eePassphrase, salt: e2eeSalt, previousEpochs: e2eePreviousEpochs } } : {})
           });
           setDiag(res);
           setSecretAccessKey('');
@@ -302,6 +312,7 @@ export function S3SyncPanel({ s3Session, syncState, prefill }: S3SyncPanelProps)
         enabled={e2eeEnabled} onToggle={setE2eeEnabled}
         passphrase={e2eePassphrase} onPassphraseChange={setE2eePassphrase}
         salt={e2eeSalt} onSaltChange={setE2eeSalt}
+        previousEpochs={e2eePreviousEpochs}
       />
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">

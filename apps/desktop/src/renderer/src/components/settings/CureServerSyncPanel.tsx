@@ -14,6 +14,7 @@ import {
 import { toast } from 'sonner';
 import type {
   CureServerPairingProfile,
+  CureSyncE2eeEpoch,
   SyncEndpointDiagnostic,
   SyncState
 } from '@cure/sync-protocol';
@@ -52,6 +53,7 @@ export function CureServerSyncPanel({
   const [e2eeEnabled, setE2eeEnabled] = useState(false);
   const [e2eePassphrase, setE2eePassphrase] = useState('');
   const [e2eeSalt, setE2eeSalt] = useState('');
+  const [e2eePreviousEpochs, setE2eePreviousEpochs] = useState<CureSyncE2eeEpoch[]>([]);
 
   const [devicesOpen, setDevicesOpen] = useState(false);
   const [devicesLoading, setDevicesLoading] = useState(false);
@@ -76,6 +78,9 @@ export function CureServerSyncPanel({
       setE2eeEnabled(true);
       if (prefill.e2ee.salt) setE2eeSalt(prefill.e2ee.salt);
       if (prefill.e2ee.passphrase) setE2eePassphrase(prefill.e2ee.passphrase);
+      setE2eePreviousEpochs(prefill.e2ee.previousEpochs ?? []);
+    } else {
+      setE2eePreviousEpochs([]);
     }
     setDiag(null);
   }, [prefill]);
@@ -98,7 +103,8 @@ export function CureServerSyncPanel({
               enabled: true,
               salt: session.e2ee.salt,
               keyId: session.e2ee.keyId,
-              passphrase: session.e2ee.passphrase
+              passphrase: session.e2ee.passphrase,
+              ...(session.e2ee.previousEpochs?.length ? { previousEpochs: session.e2ee.previousEpochs } : {})
             }
           }
         : e2eeEnabled
@@ -106,12 +112,13 @@ export function CureServerSyncPanel({
               e2ee: {
                 enabled: true,
                 salt: e2eeSalt || undefined,
-                passphrase: e2eePassphrase || undefined
+                passphrase: e2eePassphrase || undefined,
+                ...(e2eePreviousEpochs.length ? { previousEpochs: e2eePreviousEpochs } : {})
               }
             }
           : {})
     };
-  }, [session, serverUrl, username, password, e2eeEnabled, e2eeSalt, e2eePassphrase]);
+  }, [session, serverUrl, username, password, e2eeEnabled, e2eeSalt, e2eePassphrase, e2eePreviousEpochs]);
 
   const handleTestConnection = async (): Promise<void> => {
     setTestingConn(true);
@@ -340,7 +347,7 @@ export function CureServerSyncPanel({
                 username,
                 password,
                 ...(e2eeEnabled
-                  ? { e2ee: { enabled: true, passphrase: e2eePassphrase, salt: e2eeSalt } }
+                  ? { e2ee: { enabled: true, passphrase: e2eePassphrase, salt: e2eeSalt, previousEpochs: e2eePreviousEpochs } }
                   : {})
               });
               setPassword('');
@@ -412,6 +419,7 @@ export function CureServerSyncPanel({
             onPassphraseChange={setE2eePassphrase}
             salt={e2eeSalt}
             onSaltChange={setE2eeSalt}
+            previousEpochs={e2eePreviousEpochs}
           />
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">

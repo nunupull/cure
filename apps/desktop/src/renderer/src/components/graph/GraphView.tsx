@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, Columns2, GripVertical, Maximize, Minus, Plus, Search } from 'lucide-react';
+import { ArrowUpRight, Columns2, Download, GripVertical, Maximize, Minus, Plus, Search } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   buildKnowledgeGraphProjection,
   computeSmartPlacementPosition,
+  type KnowledgeGraphEdgeKind,
   type KnowledgeGraphNode,
   type Placement
 } from '@cure/core';
@@ -12,6 +13,12 @@ import { useVaultStore } from '../../store/vaultStore';
 import { DeskCanvas } from '../desk/DeskCanvas';
 import { ensureAllNonBenchDesksLoaded, getActiveDeskViewportAnchor } from '../desk/subDeskActions';
 import { CURE_DRAG_LEAF_MIME } from '../desk/useDeskMediaDrop';
+import {
+  ALL_EDGE_KINDS,
+  EDGE_KIND_FILTERS,
+  exportKnowledgeGraphVisual,
+  pickDirectionalGraphNeighbor
+} from './graphExportClient';
 import { useGraphCanvasRenderer } from './useGraphCanvasRenderer';
 
 export function GraphView({ deskId }: { deskId: string }) {
@@ -39,8 +46,12 @@ export function GraphView({ deskId }: { deskId: string }) {
   const [showSources, setShowSources] = useState(true);
   const [showTags, setShowTags] = useState(true);
   const [onlyOrphans, setOnlyOrphans] = useState(false);
+  const [enabledEdgeKinds, setEnabledEdgeKinds] = useState<ReadonlySet<KnowledgeGraphEdgeKind>>(
+    () => new Set(ALL_EDGE_KINDS)
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [splitDesk, setSplitDesk] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [cam, setCam] = useState({ x: 480, y: 340, zoom: 1 });
@@ -73,10 +84,11 @@ export function GraphView({ deskId }: { deskId: string }) {
           showSources,
           showTags,
           onlyOrphans,
+          enabledEdgeKinds,
           searchQuery
         }
       }),
-    [leaves, desks, placements, threads, sources, scope, focusNodeId, deskId, showLeaves, showSources, showTags, onlyOrphans, searchQuery]
+    [leaves, desks, placements, threads, sources, scope, focusNodeId, deskId, showLeaves, showSources, showTags, onlyOrphans, enabledEdgeKinds, searchQuery]
   );
 
   const nodeById = useMemo(() => new Map(graph.nodes.map((n) => [n.id, n])), [graph.nodes]);
@@ -151,7 +163,39 @@ export function GraphView({ deskId }: { deskId: string }) {
     else if (node.kind === 'tag') { setSelectedNodeId(node.id); setScope('local'); }
   };
 
+  const ensureNodeVisibleInViewport = (node: KnowledgeGraphNode): void => {
+    const el = hostRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const margin = 72;
+    setCam((c) => {
+      const sx = c.x + node.x * c.zoom;
+      const sy = c.y + node.y * c.zoom;
+      if (sx >= margin && sx <= rect.width - margin && sy >= margin && sy <= rect.height - margin) {
+        return c;
+      }
+      return {
+        ...c,
+        x: Math.round(rect.width / 2 - node.x * c.zoom),
+        y: Math.round(rect.height / 2 - node.y * c.zoom)
+      };
+    });
+  };
+
+  const toggleEdgeKind = (kind: KnowledgeGraphEdgeKind): void => {
+    setEnabledEdgeKinds((prev) => {
+      const next = new Set(prev);
+      if (next.has(kind)) next.delete(kind);
+      else next.add(kind);
+      return next;
+    });
+  };
+
   const activeNode = (selectedNodeId ? nodeById.get(selectedNodeId) : null) ?? (hoveredNodeId ? nodeById.get(hoveredNodeId) : null) ?? null;
+  const activeDeskTitle = desks.get(deskId)?.title || '知识图谱';
+  const isDarkTheme =
+    theme === 'dark' ||
+    (theme === 'system' && typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches);
 
   const placeActiveNodeOnDesk = (leafEntityId: string, label: string): void => {
     const existing: Placement[] = [];
@@ -169,27 +213,49 @@ export function GraphView({ deskId }: { deskId: string }) {
     }
   };
 
+  const handleCanvasKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>): void => {
+    const dirMap: Record<string, 'left' | 'right' | 'up' | 'down'> = {
+      ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down'
+    };
+    const dir = dirMap[e.key];
+    if (dir) {
+      const next = pickDirectionalGraphNeighbor(graph.nodes, selectedNodeId, dir);
+      if (!next) return;
+      e.preventDefault();
+      setSelectedNodeId(next.id);
+      if (next.kind === 'leaf') setInspectorLeafId(next.entityId);
+      ensureNodeVisibleInViewport(next);
+      return;
+    }
+    if (e.key === 'Enter' && selectedNodeId) {
+      const cur = nodeById.get(selectedNodeId);
+      if (cur) { e.preventDefault(); activateNodeJump(cur); }
+    } else if (e.key === 'Escape' && selectedNodeId) {
+      e.preventDefault();
+      e.stopPropagation();
+      setSelectedNodeId(null);
+    }
+  };
+
   return (
     <div className="flex h-full w-full min-w-0 overflow-hidden bg-canvas select-none">
       <div
         ref={hostRef}
         className={`relative h-full min-w-0 ${splitDesk ? 'w-1/2 border-r border-[var(--hairline)]' : 'w-full'}`}
         onPointerDown={(e) => {
-          if (e.button !== 0 && e.button !== 1) return;
-          if ((e.target as HTMLElement).closest('[data-graph-ui]')) return;
+          if (exportMenuOpen && !(e.target as HTMLElement).closest('[data-graph-export]')) setExportMenuOpen(false);
+          if ((e.button !== 0 && e.button !== 1) || (e.target as HTMLElement).closest('[data-graph-ui]')) return;
+          canvasRef.current?.focus();
           panRef.current = { startX: e.clientX, startY: e.clientY, origX: cam.x, origY: cam.y, moved: false };
           (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
         }}
         onPointerMove={(e) => {
           const p = panRef.current;
-          if (p) {
-            const dx = e.clientX - p.startX;
-            const dy = e.clientY - p.startY;
-            if (!p.moved && Math.hypot(dx, dy) > 3) p.moved = true;
-            setCam((c) => ({ ...c, x: p.origX + dx, y: p.origY + dy }));
-            return;
-          }
-          setHoveredNodeId(hitTestNode(e.clientX, e.clientY)?.id ?? null);
+          if (!p) { setHoveredNodeId(hitTestNode(e.clientX, e.clientY)?.id ?? null); return; }
+          const dx = e.clientX - p.startX;
+          const dy = e.clientY - p.startY;
+          if (!p.moved && Math.hypot(dx, dy) > 3) p.moved = true;
+          setCam((c) => ({ ...c, x: p.origX + dx, y: p.origY + dy }));
         }}
         onPointerUp={(e) => {
           const p = panRef.current;
@@ -205,11 +271,18 @@ export function GraphView({ deskId }: { deskId: string }) {
           if (hit) activateNodeJump(hit);
         }}
       >
-        <canvas ref={canvasRef} className="block h-full w-full cursor-grab active:cursor-grabbing" />
+        <canvas
+          ref={canvasRef}
+          tabIndex={0}
+          role="img"
+          aria-label={`知识图谱：共 ${graph.nodes.length} 个节点与 ${graph.edges.length} 条关系${activeNode ? `，当前聚焦 ${activeNode.label}` : ''}（方向键切换节点，回车打开）`}
+          onKeyDown={handleCanvasKeyDown}
+          className="block h-full w-full cursor-grab focus-visible:outline-none active:cursor-grabbing"
+        />
 
         <div
           data-graph-ui="true"
-          className="cure-elevated cure-no-print absolute top-3.5 left-3.5 flex flex-wrap items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[12px] text-ink-secondary"
+          className="cure-elevated cure-no-print absolute top-3.5 left-3.5 right-3.5 flex max-w-fit flex-wrap items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[12px] text-ink-secondary"
           style={{ zIndex: 'var(--z-rail)' }}
         >
           <div className="flex items-center rounded-[var(--radius-xs)] bg-sunken p-0.5">
@@ -235,13 +308,27 @@ export function GraphView({ deskId }: { deskId: string }) {
           <FilterChip active={showTags} onClick={() => setShowTags((v) => !v)} label={`#标签 ${graph.counts.tags}`} />
           <FilterChip active={onlyOrphans} onClick={() => setOnlyOrphans((v) => !v)} label={`孤立卡 ${graph.counts.orphans}`} />
 
+          <div className="mx-0.5 h-3.5 w-px bg-[var(--hairline-strong)]" />
+
+          <div role="group" aria-label="关系边类型筛选" className="flex flex-wrap items-center gap-1">
+            {EDGE_KIND_FILTERS.map((ef) => (
+              <FilterChip
+                key={ef.kind}
+                active={enabledEdgeKinds.has(ef.kind)}
+                onClick={() => toggleEdgeKind(ef.kind)}
+                label={`${ef.label} ${graph.edgeCounts[ef.kind]}`}
+              />
+            ))}
+          </div>
+
           <div className="relative flex items-center">
             <Search size={12.5} className="pointer-events-none absolute left-2 text-ink-faint" />
             <input
+              aria-label="筛选图谱节点"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="筛选节点…"
-              className="h-6 w-32 rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper pr-2 pl-6 text-[12px] text-ink placeholder:text-ink-faint focus-visible:border-[var(--accent-seal)] focus-visible:outline-none"
+              className="h-6 w-28 rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper pr-2 pl-6 text-[12px] text-ink placeholder:text-ink-faint focus-visible:border-[var(--accent-seal)] focus-visible:outline-none"
             />
           </div>
 
@@ -259,6 +346,58 @@ export function GraphView({ deskId }: { deskId: string }) {
             <Columns2 size={12.5} />
             <span>分屏白板</span>
           </button>
+
+          <div data-graph-export="true" className="relative">
+            <button
+              type="button"
+              aria-label="导出知识图谱"
+              aria-expanded={exportMenuOpen}
+              onClick={() => setExportMenuOpen((v) => !v)}
+              className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline)] px-2 py-0.5 text-[12px] font-medium text-ink-secondary"
+            >
+              <Download size={12.5} />
+              <span>导出</span>
+            </button>
+            {exportMenuOpen && (
+              <div
+                role="menu"
+                aria-label="导出当前知识图谱"
+                className="cure-elevated cure-pop-in absolute top-full right-0 mt-1.5 w-44 rounded-[var(--radius-sm)] p-1 text-[12px] shadow-lg"
+                style={{ zIndex: 'var(--z-popover)' }}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    void exportKnowledgeGraphVisual(graph, 'svg', {
+                      title: `${activeDeskTitle}-图谱`,
+                      isDark: isDarkTheme
+                    });
+                  }}
+                  className="cure-wash flex w-full items-center justify-between rounded-[var(--radius-xs)] px-2 py-1.5 text-left text-ink"
+                >
+                  <span>导出矢量图</span>
+                  <span className="font-mono text-[12px] text-ink-muted">.svg</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    void exportKnowledgeGraphVisual(graph, 'png', {
+                      title: `${activeDeskTitle}-图谱`,
+                      isDark: isDarkTheme
+                    });
+                  }}
+                  className="cure-wash flex w-full items-center justify-between rounded-[var(--radius-xs)] px-2 py-1.5 text-left text-ink"
+                >
+                  <span>导出 2x 图片</span>
+                  <span className="font-mono text-[12px] text-ink-muted">.png</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         {activeNode && (
@@ -308,9 +447,9 @@ export function GraphView({ deskId }: { deskId: string }) {
           style={{ zIndex: 'var(--z-rail)' }}
         >
           <button type="button" aria-label="全局居中" onClick={fitGraph} className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]"><Maximize size={12} /></button>
-          <button type="button" aria-label="缩小" onClick={() => setCam((c) => ({ ...c, zoom: Math.max(0.2, c.zoom - 0.15) }))} className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]"><Minus size={12} /></button>
-          <button type="button" onClick={() => setCam((c) => ({ ...c, zoom: 1 }))} className="cure-wash min-w-[40px] rounded-[var(--radius-xs)] px-1 py-0.5 text-center">{Math.round(cam.zoom * 100)}%</button>
-          <button type="button" aria-label="放大" onClick={() => setCam((c) => ({ ...c, zoom: Math.min(2.8, c.zoom + 0.15) }))} className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]"><Plus size={12} /></button>
+          <button type="button" aria-label="缩小图谱" onClick={() => setCam((c) => ({ ...c, zoom: Math.max(0.2, c.zoom - 0.15) }))} className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]"><Minus size={12} /></button>
+          <button type="button" aria-label="重置缩放为 100%" onClick={() => setCam((c) => ({ ...c, zoom: 1 }))} className="cure-wash min-w-[40px] rounded-[var(--radius-xs)] px-1 py-0.5 text-center">{Math.round(cam.zoom * 100)}%</button>
+          <button type="button" aria-label="放大图谱" onClick={() => setCam((c) => ({ ...c, zoom: Math.min(2.8, c.zoom + 0.15) }))} className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]"><Plus size={12} /></button>
         </div>
       </div>
 

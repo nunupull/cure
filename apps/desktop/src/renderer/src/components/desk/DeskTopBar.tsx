@@ -127,7 +127,7 @@ export function DeskTopBar({
                   <button
                     type="button"
                     aria-label={`关闭 ${d.title}`}
-                    className="rounded p-0.5 text-ink-faint opacity-0 hover:bg-[var(--wash-hover)] hover:text-ink group-hover:opacity-100"
+                    className="rounded p-0.5 text-ink-faint opacity-0 hover:bg-[var(--wash-hover)] hover:text-ink group-hover:opacity-100 group-focus-within:opacity-100"
                     onClick={(e) => {
                       e.stopPropagation();
                       onCloseDeskTab(tab.deskId);

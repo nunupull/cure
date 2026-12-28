@@ -43,6 +43,7 @@ export interface KnowledgeGraphFilterOptions {
   showSources?: boolean;
   showTags?: boolean;
   onlyOrphans?: boolean;
+  enabledEdgeKinds?: ReadonlySet<KnowledgeGraphEdgeKind> | readonly KnowledgeGraphEdgeKind[];
   searchQuery?: string;
   iterations?: number;
 }
@@ -53,6 +54,7 @@ export interface KnowledgeGraphProjection {
   adjacency: Map<string, Set<string>>;
   bounds: { minX: number; minY: number; maxX: number; maxY: number };
   counts: { leaves: number; sources: number; tags: number; desks: number; orphans: number; edges: number };
+  edgeCounts: Record<KnowledgeGraphEdgeKind, number>;
 }
 
 export function buildKnowledgeGraphProjection(params: {
@@ -208,9 +210,28 @@ export function buildKnowledgeGraphProjection(params: {
     }
   }
 
+  const edgeCounts: Record<KnowledgeGraphEdgeKind, number> = {
+    wikilink: 0,
+    transclusion: 0,
+    subdesk: 0,
+    citation: 0,
+    tag: 0
+  };
+  for (const e of rawEdges.values()) edgeCounts[e.kind] += 1;
+
+  const allowedEdgeKinds = opts.enabledEdgeKinds
+    ? opts.enabledEdgeKinds instanceof Set
+      ? opts.enabledEdgeKinds
+      : new Set(opts.enabledEdgeKinds)
+    : null;
+
+  const filteredRawEdges = allowedEdgeKinds
+    ? [...rawEdges.values()].filter((e) => allowedEdgeKinds.has(e.kind))
+    : [...rawEdges.values()];
+
   const fullAdj = new Map<string, Set<string>>();
   for (const id of rawNodes.keys()) fullAdj.set(id, new Set());
-  for (const e of rawEdges.values()) {
+  for (const e of filteredRawEdges) {
     fullAdj.get(e.source)?.add(e.target);
     fullAdj.get(e.target)?.add(e.source);
   }
@@ -254,7 +275,7 @@ export function buildKnowledgeGraphProjection(params: {
     keptIds = withNeighbors;
   }
 
-  const edges = [...rawEdges.values()].filter((e) => keptIds.has(e.source) && keptIds.has(e.target));
+  const edges = filteredRawEdges.filter((e) => keptIds.has(e.source) && keptIds.has(e.target));
   const adjacency = new Map<string, Set<string>>();
   for (const id of keptIds) adjacency.set(id, new Set());
   for (const e of edges) {
@@ -301,6 +322,7 @@ export function buildKnowledgeGraphProjection(params: {
     edges,
     adjacency,
     bounds: { minX, minY, maxX, maxY },
-    counts: { leaves: leavesCount, sources: sourcesCount, tags: tagsCount, desks: desksCount, orphans: orphansCount, edges: edges.length }
+    counts: { leaves: leavesCount, sources: sourcesCount, tags: tagsCount, desks: desksCount, orphans: orphansCount, edges: edges.length },
+    edgeCounts
   };
 }

@@ -102,34 +102,52 @@ export function createFolioThreadInkActions(
         .map((id) => s.placements.get(id))
         .filter((x): x is Placement => x !== undefined && x.deskId === deskId);
       if (list.length === 0) return null;
+      const prevFolioByPlacement = new Map<string, string | null>(
+        list.map((p) => [p.id, p.folioId])
+      );
       const bounds = unionRects(
         list.map((p) => ({ x: p.x, y: p.y, width: p.width, height: effectivePlacementHeight(p) }))
       )!;
       const pad = CURE_CONSTANTS.FOLIO_FIT_PADDING;
-      const folio = get().createFolio(
-        deskId,
-        {
-          x: bounds.x - pad,
-          y: bounds.y - pad - CURE_CONSTANTS.FOLIO_HEADER_HEIGHT,
-          width: bounds.width + pad * 2,
-          height: bounds.height + pad * 2 + CURE_CONSTANTS.FOLIO_HEADER_HEIGHT
-        },
-        title
-      );
-      const entities: UpsertEntityPayload[] = [];
-      const ops: FieldMutation[] = [];
-      set((cur) => {
-        const placements = new Map(cur.placements);
-        for (const p of list) {
-          const np = { ...p, folioId: folio.id };
-          placements.set(p.id, np);
-          entities.push({ placement: np });
-          ops.push(...makeFieldOps('placement', p.id, { folioId: folio.id }));
-        }
-        return { placements };
+
+      return undoStack.record('组合为新分组', (add) => {
+        const folio = get().createFolio(
+          deskId,
+          {
+            x: bounds.x - pad,
+            y: bounds.y - pad - CURE_CONSTANTS.FOLIO_HEADER_HEIGHT,
+            width: bounds.width + pad * 2,
+            height: bounds.height + pad * 2 + CURE_CONSTANTS.FOLIO_HEADER_HEIGHT
+          },
+          title
+        );
+
+        const applyMemberFolios = (resolveFolioId: (pid: string) => string | null): void => {
+          const entities: UpsertEntityPayload[] = [];
+          const ops: FieldMutation[] = [];
+          set((cur) => {
+            const placements = new Map(cur.placements);
+            for (const p of list) {
+              const curP = placements.get(p.id);
+              if (!curP) continue;
+              const nextFolioId = resolveFolioId(p.id);
+              const np = { ...curP, folioId: nextFolioId };
+              placements.set(p.id, np);
+              entities.push({ placement: np });
+              ops.push(...makeFieldOps('placement', p.id, { folioId: nextFolioId }));
+            }
+            return { placements };
+          });
+          if (entities.length > 0) persist(entities, ops);
+        };
+
+        applyMemberFolios(() => folio.id);
+        add({
+          undo: () => applyMemberFolios((pid) => prevFolioByPlacement.get(pid) ?? null),
+          redo: () => applyMemberFolios(() => folio.id)
+        });
+        return folio;
       });
-      persist(entities, ops);
-      return folio;
     },
 
     updateFolio: (id, patch, opts) => {
@@ -571,20 +589,43 @@ export function createFolioThreadInkActions(
     removeInkStroke: (id) => {
       const prev = get().inkStrokes.get(id);
       if (!prev) return;
-      const hlc = vaultRuntime.clock.tick();
-      set((cur) => {
-        const inkStrokes = new Map(cur.inkStrokes);
-        const inkStrokeIdsByDesk = new Map(cur.inkStrokeIdsByDesk);
-        inkStrokes.delete(id);
-        removeFromIndexSet(inkStrokeIdsByDesk, prev.deskId, id);
-        return { inkStrokes, inkStrokeIdsByDesk };
+      const doRemove = (): void => {
+        const hlc = vaultRuntime.clock.tick();
+        set((cur) => {
+          const inkStrokes = new Map(cur.inkStrokes);
+          const inkStrokeIdsByDesk = new Map(cur.inkStrokeIdsByDesk);
+          inkStrokes.delete(id);
+          removeFromIndexSet(inkStrokeIdsByDesk, prev.deskId, id);
+          return { inkStrokes, inkStrokeIdsByDesk };
+        });
+        persist(
+          [{ inkStroke: { ...prev, deletedAtHlc: hlc } }],
+          makeFieldOps('ink_stroke', id, { deletedAtHlc: hlc })
+        );
+      };
+      const doRestore = (): void => {
+        const restored: InkStroke = { ...prev, deletedAtHlc: null };
+        set((cur) => {
+          const inkStrokes = new Map(cur.inkStrokes);
+          const inkStrokeIdsByDesk = new Map(cur.inkStrokeIdsByDesk);
+          inkStrokes.set(id, restored);
+          addToIndexSet(inkStrokeIdsByDesk, prev.deskId, id);
+          return { inkStrokes, inkStrokeIdsByDesk };
+        });
+        persist([{ inkStroke: restored }], makeFieldOps('ink_stroke', id, { deletedAtHlc: null }));
+      };
+      undoStack.record('擦除笔迹', (add) => {
+        doRemove();
+        add({ undo: doRestore, redo: doRemove });
       });
-      persist([{ inkStroke: { ...prev, deletedAtHlc: hlc } }], makeFieldOps('ink_stroke', id, { deletedAtHlc: hlc }));
     },
 
     clearDeskInk: (deskId) => {
       const ids = [...(get().inkStrokeIdsByDesk.get(deskId) ?? [])];
-      for (const id of ids) get().removeInkStroke(id);
+      if (ids.length === 0) return;
+      undoStack.record('清空手绘笔迹', () => {
+        for (const id of ids) get().removeInkStroke(id);
+      });
     }
   };
 }

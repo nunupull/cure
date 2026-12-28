@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Lock, LogOut, QrCode, RefreshCw, Wifi } from 'lucide-react';
 import { toast } from 'sonner';
 import type {
+  CureSyncE2eeEpoch,
   SyncEndpointDiagnostic,
   SyncState,
   WebDavPairingProfile
@@ -70,6 +71,7 @@ export function WebDavSyncPanel({ webdavSession, syncState, prefill }: WebDavSyn
   const [e2eeEnabled, setE2eeEnabled] = useState(false);
   const [e2eePassphrase, setE2eePassphrase] = useState('');
   const [e2eeSalt, setE2eeSalt] = useState('');
+  const [e2eePreviousEpochs, setE2eePreviousEpochs] = useState<CureSyncE2eeEpoch[]>([]);
   const [pairingOpen, setPairingOpen] = useState(false);
 
   useEffect(() => {
@@ -89,6 +91,9 @@ export function WebDavSyncPanel({ webdavSession, syncState, prefill }: WebDavSyn
       setE2eeEnabled(true);
       if (prefill.e2ee.salt) setE2eeSalt(prefill.e2ee.salt);
       if (prefill.e2ee.passphrase) setE2eePassphrase(prefill.e2ee.passphrase);
+      setE2eePreviousEpochs(prefill.e2ee.previousEpochs ?? []);
+    } else {
+      setE2eePreviousEpochs([]);
     }
     setDiag(null);
   }, [prefill]);
@@ -112,7 +117,8 @@ export function WebDavSyncPanel({ webdavSession, syncState, prefill }: WebDavSyn
               enabled: true,
               salt: webdavSession.e2ee.salt,
               keyId: webdavSession.e2ee.keyId,
-              passphrase: webdavSession.e2ee.passphrase
+              passphrase: webdavSession.e2ee.passphrase,
+              ...(webdavSession.e2ee.previousEpochs?.length ? { previousEpochs: webdavSession.e2ee.previousEpochs } : {})
             }
           }
         : e2eeEnabled
@@ -120,12 +126,13 @@ export function WebDavSyncPanel({ webdavSession, syncState, prefill }: WebDavSyn
               e2ee: {
                 enabled: true,
                 salt: e2eeSalt || undefined,
-                passphrase: e2eePassphrase || undefined
+                passphrase: e2eePassphrase || undefined,
+                ...(e2eePreviousEpochs.length ? { previousEpochs: e2eePreviousEpochs } : {})
               }
             }
           : {})
     };
-  }, [webdavSession, url, remotePath, username, password, e2eeEnabled, e2eeSalt, e2eePassphrase]);
+  }, [webdavSession, url, remotePath, username, password, e2eeEnabled, e2eeSalt, e2eePassphrase, e2eePreviousEpochs]);
 
   const handleTest = async (): Promise<void> => {
     setTesting(true);
@@ -219,7 +226,7 @@ export function WebDavSyncPanel({ webdavSession, syncState, prefill }: WebDavSyn
             username,
             password,
             ...(e2eeEnabled
-              ? { e2ee: { enabled: true, passphrase: e2eePassphrase, salt: e2eeSalt } }
+              ? { e2ee: { enabled: true, passphrase: e2eePassphrase, salt: e2eeSalt, previousEpochs: e2eePreviousEpochs } }
               : {})
           });
           setDiag(res);
@@ -323,6 +330,7 @@ export function WebDavSyncPanel({ webdavSession, syncState, prefill }: WebDavSyn
         onPassphraseChange={setE2eePassphrase}
         salt={e2eeSalt}
         onSaltChange={setE2eeSalt}
+        previousEpochs={e2eePreviousEpochs}
       />
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">

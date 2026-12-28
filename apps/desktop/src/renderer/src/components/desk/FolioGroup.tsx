@@ -207,11 +207,12 @@ export const FolioGroup = memo(function FolioGroup({
           </span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/folio:opacity-100">
+        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/folio:opacity-100 group-focus-within/folio:opacity-100">
           {!folio.isCollapsed && (
             <button
               type="button"
               title="贴合内部卡片"
+              aria-label={`贴合分组 ${folio.title} 内部卡片`}
               className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)] text-ink-muted"
               onClick={(e) => {
                 e.stopPropagation();
@@ -224,6 +225,7 @@ export const FolioGroup = memo(function FolioGroup({
           <button
             type="button"
             title="解散分组（保留内部卡片）"
+            aria-label={`解散分组 ${folio.title}`}
             className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)] text-ink-muted hover:text-[var(--sem-danger)]"
             onClick={(e) => {
               e.stopPropagation();

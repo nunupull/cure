@@ -7,7 +7,10 @@ import {
 import {
   HlcClock, sanitizeFilename, tokenizeForFts, type ThemePreference, type VaultMeta
 } from '@cure/core';
-import { readAppConfig, writeAppConfig, type AppConfig } from './config';
+import { DEFAULT_AUTO_BACKUP_KEEP_LAST, readAppConfig, writeAppConfig, type AppConfig } from './config';
+import {
+  getDefaultAutoBackupsDir, listAutoBackups, readAutoBackupState, runAutoBackupIfDue
+} from './autoBackup';
 import { SqlitePool } from './db/pool';
 import { CURE_BLOB_PRIVILEGED_SCHEMES, registerCureBlobProtocol } from './blobProtocol';
 import { createMainOperationAdapter, startLocalBridge, type LocalBridgeHandle } from './localBridge';
@@ -16,6 +19,7 @@ import { loadAiConfigFile } from './aiRunner';
 import { LocalEmbeddingIndexer } from './embeddings';
 import { NativeOcrService } from './ocr';
 import { exportVaultBackupFile, extractAndVerifyVaultBackup, restoreVaultBackupFile } from './vaultBackup';
+import { EncryptedBackupError, isEncryptedVaultBackupFile } from './vaultBackupCrypto';
 import { importMarkdownFolderToVault } from './vaultFolderImporter';
 import { VaultMirrorManager } from './vaultMirror';
 import {
@@ -38,7 +42,8 @@ import {
 } from './ipc/searchOcrIpc';
 import { registerSyncAiBridgeIpc } from './ipc/syncAiBridgeIpc';
 import type {
-  ExportVaultBackupResult, FieldMutation, ImportMarkdownFolderResult, RestoreVaultBackupResult, UpsertEntityPayload
+  AutoBackupStatusPayload, ExportVaultBackupResult, FieldMutation,
+  ImportMarkdownFolderResult, RestoreVaultBackupResult, UpsertEntityPayload
 } from '../shared/ipc';
 
 protocol.registerSchemesAsPrivileged(CURE_BLOB_PRIVILEGED_SCHEMES);
@@ -132,6 +137,7 @@ function getPool(): SqlitePool {
 }
 
 let vaultBackupBusy = false;
+let pendingEncryptedRestorePath: string | null = null;
 async function withVaultBackupLock<T>(fn: () => Promise<T>): Promise<T> {
   if (vaultBackupBusy) throw new Error('正在执行文库备份或恢复，请稍候再试');
   vaultBackupBusy = true;
@@ -142,63 +148,118 @@ function normalizeFsPath(p: string): string {
   return process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
 }
 
-function promptExportVaultBackup(): Promise<ExportVaultBackupResult> {
+function resolveBackupsDir(): string {
+  return config.autoBackup?.backupsDir?.trim()
+    ? path.resolve(config.autoBackup.backupsDir.trim())
+    : getDefaultAutoBackupsDir(userDataPath);
+}
+
+function buildAutoBackupStatusPayload(): AutoBackupStatusPayload {
+  const backupsDir = resolveBackupsDir();
+  const list = listAutoBackups(backupsDir);
+  const st = readAutoBackupState(backupsDir);
+  const latest = list[0];
+  return {
+    enabled: Boolean(config.autoBackup?.enabled),
+    keepLast: config.autoBackup?.keepLast ?? DEFAULT_AUTO_BACKUP_KEEP_LAST,
+    backupsDir,
+    backupsCount: list.length,
+    lastBackupAt: st?.lastBackupAt || (latest ? Math.round(latest.mtimeMs) : null),
+    lastFileName: st?.lastFileName || latest?.fileName || null,
+    lastArchiveBytes: st?.lastArchiveBytes || latest?.sizeBytes || 0
+  };
+}
+
+async function runAutoBackupCheck(force = false): Promise<AutoBackupStatusPayload> {
+  if (!pool) return buildAutoBackupStatusPayload();
+  const enabled = Boolean(config.autoBackup?.enabled);
+  const keepLast = config.autoBackup?.keepLast ?? DEFAULT_AUTO_BACKUP_KEEP_LAST;
+  if (!enabled && !force) return buildAutoBackupStatusPayload();
+  await withVaultBackupLock(() =>
+    runAutoBackupIfDue({
+      db: getPool(), blobsDir, historyDir: path.join(vaultDir, 'history'),
+      backupsDir: resolveBackupsDir(), appVersion: app.getVersion(), enabled, keepLast, force
+    })
+  );
+  return buildAutoBackupStatusPayload();
+}
+
+function promptExportVaultBackup(opts?: { passphrase?: string }): Promise<ExportVaultBackupResult> {
   return withVaultBackupLock(async () => {
     if (!mainWindow || mainWindow.isDestroyed()) return { saved: false };
+    const passphrase = typeof opts?.passphrase === 'string' && opts.passphrase.length > 0 ? opts.passphrase : undefined;
+    if (passphrase && passphrase.length < 8) throw new Error('备份加密口令至少需要 8 个字符');
     const stamp = new Date().toISOString().slice(0, 10);
     const defaultPath = path.join(app.getPath('documents'), sanitizeFilename(`cure-backup-${stamp}`, 'curebak'));
     const res = await dialog.showSaveDialog(mainWindow, {
-      title: '导出 Cure 整库备份 (.curebak)',
-      defaultPath,
-      filters: [{ name: 'Cure 整库备份 (.curebak)', extensions: ['curebak'] }]
+      title: passphrase ? '导出口令加密的 Cure 整库备份 (.curebak)' : '导出 Cure 整库备份 (.curebak)',
+      defaultPath, filters: [{ name: 'Cure 整库备份 (.curebak)', extensions: ['curebak'] }]
     });
     if (res.canceled || !res.filePath) return { saved: false };
     if (isSameOrInsidePath(normalizeFsPath(vaultDir), normalizeFsPath(res.filePath))) {
       throw new Error('请将备份文件保存在应用内部文库目录之外的位置');
     }
     const out = await exportVaultBackupFile({
-      db: getPool(), blobsDir, destPath: res.filePath, appVersion: app.getVersion()
+      db: getPool(), blobsDir, destPath: res.filePath, appVersion: app.getVersion(), passphrase
     });
-    return { saved: true, filePath: res.filePath, archiveBytes: out.archiveBytes, counts: out.manifest.counts };
+    return { saved: true, filePath: res.filePath, archiveBytes: out.archiveBytes, encrypted: out.encrypted, counts: out.manifest.counts };
   });
 }
 
-function promptRestoreVaultBackup(): Promise<RestoreVaultBackupResult> {
+function promptRestoreVaultBackup(opts?: { passphrase?: string; usePendingArchive?: boolean }): Promise<RestoreVaultBackupResult> {
   return withVaultBackupLock(async () => {
     if (!mainWindow || mainWindow.isDestroyed()) return { restored: false, canceled: true };
-    const pick = await dialog.showOpenDialog(mainWindow, {
-      title: '选择要恢复的 Cure 整库备份',
-      properties: ['openFile'],
-      filters: [{ name: 'Cure 整库备份 (.curebak)', extensions: ['curebak', 'zip'] }]
-    });
-    if (pick.canceled || pick.filePaths.length === 0) return { restored: false, canceled: true };
-    const archivePath = pick.filePaths[0]!;
+    let archivePath: string | null = null;
+    if (opts?.usePendingArchive) {
+      if (!pendingEncryptedRestorePath || !fs.existsSync(pendingEncryptedRestorePath)) {
+        pendingEncryptedRestorePath = null;
+        throw new Error('待解密的备份文件已失效，请重新选择备份文件');
+      }
+      archivePath = pendingEncryptedRestorePath;
+    } else {
+      pendingEncryptedRestorePath = null;
+      const pick = await dialog.showOpenDialog(mainWindow, {
+        title: '选择要恢复的 Cure 整库备份', properties: ['openFile'],
+        filters: [{ name: 'Cure 整库备份 (.curebak)', extensions: ['curebak', 'zip'] }]
+      });
+      if (pick.canceled || pick.filePaths.length === 0) return { restored: false, canceled: true };
+      archivePath = pick.filePaths[0]!;
+    }
     if (isSameOrInsidePath(normalizeFsPath(vaultDir), normalizeFsPath(archivePath))) {
       throw new Error('请先将备份文件移出应用内部文库目录后再执行恢复');
+    }
+    const passphrase = typeof opts?.passphrase === 'string' && opts.passphrase.length > 0 ? opts.passphrase : undefined;
+    if (isEncryptedVaultBackupFile(archivePath) && !passphrase) {
+      pendingEncryptedRestorePath = archivePath;
+      return { restored: false, needsPassphrase: true, archiveName: path.basename(archivePath) };
     }
     fs.mkdirSync(vaultDir, { recursive: true });
     const stagingDir = path.join(vaultDir, `.restore-staging-${crypto.randomUUID().slice(0, 8)}`);
 
     let manifest;
     try {
-      manifest = await extractAndVerifyVaultBackup(archivePath, stagingDir);
+      manifest = await extractAndVerifyVaultBackup(archivePath, stagingDir, { passphrase });
     } catch (err) {
       try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch {}
+      if (err instanceof EncryptedBackupError && err.code === 'PASSPHRASE_REQUIRED') {
+        pendingEncryptedRestorePath = archivePath;
+        return { restored: false, needsPassphrase: true, archiveName: path.basename(archivePath) };
+      }
+      if (!(err instanceof EncryptedBackupError && err.code === 'DECRYPT_FAILED')) {
+        pendingEncryptedRestorePath = null;
+      }
       throw err;
     }
+    pendingEncryptedRestorePath = null;
 
     const { response } = await dialog.showMessageBox(mainWindow, {
-      type: 'warning',
-      buttons: ['取消', '确认恢复'],
-      defaultId: 0,
-      cancelId: 0,
+      type: 'warning', buttons: ['取消', '确认恢复'], defaultId: 0, cancelId: 0,
       title: '确认从备份恢复文库',
-      message: '备份文件已通过 SHA-256 完整性校验，确定恢复并替换当前本机文库吗？',
+      message: '备份文件已通过完整性校验，确定恢复并替换当前本机文库吗？',
       detail: [
         `备份时间：${new Date(manifest.createdAt).toLocaleString()}（v${manifest.appVersion}）`,
         `包含内容：${manifest.counts.desks} 个白板、${manifest.counts.leaves} 张卡片、${manifest.counts.blobs} 份附件`,
-        '',
-        '恢复前会自动暂存当前本机数据；若切换途中出现任何异常将自动回滚。'
+        '', '恢复前会自动暂存当前本机数据；若切换途中出现任何异常将自动回滚。'
       ].join('\n')
     });
 
@@ -211,10 +272,9 @@ function promptRestoreVaultBackup(): Promise<RestoreVaultBackupResult> {
     const sessionFile = path.join(userDataPath, 'cure-sync-session.bin');
 
     await restoreVaultBackupFile({
-      archivePath, vaultDir, preverifiedStagingDir: stagingDir, preverifiedManifest: manifest,
+      archivePath, vaultDir, passphrase, preverifiedStagingDir: stagingDir, preverifiedManifest: manifest,
       stopLiveServices: async () => {
-        vaultMirror.stop();
-        embeddingIndexer.dispose();
+        vaultMirror.stop(); embeddingIndexer.dispose();
         if (fs.existsSync(sessionFile)) fs.rmSync(sessionFile, { force: true });
         if (pool) { await pool.close(); pool = null; }
         mainHlcClock = null;
@@ -226,9 +286,7 @@ function promptRestoreVaultBackup(): Promise<RestoreVaultBackupResult> {
         pool = nextPool;
         await ensureVaultSeeded(nextPool);
         await ensureMainHlcClock(nextPool);
-        if (activeMirrorDir && fs.existsSync(activeMirrorDir)) {
-          void vaultMirror.start(activeMirrorDir).catch(() => {});
-        }
+        if (activeMirrorDir && fs.existsSync(activeMirrorDir)) void vaultMirror.start(activeMirrorDir).catch(() => {});
         embeddingIndexer.scheduleBackgroundIndex(2000);
       }
     });
@@ -257,15 +315,9 @@ async function promptImportMarkdownFolder(): Promise<ImportMarkdownFolderResult>
   embeddingIndexer.scheduleBackgroundIndex();
   notifyExternalVaultChange();
   return {
-    imported: true,
-    rootDeskId: out.rootDeskId,
-    deskTitle: out.rootDeskTitle,
-    deskCount: out.createdDesks,
-    folioCount: out.createdFolios,
-    leafCount: out.importedLeaves,
-    blobCount: out.importedBlobs,
-    sourceCount: out.importedPdfSources,
-    threadCount: out.createdThreads
+    imported: true, rootDeskId: out.rootDeskId, deskTitle: out.rootDeskTitle, deskCount: out.createdDesks,
+    folioCount: out.createdFolios, leafCount: out.importedLeaves, blobCount: out.importedBlobs,
+    sourceCount: out.importedPdfSources, threadCount: out.createdThreads
   };
 }
 
@@ -294,14 +346,8 @@ function registerIpc(): void {
     }
   });
 
-  ipcMain.handle('cure:vault:path', (event) => {
-    if (!isTrustedSender(event)) throw new Error('Untrusted sender');
-    return vaultDir;
-  });
-  ipcMain.handle('cure:vault:load', async (event) => {
-    if (!isTrustedSender(event)) throw new Error('Untrusted sender');
-    return loadVaultSnapshot(getPool());
-  });
+  ipcMain.handle('cure:vault:path', (event) => { if (!isTrustedSender(event)) throw new Error('Untrusted sender'); return vaultDir; });
+  ipcMain.handle('cure:vault:load', async (event) => { if (!isTrustedSender(event)) throw new Error('Untrusted sender'); return loadVaultSnapshot(getPool()); });
   ipcMain.handle('cure:vault:load-core', async (event, preferredDeskId?: string | null) => {
     if (!isTrustedSender(event)) throw new Error('Untrusted sender');
     return loadVaultCore(getPool(), preferredDeskId);
@@ -315,18 +361,13 @@ function registerIpc(): void {
     const db = getPool();
     const [leafRows, yjsRows] = await Promise.all([
       db.queryOnWriter<Record<string, unknown>>('SELECT * FROM leaves WHERE deleted_at_hlc IS NULL'),
-      db.queryOnWriter<{ leaf_id: string; update_blob: Uint8Array }>(
-        'SELECT leaf_id, update_blob FROM yjs_updates ORDER BY id ASC'
-      )
+      db.queryOnWriter<{ leaf_id: string; update_blob: Uint8Array }>('SELECT leaf_id, update_blob FROM yjs_updates ORDER BY id ASC')
     ]);
     return { leaves: leafRows.map(mapLeafRow), yjsStates: groupYjsRows(yjsRows) };
   });
   ipcMain.handle('cure:leaf:find-desks', async (event, leafId: string) => {
     if (!isTrustedSender(event)) throw new Error('Untrusted sender');
-    const rows = await getPool().query<{ desk_id: string }>(
-      'SELECT DISTINCT desk_id FROM placements WHERE leaf_id = ? AND deleted_at_hlc IS NULL',
-      [String(leafId)]
-    );
+    const rows = await getPool().query<{ desk_id: string }>('SELECT DISTINCT desk_id FROM placements WHERE leaf_id = ? AND deleted_at_hlc IS NULL', [String(leafId)]);
     return rows.map((r) => r.desk_id);
   });
 
@@ -479,12 +520,17 @@ function registerIpc(): void {
     app, dialog, shell, ipcMain, isTrustedSender,
     getMainWindow: () => mainWindow, getPool: () => getPool(),
     userDataPath, vaultDir, blobsDir, vaultMirror,
-    onMirrorDirChanged: (mirrorDir) => {
-      config = { ...config, mirrorDir };
-      writeAppConfig(userDataPath, config);
-    },
+    onMirrorDirChanged: (mirrorDir) => { config = { ...config, mirrorDir }; writeAppConfig(userDataPath, config); },
     promptExportVaultBackup,
     promptRestoreVaultBackup,
+    getAutoBackupStatus: async () => buildAutoBackupStatusPayload(),
+    setAutoBackupEnabled: async ({ enabled, keepLast }) => {
+      const nextKeep = Math.max(1, Math.min(60, Math.round(keepLast ?? config.autoBackup?.keepLast ?? DEFAULT_AUTO_BACKUP_KEEP_LAST)));
+      config = { ...config, autoBackup: { ...config.autoBackup, enabled: Boolean(enabled), keepLast: nextKeep } };
+      writeAppConfig(userDataPath, config);
+      return enabled ? runAutoBackupCheck(false) : buildAutoBackupStatusPayload();
+    },
+    runAutoBackupNow: () => runAutoBackupCheck(true),
     promptImportMarkdownFolder
   });
 
@@ -516,23 +562,12 @@ function createMainWindow(): BrowserWindow {
   const bounds = config.windowBounds;
   const iconPath = path.join(__dirname, '../../build/icon.png');
   const win = new BrowserWindow({
-    width: bounds?.width ?? 1380,
-    height: bounds?.height ?? 880,
-    x: bounds?.x,
-    y: bounds?.y,
-    minWidth: 720,
-    minHeight: 520,
-    title: 'Cure',
-    ...(fs.existsSync(iconPath) ? { icon: iconPath } : {}),
-    autoHideMenuBar: true,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1d1b19' : '#f8f5ef',
+    width: bounds?.width ?? 1380, height: bounds?.height ?? 880, x: bounds?.x, y: bounds?.y,
+    minWidth: 720, minHeight: 520, title: 'Cure', ...(fs.existsSync(iconPath) ? { icon: iconPath } : {}),
+    autoHideMenuBar: true, backgroundColor: nativeTheme.shouldUseDarkColors ? '#1d1b19' : '#f8f5ef',
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.cjs'),
-      contextIsolation: true,
-      sandbox: true,
-      nodeIntegration: false,
-      nodeIntegrationInWorker: false,
-      webSecurity: true
+      contextIsolation: true, sandbox: true, nodeIntegration: false, nodeIntegrationInWorker: false, webSecurity: true
     }
   });
 
@@ -570,12 +605,8 @@ function createMainWindow(): BrowserWindow {
         const pending = (outRows[0]?.cnt ?? 0) + (blobRows[0]?.cnt ?? 0);
         if (metaRows[0]?.value === '1' && pending > 0 && !win.isDestroyed()) {
           const { response } = await dialog.showMessageBox(win, {
-            type: 'warning',
-            buttons: ['取消', '仍要退出'],
-            defaultId: 0,
-            cancelId: 0,
-            title: '仍有未同步变更',
-            message: `仍有 ${pending} 条变更尚未同步`,
+            type: 'warning', buttons: ['取消', '仍要退出'], defaultId: 0, cancelId: 0,
+            title: '仍有未同步变更', message: `仍有 ${pending} 条变更尚未同步`,
             detail: '你的修改已安全保存在本机，但尚未上传到同步服务器。确定现在退出吗？'
           });
           if (response !== 1) return;
@@ -682,6 +713,9 @@ if (!gotLock) {
     void syncSourceAndAnnotationFtsInDb(pool).catch(() => {});
     if (config.mirrorDir && fs.existsSync(config.mirrorDir)) {
       void vaultMirror.start(config.mirrorDir).catch((err) => console.warn('[cure] vault mirror failed:', err));
+    }
+    if (config.autoBackup?.enabled) {
+      setTimeout(() => { void runAutoBackupCheck(false).catch((err) => console.warn('[cure] auto-backup failed:', err)); }, 8000).unref?.();
     }
     embeddingIndexer.scheduleBackgroundIndex(4000);
     try {

@@ -6,12 +6,15 @@
 import { toast } from 'sonner';
 import {
   canEmbedSubDesk,
+  compareOrderKeys,
+  createAcademicYjsCodec,
   extractSubDeskTargetId,
   extractTitleFromMarkdown,
   generateKeyBetween,
   markdownToPlainText,
   rectContains,
   unionRects,
+  type Desk,
   type Folio,
   type Leaf,
   type Placement,
@@ -19,7 +22,7 @@ import {
   type Thread
 } from '@cure/core';
 import type { FieldMutation, UpsertEntityPayload } from '../../../../shared/ipc';
-import { ydocHub } from '../ydocHub';
+import { uint8ToBase64, ydocHub } from '../ydocHub';
 import type { VaultState } from '../vaultStore';
 import {
   addToIndexSet,
@@ -49,26 +52,70 @@ export function createPlacementCloneOrderActions(
       const s = get();
       const desk = s.desks.get(deskId);
       if (!desk) return;
-      if (desk.flowMode !== 'curated') get().setDeskFlowMode(deskId, 'curated', true);
-      const fresh = get();
-      const body = [...(fresh.placementIdsByDesk.get(deskId) ?? [])]
-        .map((id) => fresh.placements.get(id))
-        .filter((p): p is Placement => p !== undefined && p.flowRole === 'body')
-        .sort((a, b) => (a.orderKey < b.orderKey ? -1 : a.orderKey > b.orderKey ? 1 : 0));
+      const prevFlowMode = desk.flowMode;
+      const prevOrders = [...(s.placementIdsByDesk.get(deskId) ?? [])]
+        .map((id) => s.placements.get(id))
+        .filter((p): p is Placement => Boolean(p))
+        .map((p) => ({ id: p.id, orderKey: p.orderKey }));
 
-      const fromIdx = body.findIndex((p) => p.id === placementId);
-      if (fromIdx === -1 || fromIdx === targetIndex) return;
-      const without = body.filter((p) => p.id !== placementId);
-      const clampedIdx = Math.max(0, Math.min(without.length, targetIndex));
-      const beforeKey = clampedIdx > 0 ? without[clampedIdx - 1]!.orderKey : null;
-      const afterKey = clampedIdx < without.length ? without[clampedIdx]!.orderKey : null;
-      const newKey = generateKeyBetween(beforeKey, afterKey);
-      const neighborFolio = without[Math.min(clampedIdx, without.length - 1)]?.folioId ?? null;
-      get().updatePlacement(
-        placementId,
-        { orderKey: newKey, folioId: neighborFolio },
-        { recordUndo: true, label: '调整笔记顺序' }
-      );
+      undoStack.record('调整笔记顺序', (add) => {
+        if (prevFlowMode !== 'curated') {
+          get().setDeskFlowMode(deskId, 'curated', true);
+          add({
+            undo: () => {
+              const curDesk = get().desks.get(deskId);
+              if (curDesk) {
+                const revertedDesk: Desk = { ...curDesk, flowMode: prevFlowMode, updatedAt: Date.now() };
+                const entities: UpsertEntityPayload[] = [{ desk: revertedDesk }];
+                const ops: FieldMutation[] = makeFieldOps('desk', deskId, { flowMode: prevFlowMode });
+                set((cur) => {
+                  const desks = new Map(cur.desks);
+                  const placements = new Map(cur.placements);
+                  desks.set(deskId, revertedDesk);
+                  for (const po of prevOrders) {
+                    const cp = placements.get(po.id);
+                    if (cp && cp.orderKey !== po.orderKey) {
+                      const np = { ...cp, orderKey: po.orderKey };
+                      placements.set(po.id, np);
+                      entities.push({ placement: np });
+                      ops.push(...makeFieldOps('placement', po.id, { orderKey: po.orderKey }));
+                    }
+                  }
+                  return { desks, placements };
+                });
+                persist(entities, ops);
+              }
+            },
+            redo: () => get().setDeskFlowMode(deskId, 'curated', true)
+          });
+        }
+
+        const fresh = get();
+        const body = [...(fresh.placementIdsByDesk.get(deskId) ?? [])]
+          .map((id) => fresh.placements.get(id))
+          .filter(
+            (p): p is Placement =>
+              p !== undefined &&
+              p.deletedAtHlc === null &&
+              p.flowRole === 'body' &&
+              fresh.leaves.has(p.leafId)
+          )
+          .sort((a, b) => compareOrderKeys(a.orderKey, b.orderKey) || a.id.localeCompare(b.id));
+
+        const fromIdx = body.findIndex((p) => p.id === placementId);
+        if (fromIdx === -1 || fromIdx === targetIndex) return;
+        const without = body.filter((p) => p.id !== placementId);
+        const clampedIdx = Math.max(0, Math.min(without.length, targetIndex));
+        const beforeKey = clampedIdx > 0 ? without[clampedIdx - 1]!.orderKey : null;
+        const afterKey = clampedIdx < without.length ? without[clampedIdx]!.orderKey : null;
+        const newKey = generateKeyBetween(beforeKey, afterKey);
+        const neighborFolio = without[Math.min(clampedIdx, without.length - 1)]?.folioId ?? null;
+        get().updatePlacement(
+          placementId,
+          { orderKey: newKey, folioId: neighborFolio },
+          { recordUndo: true, label: '调整笔记顺序' }
+        );
+      });
     },
 
     splitPlacementAfter: (placementId, beforeMd, afterMd) => {
@@ -76,39 +123,109 @@ export function createPlacementCloneOrderActions(
       const p = s.placements.get(placementId);
       if (!p) return null;
       const desk = s.desks.get(p.deskId);
-      if (!desk) return null;
+      const origLeaf = s.leaves.get(p.leafId);
+      if (!desk || !origLeaf) return null;
 
-      if (desk.flowMode !== 'curated') get().setDeskFlowMode(desk.id, 'curated', true);
-      const fresh = get();
-      const curP = fresh.placements.get(placementId)!;
-      const body = [...(fresh.placementIdsByDesk.get(desk.id) ?? [])]
-        .map((id) => fresh.placements.get(id))
-        .filter((x): x is Placement => x !== undefined && x.flowRole === 'body')
-        .sort((a, b) => (a.orderKey < b.orderKey ? -1 : a.orderKey > b.orderKey ? 1 : 0));
-      const idx = body.findIndex((x) => x.id === placementId);
-      const nextKey = idx >= 0 && idx + 1 < body.length ? body[idx + 1]!.orderKey : null;
-      const insertedKey = generateKeyBetween(curP.orderKey, nextKey);
+      const prevLeafSnap = {
+        contentMd: origLeaf.contentMd,
+        plainText: origLeaf.plainText,
+        title: origLeaf.title
+      };
+      const beforeLeafSnap = {
+        contentMd: beforeMd,
+        plainText: markdownToPlainText(beforeMd),
+        title: extractTitleFromMarkdown(beforeMd)
+      };
 
-      get().updateLeafContentCache(
-        curP.leafId,
-        beforeMd,
-        markdownToPlainText(beforeMd),
-        extractTitleFromMarkdown(beforeMd),
-        ydocHub.encodeLoadedStateIfPresent(curP.leafId) ?? undefined
-      );
+      const applyOrigLeafContent = (
+        snap: { contentMd: string; plainText: string; title: string },
+        reconcileLiveDoc: boolean
+      ): void => {
+        const curLeaf = get().leaves.get(p.leafId);
+        if (!curLeaf) return;
+        const updatedAt = Date.now();
+        const nextLeaf: Leaf = { ...curLeaf, ...snap, updatedAt };
+        set((cur) => {
+          const leaves = new Map(cur.leaves);
+          leaves.set(p.leafId, nextLeaf);
+          return { leaves };
+        });
+        persist(
+          [{ leaf: nextLeaf }],
+          makeFieldOps('leaf', p.leafId, { ...snap, updatedAt })
+        );
+        if (reconcileLiveDoc && ydocHub.hasLoadedDoc(p.leafId)) {
+          void ydocHub.loadYjs().then((Y) => {
+            const managed = ydocHub.getOrCreate(p.leafId, Y);
+            const beforeState = Y.encodeStateVector(managed.doc);
+            const codec = createAcademicYjsCodec(Y);
+            managed.doc.transact(() => {
+              const frag = managed.doc.getXmlFragment('content');
+              if (frag.length > 0) frag.delete(0, frag.length);
+              const nextBlocks = codec.buildXmlBlocks(snap.contentMd);
+              const items = (
+                nextBlocks.length > 0 ? nextBlocks : [new Y.XmlElement('paragraph')]
+              ) as unknown as Parameters<typeof frag.insert>[1];
+              frag.insert(0, items);
+            }, 'remote-sync');
+            const delta = Y.encodeStateAsUpdate(managed.doc, beforeState);
+            if (delta.byteLength > 0) {
+              get().updateLeafContentCache(
+                p.leafId,
+                snap.contentMd,
+                snap.plainText,
+                snap.title,
+                uint8ToBase64(delta)
+              );
+            }
+          });
+        }
+      };
 
-      const { placement } = get().createLeafOnDesk(desk.id, {
-        x: curP.x,
-        y: curP.y + effectivePlacementHeight(curP) + 28,
-        width: curP.width,
-        initialMd: afterMd,
-        tint: curP.tint,
-        flowRole: curP.flowRole,
-        folioId: curP.folioId,
-        orderKey: insertedKey,
-        focus: false
+      return undoStack.record('拆分卡片', (add) => {
+        const prevFlowMode = desk.flowMode;
+        if (prevFlowMode !== 'curated') {
+          get().setDeskFlowMode(desk.id, 'curated', true);
+          add({
+            undo: () => get().setDeskFlowMode(desk.id, prevFlowMode, false),
+            redo: () => get().setDeskFlowMode(desk.id, 'curated', true)
+          });
+        }
+        const fresh = get();
+        const curP = fresh.placements.get(placementId)!;
+        const body = [...(fresh.placementIdsByDesk.get(desk.id) ?? [])]
+          .map((id) => fresh.placements.get(id))
+          .filter(
+            (x): x is Placement =>
+              x !== undefined &&
+              x.deletedAtHlc === null &&
+              x.flowRole === 'body' &&
+              fresh.leaves.has(x.leafId)
+          )
+          .sort((a, b) => compareOrderKeys(a.orderKey, b.orderKey) || a.id.localeCompare(b.id));
+        const idx = body.findIndex((x) => x.id === placementId);
+        const nextKey = idx >= 0 && idx + 1 < body.length ? body[idx + 1]!.orderKey : null;
+        const insertedKey = generateKeyBetween(curP.orderKey, nextKey);
+
+        applyOrigLeafContent(beforeLeafSnap, false);
+        add({
+          undo: () => applyOrigLeafContent(prevLeafSnap, true),
+          redo: () => applyOrigLeafContent(beforeLeafSnap, true)
+        });
+
+        const { placement } = get().createLeafOnDesk(desk.id, {
+          x: curP.x,
+          y: curP.y + effectivePlacementHeight(curP) + 28,
+          width: curP.width,
+          initialMd: afterMd,
+          tint: curP.tint,
+          flowRole: curP.flowRole,
+          folioId: curP.folioId,
+          orderKey: insertedKey,
+          focus: false
+        });
+        return placement;
       });
-      return placement;
     },
 
     bringToFront: (placementIds, folioIds = []) => {

@@ -148,15 +148,28 @@ export interface ExportVaultBackupResult {
   saved: boolean;
   filePath?: string;
   archiveBytes?: number;
+  encrypted?: boolean;
   counts?: VaultBackupCounts;
 }
 
 export interface RestoreVaultBackupResult {
   restored: boolean;
   canceled?: boolean;
+  needsPassphrase?: boolean;
+  archiveName?: string;
   appVersion?: string;
   createdAt?: number;
   counts?: VaultBackupCounts;
+}
+
+export interface AutoBackupStatusPayload {
+  enabled: boolean;
+  keepLast: number;
+  backupsDir: string;
+  backupsCount: number;
+  lastBackupAt: number | null;
+  lastFileName: string | null;
+  lastArchiveBytes: number;
 }
 
 export interface AiToolStepLog {
@@ -376,8 +389,17 @@ export interface CureDesktopApi {
   pickAndEnableMirror: () => Promise<VaultMirrorStatusPayload | null>;
   syncMirrorNow: () => Promise<VaultMirrorStatusPayload>;
   disableMirror: () => Promise<VaultMirrorStatusPayload>;
-  exportVaultBackup: () => Promise<ExportVaultBackupResult>;
-  pickAndRestoreVaultBackup: () => Promise<RestoreVaultBackupResult>;
+  exportVaultBackup: (opts?: { passphrase?: string }) => Promise<ExportVaultBackupResult>;
+  pickAndRestoreVaultBackup: (opts?: {
+    passphrase?: string;
+    usePendingArchive?: boolean;
+  }) => Promise<RestoreVaultBackupResult>;
+  getAutoBackupStatus: () => Promise<AutoBackupStatusPayload>;
+  setAutoBackupEnabled: (params: {
+    enabled: boolean;
+    keepLast?: number;
+  }) => Promise<AutoBackupStatusPayload>;
+  runAutoBackupNow: () => Promise<AutoBackupStatusPayload>;
   exportFile: (params: {
     suggestedName: string;
     filters: Array<{ name: string; extensions: string[] }>;
@@ -435,6 +457,7 @@ export interface CureDesktopApi {
   peekOutbox: (limit: number) => Promise<import('@cure/sync-protocol').SyncOpEnvelope[]>;
   removeOutbox: (clientOpIds: string[]) => Promise<void>;
   applyRemoteOps: (ops: import('@cure/sync-protocol').SequencedOp[]) => Promise<{ applied: number }>;
+  buildCheckpointSnapshotOps: () => Promise<import('@cure/sync-protocol').SyncPushOp[]>;
   bindSyncTarget: (targetKey: string) => Promise<{ switched: boolean }>;
   saveSyncSession: (sessionJson: string | null) => Promise<void>;
   loadSyncSession: () => Promise<string | null>;

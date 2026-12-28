@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ArrowUpRight, Highlighter, PanelRightClose, Send, Trash2 } from 'lucide-react';
+import { toast } from 'sonner';
 import {
   HIGHLIGHT_COLOR_LIST,
   type Annotation,
@@ -27,6 +28,7 @@ export interface ReadingAnnotationRailProps {
   onSelectAnnotation: (ann: Annotation) => void;
   onUpdateAnnotation: (id: string, patch: { color?: HighlightColor; note?: string }) => void;
   onDeleteAnnotation: (id: string) => void;
+  onRestoreAnnotation?: (snapshot: Annotation) => void;
   onSendToDesk: (ann: Annotation, role: 'aside' | 'body') => void;
   onJumpToLeaf: (leafId: string) => void;
 }
@@ -41,10 +43,34 @@ export function ReadingAnnotationRail({
   onSelectAnnotation,
   onUpdateAnnotation,
   onDeleteAnnotation,
+  onRestoreAnnotation,
   onSendToDesk,
   onJumpToLeaf
 }: ReadingAnnotationRailProps) {
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState('');
+  const canceledEditRef = useRef(false);
+
+  const startEditingNote = (ann: Annotation): void => {
+    canceledEditRef.current = false;
+    setNoteDraft(ann.note);
+    setEditingNoteId(ann.id);
+  };
+
+  const handleDeleteWithUndo = (ann: Annotation): void => {
+    const snapshot: Annotation = { ...ann, rects: [...ann.rects] };
+    onDeleteAnnotation(ann.id);
+    toast('已删除批注', {
+      ...(onRestoreAnnotation
+        ? {
+            action: {
+              label: '撤销',
+              onClick: () => onRestoreAnnotation(snapshot)
+            }
+          }
+        : {})
+    });
+  };
 
   return (
     <aside className="flex w-56 shrink-0 flex-col border-l border-[var(--hairline)] bg-shell/60 text-[12.5px] xl:w-68">
@@ -54,13 +80,13 @@ export function ReadingAnnotationRail({
           高亮与摘录
         </span>
         <div className="flex items-center gap-1.5">
-          <span className="cure-tabular text-[12px] text-ink-faint">{annotations.length}</span>
+          <span className="cure-tabular text-[12px] text-ink-secondary">{annotations.length}</span>
           <button
             type="button"
             aria-label="收起高亮与摘录"
             title="收起高亮与摘录"
             onClick={onCloseRail}
-            className="cure-wash rounded-[var(--radius-xs)] p-0.5 text-ink-muted"
+            className="cure-wash rounded-[var(--radius-xs)] p-0.5 text-ink-secondary"
           >
             <PanelRightClose size={14} />
           </button>
@@ -69,7 +95,7 @@ export function ReadingAnnotationRail({
 
       <div className="flex-1 overflow-y-auto p-2.5">
         {annotations.length === 0 ? (
-          <p className="px-2 py-10 text-center text-[12px] text-ink-muted">
+          <p className="px-2 py-10 text-center text-[12px] text-ink-secondary">
             在左侧正文中选中文字{sourceKind === 'pdf' ? '或切换「框选」' : ''}即可添加高亮。
           </p>
         ) : (
@@ -113,9 +139,10 @@ export function ReadingAnnotationRail({
                       ))}
                       <button
                         type="button"
-                        aria-label="删除高亮"
-                        onClick={() => onDeleteAnnotation(ann.id)}
-                        className="ml-1 text-ink-muted hover:text-[var(--sem-danger)]"
+                        aria-label="删除批注"
+                        title="删除批注"
+                        onClick={() => handleDeleteWithUndo(ann)}
+                        className="ml-1 text-ink-secondary hover:text-[var(--sem-danger)]"
                       >
                         <Trash2 size={11.5} />
                       </button>
@@ -170,11 +197,29 @@ export function ReadingAnnotationRail({
                     <textarea
                       autoFocus
                       rows={2}
-                      defaultValue={ann.note}
-                      placeholder="写一句批注…"
+                      value={noteDraft}
+                      placeholder="写一句批注（Ctrl+Enter 保存，Esc 取消）…"
                       onClick={(e) => e.stopPropagation()}
-                      onBlur={(e) => {
-                        onUpdateAnnotation(ann.id, { note: e.target.value });
+                      onChange={(e) => setNoteDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          canceledEditRef.current = true;
+                          setEditingNoteId(null);
+                        } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          canceledEditRef.current = true;
+                          onUpdateAnnotation(ann.id, { note: noteDraft });
+                          setEditingNoteId(null);
+                        }
+                      }}
+                      onBlur={() => {
+                        if (!canceledEditRef.current) {
+                          onUpdateAnnotation(ann.id, { note: noteDraft });
+                        }
+                        canceledEditRef.current = false;
                         setEditingNoteId(null);
                       }}
                       className="mt-2 w-full resize-none rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-sunken/60 p-1.5 text-[12px] text-ink"
@@ -184,7 +229,7 @@ export function ReadingAnnotationRail({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        setEditingNoteId(ann.id);
+                        startEditingNote(ann);
                       }}
                       className="mt-1.5 block w-full text-left text-[12px] text-ink-secondary hover:text-ink"
                     >

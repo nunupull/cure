@@ -439,6 +439,18 @@ function createWebFallbackApi(): CureDesktopApi {
     pickAndRestoreVaultBackup: async () => {
       throw new Error('仅 Cure 桌面端支持从 .curebak 归档恢复本地文库');
     },
+    getAutoBackupStatus: async () => ({
+      enabled: false, keepLast: 7, backupsDir: '', backupsCount: 0,
+      lastBackupAt: null, lastFileName: null, lastArchiveBytes: 0
+    }),
+    setAutoBackupEnabled: async ({ enabled, keepLast = 7 }) => ({
+      enabled, keepLast, backupsDir: '', backupsCount: 0,
+      lastBackupAt: null, lastFileName: null, lastArchiveBytes: 0
+    }),
+    runAutoBackupNow: async () => ({
+      enabled: false, keepLast: 7, backupsDir: '', backupsCount: 0,
+      lastBackupAt: null, lastFileName: null, lastArchiveBytes: 0
+    }),
     exportFile: async ({ suggestedName, content }) => {
       const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
       const url = URL.createObjectURL(blob);
@@ -630,6 +642,11 @@ function createWebFallbackApi(): CureDesktopApi {
     peekOutbox: async () => [],
     removeOutbox: async () => {},
     applyRemoteOps: async () => ({ applied: 0 }),
+    buildCheckpointSnapshotOps: async () => {
+      const snap = read();
+      const { encodeVaultSnapshotToCheckpointOps } = await import('@cure/sync-protocol');
+      return encodeVaultSnapshotToCheckpointOps(snap, { deviceId: snap.meta.deviceId });
+    },
     bindSyncTarget: async (targetKey) => {
       const prev = localStorage.getItem('cure:sync-target-key');
       const switched = Boolean(prev && prev !== targetKey);

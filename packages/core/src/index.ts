@@ -26,4 +26,6 @@ export * from './benchmark-fixture';
 export * from './assets';
 export * from './subdesk';
 export * from './knowledge-graph';
+export * from './knowledge-graph-svg';
 export * from './desk-svg-export';
+export * from './templates';

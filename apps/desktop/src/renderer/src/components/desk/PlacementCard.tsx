@@ -217,7 +217,7 @@ export const PlacementCard = memo(function PlacementCard({
         className={`flex h-7 shrink-0 items-center justify-between gap-1 px-2.5 pt-1 text-[12px] text-ink-muted transition-opacity duration-150 ${
           placement.isFolded || isSelected || isFocusing
             ? 'opacity-100'
-            : 'opacity-0 group-hover/leaf:opacity-100'
+            : 'opacity-0 group-hover/leaf:opacity-100 group-focus-within/leaf:opacity-100'
         }`}
         style={{ cursor: isFocusing ? 'grab' : 'inherit' }}
         onPointerDown={(e) => {
@@ -231,6 +231,8 @@ export const PlacementCard = memo(function PlacementCard({
           <button
             type="button"
             title={placement.isFolded ? '展开' : '折叠'}
+            aria-label={placement.isFolded ? `展开卡片 ${leaf.title || '未命名卡片'}` : `折叠卡片 ${leaf.title || '未命名卡片'}`}
+            aria-expanded={!placement.isFolded}
             className="cure-wash flex h-5 w-5 items-center justify-center rounded-[var(--radius-xs)] text-ink-muted"
             onClick={(e) => {
               e.stopPropagation();
@@ -282,6 +284,8 @@ export const PlacementCard = memo(function PlacementCard({
             <button
               type="button"
               title={sourceMode ? '切回富文本' : '切换 Markdown 源码'}
+              aria-label={sourceMode ? '切回富文本' : '切换 Markdown 源码'}
+              aria-pressed={sourceMode}
               className="cure-wash flex h-5 w-5 items-center justify-center rounded-[var(--radius-xs)]"
               style={{ color: sourceMode ? 'var(--accent-seal)' : 'var(--ink-muted)' }}
               onClick={(e) => {
@@ -295,6 +299,7 @@ export const PlacementCard = memo(function PlacementCard({
           <button
             type="button"
             title="查看反向链接与来源"
+            aria-label="查看反向链接与来源"
             className="cure-wash flex h-5 w-5 items-center justify-center rounded-[var(--radius-xs)] text-ink-muted"
             onClick={(e) => {
               e.stopPropagation();
@@ -306,6 +311,7 @@ export const PlacementCard = memo(function PlacementCard({
           <button
             type="button"
             title="从白板移除（卡片保留在库中）"
+            aria-label="从白板移除卡片"
             className="cure-wash flex h-5 w-5 items-center justify-center rounded-[var(--radius-xs)] text-ink-muted hover:text-[var(--sem-danger)]"
             onClick={(e) => {
               e.stopPropagation();

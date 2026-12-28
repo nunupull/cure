@@ -2,10 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import 'pdfjs-dist/web/pdf_viewer.css';
-import {
-  ChevronLeft, ChevronRight, CloudDownload, Highlighter, Loader2,
-  Minus, Plus, RefreshCw, RotateCw, Settings, SquareDashedMousePointer
-} from 'lucide-react';
+import { CloudDownload, Loader2, RefreshCw, Settings } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   HIGHLIGHT_COLOR_LIST, unrotateNormalizedRect,
@@ -15,7 +12,9 @@ import { desktopApi } from '../../store/api';
 import { syncController } from '../../store/syncClient';
 import { useUiStore } from '../../store/uiStore';
 import { useVaultStore } from '../../store/vaultStore';
+import { PdfOutlinePanel } from './PdfOutlinePanel';
 import { PdfPageCanvas, type PageExcerptCardRef, type PdfAreaSelectPayload } from './PdfPageCanvas';
+import { PdfReaderToolbar, type PdfPageLayout, type PdfZoomPreset } from './PdfReaderToolbar';
 import { extractIntersectingOcrCaption, formatPdfAreaSnipQuote } from './pdfAreaSnip';
 import {
   classifyPdfLoadError, openPdfDocumentFromUrl, schedulePdfFullTextIndex, type PdfMissingReason
@@ -27,18 +26,14 @@ const pdfWorkerBlobUrl = URL.createObjectURL(new Blob([pdfWorkerSource], { type:
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerBlobUrl;
 
 export interface PdfReaderProps {
-  source: Source;
-  annotations: Annotation[];
-  activeAnnotationId: string | null;
-  flashAnnotationId?: string | null;
-  jumpToPageRequest: { page: number; annotationId?: string; nonce: number } | null;
+  source: Source; annotations: Annotation[]; activeAnnotationId: string | null;
+  flashAnnotationId?: string | null; jumpToPageRequest: { page: number; annotationId?: string; nonce: number } | null;
   onPageCountResolved: (count: number) => void;
   onCreateHighlight: (payload: {
     kind: 'pdf_text' | 'pdf_area'; page: number; rotation: PageRotation;
     rects: NormalizedRect[]; quote: string; color: HighlightColor;
   }) => void;
-  onSelectAnnotation: (id: string) => void;
-  onJumpToLeaf?: (leafId: string) => void;
+  onSelectAnnotation: (id: string) => void; onJumpToLeaf?: (leafId: string) => void;
 }
 
 export default function PdfReader({
@@ -60,6 +55,11 @@ export default function PdfReader({
   const currentPageRef = useRef(1);
   currentPageRef.current = currentPage;
   const [scale, setScale] = useState(1.25);
+  const [zoomPreset, setZoomPreset] = useState<PdfZoomPreset>('manual');
+  const [pageLayout, setPageLayout] = useState<PdfPageLayout>('continuous');
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const [basePageSize, setBasePageSize] = useState<{ width: number; height: number } | null>(null);
+  const [containerBox, setContainerBox] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
   const [rotation, setRotation] = useState<PageRotation>(0);
   const [mode, setMode] = useState<'text' | 'area'>('text');
   const [activeColor, setActiveColor] = useState<HighlightColor>('amber');
@@ -84,10 +84,7 @@ export default function PdfReader({
   useEffect(() => {
     let cancelled = false;
     let disposeTransport: (() => void) | null = null;
-    setLoading(true);
-    setError(null);
-    setMissingReason(null);
-    setPdfDoc(null);
+    setLoading(true); setError(null); setMissingReason(null); setPdfDoc(null);
 
     (async () => {
       try {
@@ -106,13 +103,8 @@ export default function PdfReader({
       } catch (err) {
         if (cancelled) return;
         const classified = classifyPdfLoadError(err);
-        if (classified.isMissingBlob) {
-          setMissingReason(classified.missingReason ?? 'missing-local');
-          setError(null);
-        } else {
-          setMissingReason(null);
-          setError(classified.userMessage);
-        }
+        if (classified.isMissingBlob) { setMissingReason(classified.missingReason ?? 'missing-local'); setError(null); }
+        else { setMissingReason(null); setError(classified.userMessage); }
         setLoading(false);
       }
     })();
@@ -125,12 +117,43 @@ export default function PdfReader({
     return schedulePdfFullTextIndex(source.id, pdfDoc, desktopApi);
   }, [pdfDoc, source.id]);
 
+  useEffect(() => {
+    if (!pdfDoc || pdfDoc.numPages <= 0) { setBasePageSize(null); return; }
+    let cancelled = false;
+    const target = Math.max(1, Math.min(pdfDoc.numPages, currentPage));
+    void pdfDoc.getPage(target).then((page) => {
+      if (cancelled) return;
+      const vp = page.getViewport({ scale: 1, rotation });
+      setBasePageSize({ width: vp.width, height: vp.height });
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [pdfDoc, currentPage, rotation]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const update = (): void => setContainerBox({ width: el.clientWidth, height: el.clientHeight });
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [outlineOpen]);
+
+  useEffect(() => {
+    if (zoomPreset === 'manual' || !basePageSize || containerBox.width <= 64 || containerBox.height <= 64) return;
+    const availW = Math.max(200, containerBox.width - 56);
+    const availH = Math.max(200, containerBox.height - 56);
+    const raw =
+      zoomPreset === 'fit-width'
+        ? availW / Math.max(1, basePageSize.width)
+        : Math.min(availW / Math.max(1, basePageSize.width), availH / Math.max(1, basePageSize.height));
+    const clamped = Math.max(0.5, Math.min(2.8, Math.round(raw * 100) / 100));
+    setScale((cur) => (Math.abs(cur - clamped) >= 0.01 ? clamped : cur));
+  }, [zoomPreset, basePageSize, containerBox.width, containerBox.height]);
+
   const handleSyncPullAttachment = async (): Promise<void> => {
     if (!source.blobId || syncPullBusy) return;
-    if (!syncController.hasActiveTarget()) {
-      useUiStore.getState().setSettingsOpen(true);
-      return;
-    }
+    if (!syncController.hasActiveTarget()) { useUiStore.getState().setSettingsOpen(true); return; }
     setSyncPullBusy(true);
     try {
       await syncController.syncNow();
@@ -142,14 +165,14 @@ export default function PdfReader({
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '拉取 PDF 附件失败');
-    } finally {
-      setSyncPullBusy(false);
-    }
+    } finally { setSyncPullBusy(false); }
   };
 
   const scrollToPage = useCallback((pageNum: number) => {
     const clamped = Math.max(1, Math.min(numPages || 1, pageNum));
+    currentPageRef.current = clamped;
     setCurrentPage(clamped);
+    setPendingSelection(null);
     setVisiblePages((prev) => {
       const next = new Set(prev);
       next.add(clamped);
@@ -157,8 +180,12 @@ export default function PdfReader({
       if (clamped < numPages) next.add(clamped + 1);
       return next;
     });
-    pageRefs.current.get(clamped)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }, [numPages]);
+    if (pageLayout === 'single') {
+      scrollRef.current?.scrollTo({ top: 0, behavior: 'auto' });
+    } else {
+      pageRefs.current.get(clamped)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [numPages, pageLayout]);
 
   useEffect(() => {
     if (!jumpToPageRequest || !pdfDoc) return;
@@ -167,7 +194,7 @@ export default function PdfReader({
 
   useEffect(() => {
     const root = scrollRef.current;
-    if (!root || numPages === 0) return;
+    if (!root || numPages === 0 || pageLayout === 'single') return;
     const io = new IntersectionObserver(
       (entries) => {
         const topVisible = entries
@@ -198,7 +225,7 @@ export default function PdfReader({
     );
     for (const el of pageRefs.current.values()) io.observe(el);
     return () => io.disconnect();
-  }, [pdfDoc, numPages]);
+  }, [pdfDoc, numPages, pageLayout]);
 
   const annsByPage = useMemo(() => {
     const m = new Map<number, Annotation[]>();
@@ -225,9 +252,7 @@ export default function PdfReader({
       arr.push({ leafId: leaf.id, title: leaf.title || '未命名卡片' });
       byPage.set(page, arr);
     };
-    for (const ann of annotations) {
-      if (ann.leafId && ann.page > 0) pushCard(ann.page, ann.leafId);
-    }
+    for (const ann of annotations) if (ann.leafId && ann.page > 0) pushCard(ann.page, ann.leafId);
     for (const leaf of leaves.values()) {
       if (leaf.deletedAtHlc === null && leaf.sourceId === source.id && typeof leaf.sourcePage === 'number') {
         pushCard(leaf.sourcePage, leaf.id);
@@ -250,9 +275,7 @@ export default function PdfReader({
     if (!quote) { setPendingSelection(null); return; }
 
     let canonicalRects: NormalizedRect[];
-    let firstClientLeft: number;
-    let firstClientWidth: number;
-    let firstClientTop: number;
+    let firstClientLeft: number, firstClientWidth: number, firstClientTop: number;
 
     if (smart && smart.spanRects.length > 0) {
       canonicalRects = smart.spanRects.map((b) =>
@@ -262,9 +285,7 @@ export default function PdfReader({
         )
       );
       const f = smart.spanRects[0]!;
-      firstClientLeft = pRect.left + f.left;
-      firstClientWidth = f.width;
-      firstClientTop = pRect.top + f.top;
+      firstClientLeft = pRect.left + f.left; firstClientWidth = f.width; firstClientTop = pRect.top + f.top;
     } else {
       const rawRects = [...range.getClientRects()].filter((r) => r.width > 1 && r.height > 1);
       if (rawRects.length === 0) return;
@@ -275,9 +296,7 @@ export default function PdfReader({
         )
       );
       const f = rawRects[0]!;
-      firstClientLeft = f.left;
-      firstClientWidth = f.width;
-      firstClientTop = f.top;
+      firstClientLeft = f.left; firstClientWidth = f.width; firstClientTop = f.top;
     }
 
     setPendingSelection({
@@ -298,162 +317,156 @@ export default function PdfReader({
     let quote = ocrCaption;
     if (payload.pngBytes && payload.pngBytes.byteLength > 0) {
       try {
-        const meta = await desktopApi.writeBlobBytes({
-          filename: `pdf-snip-p${pageNum}.png`,
-          mime: 'image/png',
-          bytes: payload.pngBytes
-        });
+        const meta = await desktopApi.writeBlobBytes({ filename: `pdf-snip-p${pageNum}.png`, mime: 'image/png', bytes: payload.pngBytes });
         quote = formatPdfAreaSnipQuote({ pageNum, blobId: meta.blobId, ocrCaption });
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : '保存图表截图失败');
-      }
+      } catch (err) { toast.error(err instanceof Error ? err.message : '保存图表截图失败'); }
     }
     onCreateHighlight({ kind: 'pdf_area', page: pageNum, rotation, rects: [canonical], quote, color: activeColor });
   };
+
   const handleJumpCard = (leafId: string): void => {
     if (onJumpToLeaf) onJumpToLeaf(leafId);
     else void useVaultStore.getState().jumpToLeafLocation(leafId);
   };
 
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (e.altKey || e.ctrlKey || e.metaKey || numPages <= 0) return;
+    const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || (e.target as HTMLElement | null)?.isContentEditable) return;
+    const hasTextSel = Boolean(window.getSelection() && !window.getSelection()!.isCollapsed);
+    if (e.key === 'PageDown' || (e.key === 'ArrowRight' && !hasTextSel)) {
+      e.preventDefault(); scrollToPage(currentPage + 1);
+    } else if (e.key === 'PageUp' || (e.key === 'ArrowLeft' && !hasTextSel)) {
+      e.preventDefault(); scrollToPage(currentPage - 1);
+    } else if (e.key === 'Home') {
+      e.preventDefault(); scrollToPage(1);
+    } else if (e.key === 'End') {
+      e.preventDefault(); scrollToPage(numPages);
+    }
+  };
+
+  const renderedPages = pageLayout === 'single' ? [currentPage] : Array.from({ length: numPages }, (_, i) => i + 1);
+
   return (
-    <div className="relative flex h-full w-full flex-col overflow-hidden bg-sunken/70">
-      <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-[var(--hairline)] bg-paper/95 px-3 py-1.5 text-[12px] whitespace-nowrap text-ink-secondary">
-        <div className="flex shrink-0 items-center gap-1">
-          <button type="button" aria-label="上一页" disabled={currentPage <= 1} onClick={() => scrollToPage(currentPage - 1)} className="cure-wash shrink-0 rounded p-1 disabled:opacity-35">
-            <ChevronLeft size={14} />
-          </button>
-          <span className="cure-tabular shrink-0 px-1 whitespace-nowrap">{currentPage} / {numPages || '—'}</span>
-          <button type="button" aria-label="下一页" disabled={currentPage >= numPages} onClick={() => scrollToPage(currentPage + 1)} className="cure-wash shrink-0 rounded p-1 disabled:opacity-35">
-            <ChevronRight size={14} />
-          </button>
-        </div>
+    <div
+      tabIndex={0}
+      aria-label={`PDF 阅读器：${source.title}`}
+      onKeyDown={handleKeyDown}
+      className="relative flex h-full w-full flex-col overflow-hidden bg-sunken/70 focus-visible:outline-none"
+    >
+      <PdfReaderToolbar
+        currentPage={currentPage}
+        numPages={numPages}
+        scale={scale}
+        zoomPreset={zoomPreset}
+        pageLayout={pageLayout}
+        outlineOpen={outlineOpen}
+        mode={mode}
+        activeColor={activeColor}
+        onToggleOutline={() => setOutlineOpen((v) => !v)}
+        onGoToPage={scrollToPage}
+        onSetMode={(m) => { setMode(m); if (m === 'area') setPendingSelection(null); }}
+        onSetActiveColor={setActiveColor}
+        onTogglePageLayout={() => setPageLayout((l) => (l === 'single' ? 'continuous' : 'single'))}
+        onSelectZoomPreset={(p) => setZoomPreset((cur) => (cur === p ? 'manual' : p))}
+        onStepScale={(delta) => {
+          setZoomPreset('manual');
+          setScale((s) => Math.max(0.5, Math.min(2.8, Math.round((s + delta) * 100) / 100)));
+        }}
+        onRotate={() => setRotation((r) => (((r + 90) % 360) as PageRotation))}
+      />
 
-        <div className="flex shrink-0 items-center gap-1">
-          <button
-            type="button" aria-pressed={mode === 'text'} title="划词高亮模式" onClick={() => setMode('text')}
-            className="cure-wash inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-xs)] px-2 py-1 whitespace-nowrap"
-            style={{ backgroundColor: mode === 'text' ? 'var(--accent-seal-soft)' : undefined, color: mode === 'text' ? 'var(--accent-seal)' : undefined }}
-          >
-            <Highlighter size={13} /><span>划词</span>
-          </button>
-          <button
-            type="button" aria-pressed={mode === 'area'} title="框选区域高亮模式"
-            onClick={() => { setMode('area'); setPendingSelection(null); }}
-            className="cure-wash inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-xs)] px-2 py-1 whitespace-nowrap"
-            style={{ backgroundColor: mode === 'area' ? 'var(--accent-seal-soft)' : undefined, color: mode === 'area' ? 'var(--accent-seal)' : undefined }}
-          >
-            <SquareDashedMousePointer size={13} /><span>框选</span>
-          </button>
-          <div className="mx-1 h-3.5 w-px shrink-0 bg-[var(--hairline-strong)]" />
-          <div className="flex shrink-0 items-center gap-1.5" role="group" aria-label="默认高亮颜色">
-            {HIGHLIGHT_COLOR_LIST.map((c) => (
-              <button
-                key={c.id} type="button" aria-label={c.label} aria-pressed={activeColor === c.id} onClick={() => setActiveColor(c.id)}
-                className="h-4 w-4 shrink-0 rounded-full transition-transform"
-                style={{
-                  backgroundColor: `var(${c.cssVar})`,
-                  boxShadow: activeColor === c.id ? '0 0 0 2px var(--ink-primary)' : 'inset 0 0 0 1px var(--hairline-strong)'
-                }}
-              />
-            ))}
-          </div>
-        </div>
-
-        <div className="cure-tabular flex shrink-0 items-center gap-0.5 whitespace-nowrap">
-          <button type="button" aria-label="顺时针旋转 90 度" onClick={() => setRotation((r) => (((r + 90) % 360) as PageRotation))} className="cure-wash rounded p-1">
-            <RotateCw size={13.5} />
-          </button>
-          <button type="button" aria-label="缩小" onClick={() => setScale((s) => Math.max(0.6, Math.round((s - 0.15) * 100) / 100))} className="cure-wash rounded p-1">
-            <Minus size={13.5} />
-          </button>
-          <span className="min-w-[42px] text-center">{Math.round(scale * 100)}%</span>
-          <button type="button" aria-label="放大" onClick={() => setScale((s) => Math.min(2.6, Math.round((s + 0.15) * 100) / 100))} className="cure-wash rounded p-1">
-            <Plus size={13.5} />
-          </button>
-        </div>
-      </div>
-
-      <div ref={scrollRef} className="flex-1 overflow-auto px-6 py-6" onScroll={() => { if (pendingSelection) setPendingSelection(null); }}>
-        {loading && (
-          <div className="flex h-64 flex-col items-center justify-center gap-2 text-ink-muted">
-            <Loader2 size={20} className="animate-spin" />
-            <span className="text-[13px]">正在加载 PDF…</span>
-          </div>
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {outlineOpen && pdfDoc && (
+          <PdfOutlinePanel
+            pdfDoc={pdfDoc}
+            currentPage={currentPage}
+            onSelectPage={scrollToPage}
+            onClose={() => setOutlineOpen(false)}
+          />
         )}
 
-        {!loading && missingReason && (
-          <div
-            data-testid="pdf-missing-blob-prompt"
-            className="mx-auto mt-14 max-w-md rounded-[var(--radius-lg)] border border-[var(--hairline-strong)] bg-paper p-6 text-center shadow-sm"
-          >
-            <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-[var(--accent-seal-soft)] text-[var(--accent-seal)]">
-              <CloudDownload size={20} />
+        <div ref={scrollRef} className="flex-1 overflow-auto px-6 py-6" onScroll={() => { if (pendingSelection) setPendingSelection(null); }}>
+          {loading && (
+            <div className="flex h-64 flex-col items-center justify-center gap-2 text-ink-muted">
+              <Loader2 size={20} className="animate-spin" />
+              <span className="text-[13px]">正在加载 PDF…</span>
             </div>
-            <h3 className="mt-3 text-[15px] font-semibold text-ink">
-              该 PDF 附件尚未下载到本机，点击立即同步拉取附件
-            </h3>
-            <p className="mt-2 text-[13px] leading-relaxed text-ink-secondary">
-              {hasSyncTarget
-                ? '文献标题与笔记批注已同步到本机，点击下方按钮即可立即从同步端拉取对应的 PDF 原文件。'
-                : '本机附件目录中尚未存有此 PDF 原文件。若该文献来自其他设备，请先连接同步服务或 WebDAV 网盘拉取附件。'}
-            </p>
-            <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-              {hasSyncTarget ? (
+          )}
+
+          {!loading && missingReason && (
+            <div
+              data-testid="pdf-missing-blob-prompt"
+              className="mx-auto mt-14 max-w-md rounded-[var(--radius-lg)] border border-[var(--hairline-strong)] bg-paper p-6 text-center shadow-sm"
+            >
+              <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-[var(--accent-seal-soft)] text-[var(--accent-seal)]">
+                <CloudDownload size={20} />
+              </div>
+              <h3 className="mt-3 text-[15px] font-semibold text-ink">该 PDF 附件尚未下载到本机，点击立即同步拉取附件</h3>
+              <p className="mt-2 text-[13px] leading-relaxed text-ink-secondary">
+                {hasSyncTarget
+                  ? '文献标题与笔记批注已同步到本机，点击下方按钮即可立即从同步端拉取对应的 PDF 原文件。'
+                  : '本机附件目录中尚未存有此 PDF 原文件。若该文献来自其他设备，请先连接同步服务或 WebDAV 网盘拉取附件。'}
+              </p>
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                {hasSyncTarget ? (
+                  <button
+                    type="button" disabled={syncPullBusy} onClick={() => void handleSyncPullAttachment()}
+                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-seal)] px-4 py-2 text-[13px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)] disabled:opacity-50"
+                  >
+                    {syncPullBusy ? <Loader2 size={14} className="animate-spin" /> : <CloudDownload size={14} />}
+                    {syncPullBusy ? '正在同步拉取附件…' : '立即同步拉取附件'}
+                  </button>
+                ) : (
+                  <button
+                    type="button" onClick={() => useUiStore.getState().setSettingsOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-seal)] px-4 py-2 text-[13px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)]"
+                  >
+                    <Settings size={14} />打开同步设置
+                  </button>
+                )}
                 <button
-                  type="button" disabled={syncPullBusy} onClick={() => void handleSyncPullAttachment()}
-                  className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-seal)] px-4 py-2 text-[13px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)] disabled:opacity-50"
+                  type="button" disabled={syncPullBusy} onClick={() => setReloadNonce((n) => n + 1)}
+                  className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--hairline-strong)] bg-paper px-3.5 py-2 text-[13px] font-medium text-ink disabled:opacity-50"
                 >
-                  {syncPullBusy ? <Loader2 size={14} className="animate-spin" /> : <CloudDownload size={14} />}
-                  {syncPullBusy ? '正在同步拉取附件…' : '立即同步拉取附件'}
+                  <RefreshCw size={13.5} />重试加载
                 </button>
-              ) : (
-                <button
-                  type="button" onClick={() => useUiStore.getState().setSettingsOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-seal)] px-4 py-2 text-[13px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)]"
-                >
-                  <Settings size={14} />打开同步设置
-                </button>
-              )}
+              </div>
+            </div>
+          )}
+
+          {!loading && error && !missingReason && (
+            <div className="mx-auto mt-12 max-w-md rounded-[var(--radius-md)] border border-[var(--hairline)] bg-paper p-6 text-center text-[13px]">
+              <p className="font-medium text-[var(--sem-danger)]">{error}</p>
               <button
-                type="button" disabled={syncPullBusy} onClick={() => setReloadNonce((n) => n + 1)}
-                className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--hairline-strong)] bg-paper px-3.5 py-2 text-[13px] font-medium text-ink disabled:opacity-50"
+                type="button" onClick={() => setReloadNonce((n) => n + 1)}
+                className="cure-wash mt-4 inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--hairline-strong)] bg-paper px-3.5 py-1.5 text-[12.5px] font-medium text-ink"
               >
-                <RefreshCw size={13.5} />重试加载
+                <RefreshCw size={13} />重试加载
               </button>
             </div>
-          </div>
-        )}
+          )}
 
-        {!loading && error && !missingReason && (
-          <div className="mx-auto mt-12 max-w-md rounded-[var(--radius-md)] border border-[var(--hairline)] bg-paper p-6 text-center text-[13px]">
-            <p className="font-medium text-[var(--sem-danger)]">{error}</p>
-            <button
-              type="button" onClick={() => setReloadNonce((n) => n + 1)}
-              className="cure-wash mt-4 inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--hairline-strong)] bg-paper px-3.5 py-1.5 text-[12.5px] font-medium text-ink"
-            >
-              <RefreshCw size={13} />重试加载
-            </button>
-          </div>
-        )}
-
-        {pdfDoc && (
-          <div className="flex w-max min-w-full flex-col gap-5">
-            {Array.from({ length: numPages }, (_, i) => i + 1).map((pageNum) => (
-              <PdfPageCanvas
-                key={`${source.id}-${pageNum}`}
-                refCb={(el) => { if (el) pageRefs.current.set(pageNum, el); else pageRefs.current.delete(pageNum); }}
-                sourceId={source.id} pdfDoc={pdfDoc} pageNum={pageNum}
-                scale={scale} rotation={rotation} shouldRender={visiblePages.has(pageNum)} mode={mode}
-                annotations={annsByPage.get(pageNum) ?? []}
-                activeAnnotationId={activeAnnotationId} flashAnnotationId={flashAnnotationId}
-                pageExcerptCards={excerptCardsByPage.get(pageNum)}
-                onTextMouseUp={handleTextMouseUp}
-                onAreaSelect={(payload) => void handleAreaSelect(pageNum, payload)}
-                onSelectAnnotation={onSelectAnnotation} onJumpToLeaf={handleJumpCard}
-              />
-            ))}
-          </div>
-        )}
+          {pdfDoc && (
+            <div className="flex w-max min-w-full flex-col gap-5">
+              {renderedPages.map((pageNum) => (
+                <PdfPageCanvas
+                  key={`${source.id}-${pageNum}`}
+                  refCb={(el) => { if (el) pageRefs.current.set(pageNum, el); else pageRefs.current.delete(pageNum); }}
+                  sourceId={source.id} pdfDoc={pdfDoc} pageNum={pageNum}
+                  scale={scale} rotation={rotation}
+                  shouldRender={pageLayout === 'single' || visiblePages.has(pageNum)} mode={mode}
+                  annotations={annsByPage.get(pageNum) ?? []}
+                  activeAnnotationId={activeAnnotationId} flashAnnotationId={flashAnnotationId}
+                  pageExcerptCards={excerptCardsByPage.get(pageNum)}
+                  onTextMouseUp={handleTextMouseUp}
+                  onAreaSelect={(payload) => void handleAreaSelect(pageNum, payload)}
+                  onSelectAnnotation={onSelectAnnotation} onJumpToLeaf={handleJumpCard}
+                />
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
       {pendingSelection && (
@@ -470,9 +483,7 @@ export default function PdfReader({
                   kind: 'pdf_text', page: pendingSelection.page, rotation,
                   rects: pendingSelection.rects, quote: pendingSelection.quote, color: c.id
                 });
-                setActiveColor(c.id);
-                setPendingSelection(null);
-                window.getSelection()?.removeAllRanges();
+                setActiveColor(c.id); setPendingSelection(null); window.getSelection()?.removeAllRanges();
               }}
               className="h-5 w-5 rounded-full transition-transform hover:scale-110"
               style={{ backgroundColor: `var(${c.cssVar})`, boxShadow: 'inset 0 0 0 1px var(--hairline-strong)' }}

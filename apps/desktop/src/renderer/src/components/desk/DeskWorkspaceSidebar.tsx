@@ -65,6 +65,7 @@ export function DeskWorkspaceSidebar({
         <button
           type="button"
           title="新建白板"
+          aria-label="新建白板"
           onClick={() => {
             const d = createDesk('未命名白板');
             openDesk(d.id);
@@ -124,7 +125,7 @@ export function DeskWorkspaceSidebar({
                       const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
                       openMenu(d.id, r.left, r.bottom + 4);
                     }}
-                    className="rounded p-0.5 text-ink-faint opacity-0 hover:bg-[var(--wash-hover)] hover:text-ink group-hover:opacity-100"
+                    className="rounded p-0.5 text-ink-faint opacity-0 hover:bg-[var(--wash-hover)] hover:text-ink group-hover:opacity-100 group-focus-within:opacity-100"
                   >
                     <MoreHorizontal size={13} />
                   </button>

@@ -131,6 +131,15 @@ export function useGlobalShortcuts(): void {
         return;
       }
 
+      if (!editable && !ui.commandPaletteOpen && !ui.settingsOpen) {
+        if (mod && e.key.toLowerCase() === 'z') {
+          e.preventDefault();
+          if (e.shiftKey) undoStack.redo();
+          else undoStack.undo();
+          return;
+        }
+      }
+
       if (editable || !onCanvasView) return;
 
       // Select all visible cards & folios on active whiteboard (`Ctrl/Cmd+A`)
@@ -174,12 +183,6 @@ export function useGlobalShortcuts(): void {
         return;
       }
 
-      if (mod && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) undoStack.redo();
-        else undoStack.undo();
-        return;
-      }
       if (mod && e.key.toLowerCase() === 'g' && ui.activeDeskId && ui.selectedPlacementIds.size > 0) {
         e.preventDefault();
         wrapPlacementsInFolio(ui.activeDeskId, [...ui.selectedPlacementIds]);

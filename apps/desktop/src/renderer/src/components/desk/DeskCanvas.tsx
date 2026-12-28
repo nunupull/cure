@@ -13,6 +13,7 @@ import { Minimap } from './Minimap';
 import { MacroCanvasLayer } from './MacroCanvasLayer';
 import { DeskBreadcrumbBar } from './DeskBreadcrumbBar';
 import { DeskContextMenu } from './DeskContextMenu';
+import { EmptyDeskTemplateHero } from './EmptyDeskTemplateHero';
 import { InkFloatingBar } from './InkFloatingBar';
 import { ThreadLabelPopover } from './ThreadLabelPopover';
 import { updateCanvasPointerWorld } from './deskClipboard';
@@ -395,10 +396,7 @@ export function DeskCanvas({ deskId }: { deskId: string }) {
       </div>
 
       {placements.length === 0 && folios.length === 0 && (
-        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center text-ink-muted">
-          <p className="text-[15px] font-medium text-ink-secondary">白板还是空的</p>
-          <p className="mt-1 text-[13px]">双击空白处、按 N 新建卡片，或直接拖入任意文件 / 粘贴截图与链接</p>
-        </div>
+        <EmptyDeskTemplateHero deskId={deskId} />
       )}
 
       <DeskBreadcrumbBar deskId={deskId} />
@@ -446,18 +444,19 @@ export function DeskCanvas({ deskId }: { deskId: string }) {
           <Maximize size={12} />
         </button>
         <div className="mx-0.5 h-3.5 w-px bg-[var(--hairline-strong)]" />
-        <button type="button" title="缩小" className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]" onClick={() => stepZoom(-0.1)}>
+        <button type="button" title="缩小" aria-label="缩小画布" className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]" onClick={() => stepZoom(-0.1)}>
           <Minus size={12.5} />
         </button>
         <button
           type="button"
           title="重置为 100%"
+          aria-label="重置缩放为 100%"
           className="cure-wash min-w-[42px] rounded-[var(--radius-xs)] px-1 py-0.5 text-center"
           onClick={() => animateCameraTo({ ...cameraStore.getState(), zoom: 1 }, 200)}
         >
           {Math.round(zoomUi * 100)}%
         </button>
-        <button type="button" title="放大" className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]" onClick={() => stepZoom(0.1)}>
+        <button type="button" title="放大" aria-label="放大画布" className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]" onClick={() => stepZoom(0.1)}>
           <Plus size={12.5} />
         </button>
       </div>

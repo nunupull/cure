@@ -12,8 +12,8 @@ import { buildManuscriptExportBytes } from '../manuscriptHistoryIpc';
 import { runOrphanBlobGc } from '../orphanBlobGc';
 import type { VaultMirrorManager } from '../vaultMirror';
 import type {
-  ExportVaultBackupResult, ImportMarkdownFolderResult, ImportedDocumentPayload,
-  OrphanBlobGcResultPayload, ParsedDocumentPayload, RestoreVaultBackupResult
+  AutoBackupStatusPayload, ExportVaultBackupResult, ImportMarkdownFolderResult,
+  ImportedDocumentPayload, OrphanBlobGcResultPayload, ParsedDocumentPayload, RestoreVaultBackupResult
 } from '../../shared/ipc';
 
 const MAX_INLINE_BLOB_BYTES = 128 * 1024 * 1024;
@@ -86,11 +86,7 @@ export async function storeBlobBytesInCas(params: {
     : Buffer.from(params.bytes.buffer, params.bytes.byteOffset, params.bytes.byteLength);
   if (buf.byteLength > MAX_INLINE_BLOB_BYTES) throw new Error('附件超过 128 MiB 限制');
   const blobId = crypto.createHash('sha256').update(buf).digest('hex');
-  if (
-    params.expectedBlobId &&
-    /^[0-9a-f]{64}$/i.test(params.expectedBlobId) &&
-    blobId !== params.expectedBlobId.toLowerCase()
-  ) {
+  if (params.expectedBlobId && /^[0-9a-f]{64}$/i.test(params.expectedBlobId) && blobId !== params.expectedBlobId.toLowerCase()) {
     throw new Error(`附件 SHA-256 摘要校验未通过（期望 ${params.expectedBlobId.slice(0, 12)}…，实际 ${blobId.slice(0, 12)}…）`);
   }
   fs.mkdirSync(params.blobsDir, { recursive: true });
@@ -103,16 +99,11 @@ export async function storeBlobBytesInCas(params: {
   const isUploaded = Boolean(params.isUploaded);
   const meta: BlobMeta = {
     blobId, mime: params.mime || 'application/octet-stream', size: buf.byteLength,
-    filename: path.basename(params.filename || 'attachment') || 'attachment',
-    isUploaded, localPresent: true, createdAt: Date.now()
+    filename: path.basename(params.filename || 'attachment') || 'attachment', isUploaded, localPresent: true, createdAt: Date.now()
   };
   await params.db.run(
-    `INSERT INTO blobs(blob_id, mime, size, filename, is_uploaded, local_present, created_at)
-     VALUES (?, ?, ?, ?, ?, 1, ?)
-     ON CONFLICT(blob_id) DO UPDATE SET
-       local_present = 1,
-       is_uploaded = CASE WHEN excluded.is_uploaded = 1 THEN 1 ELSE blobs.is_uploaded END,
-       filename = excluded.filename`,
+    `INSERT INTO blobs(blob_id, mime, size, filename, is_uploaded, local_present, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)
+     ON CONFLICT(blob_id) DO UPDATE SET local_present = 1, is_uploaded = CASE WHEN excluded.is_uploaded = 1 THEN 1 ELSE blobs.is_uploaded END, filename = excluded.filename`,
     [meta.blobId, meta.mime, meta.size, meta.filename, isUploaded ? 1 : 0, meta.createdAt]
   );
   return meta;
@@ -139,16 +130,24 @@ export interface RegisterBlobClipperIpcDeps {
   getMainWindow: () => BrowserWindow | null; getPool: () => SqlitePool;
   userDataPath: string; vaultDir: string; blobsDir: string; vaultMirror: VaultMirrorManager;
   onMirrorDirChanged: (mirrorDir: string | null) => void;
-  promptExportVaultBackup: () => Promise<ExportVaultBackupResult>;
-  promptRestoreVaultBackup: () => Promise<RestoreVaultBackupResult>;
+  promptExportVaultBackup: (opts?: { passphrase?: string }) => Promise<ExportVaultBackupResult>;
+  promptRestoreVaultBackup: (opts?: { passphrase?: string; usePendingArchive?: boolean }) => Promise<RestoreVaultBackupResult>;
+  getAutoBackupStatus?: () => Promise<AutoBackupStatusPayload>;
+  setAutoBackupEnabled?: (params: { enabled: boolean; keepLast?: number }) => Promise<AutoBackupStatusPayload>;
+  runAutoBackupNow?: () => Promise<AutoBackupStatusPayload>;
   promptImportMarkdownFolder?: () => Promise<ImportMarkdownFolderResult>;
 }
+
+const DEFAULT_AUTO_STATUS: AutoBackupStatusPayload = {
+  enabled: false, keepLast: 7, backupsDir: '', backupsCount: 0, lastBackupAt: null, lastFileName: null, lastArchiveBytes: 0
+};
 
 export function registerBlobClipperIpc(deps: RegisterBlobClipperIpcDeps): void {
   const {
     app, dialog, shell, ipcMain, isTrustedSender, getMainWindow, getPool,
     userDataPath, vaultDir, blobsDir, vaultMirror, onMirrorDirChanged,
-    promptExportVaultBackup, promptRestoreVaultBackup, promptImportMarkdownFolder
+    promptExportVaultBackup, promptRestoreVaultBackup, promptImportMarkdownFolder,
+    getAutoBackupStatus, setAutoBackupEnabled, runAutoBackupNow
   } = deps;
 
   ipcMain.handle('cure:mirror:status', (event) => {
@@ -188,34 +187,34 @@ export function registerBlobClipperIpc(deps: RegisterBlobClipperIpcDeps): void {
     return vaultMirror.getStatus();
   });
 
-  ipcMain.handle('cure:backup:export', async (event) => {
+  ipcMain.handle('cure:backup:export', async (event, opts?: { passphrase?: string }) => {
     if (!isTrustedSender(event)) throw new Error('Untrusted sender');
-    return promptExportVaultBackup();
+    return promptExportVaultBackup(opts);
   });
-
-  ipcMain.handle('cure:backup:pick-restore', async (event) => {
+  ipcMain.handle('cure:backup:pick-restore', async (event, opts?: { passphrase?: string; usePendingArchive?: boolean }) => {
     if (!isTrustedSender(event)) throw new Error('Untrusted sender');
-    return promptRestoreVaultBackup();
+    return promptRestoreVaultBackup(opts);
   });
-
+  ipcMain.handle('cure:backup:auto-status', async (event): Promise<AutoBackupStatusPayload> => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+    return getAutoBackupStatus ? getAutoBackupStatus() : DEFAULT_AUTO_STATUS;
+  });
+  ipcMain.handle('cure:backup:auto-set', async (event, params: { enabled: boolean; keepLast?: number }): Promise<AutoBackupStatusPayload> => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+    return setAutoBackupEnabled ? setAutoBackupEnabled(params) : DEFAULT_AUTO_STATUS;
+  });
+  ipcMain.handle('cure:backup:auto-run-now', async (event): Promise<AutoBackupStatusPayload> => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+    return runAutoBackupNow ? runAutoBackupNow() : DEFAULT_AUTO_STATUS;
+  });
   ipcMain.handle('cure:vault:import-folder', async (event): Promise<ImportMarkdownFolderResult> => {
     if (!isTrustedSender(event)) throw new Error('Untrusted sender');
-    if (!promptImportMarkdownFolder) return { imported: false, canceled: true };
-    return promptImportMarkdownFolder();
+    return promptImportMarkdownFolder ? promptImportMarkdownFolder() : { imported: false, canceled: true };
   });
-
-  ipcMain.handle(
-    'cure:vault:gc-blobs',
-    async (event, params?: { dryRun?: boolean }): Promise<OrphanBlobGcResultPayload> => {
-      if (!isTrustedSender(event)) throw new Error('Untrusted sender');
-      return runOrphanBlobGc({
-        db: getPool(),
-        blobsDir,
-        historyDir: path.join(vaultDir, 'history'),
-        dryRun: params?.dryRun !== false
-      });
-    }
-  );
+  ipcMain.handle('cure:vault:gc-blobs', async (event, params?: { dryRun?: boolean }): Promise<OrphanBlobGcResultPayload> => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+    return runOrphanBlobGc({ db: getPool(), blobsDir, historyDir: path.join(vaultDir, 'history'), dryRun: params?.dryRun !== false });
+  });
 
   ipcMain.handle(
     'cure:export:file',
@@ -327,11 +326,11 @@ export function registerBlobClipperIpc(deps: RegisterBlobClipperIpcDeps): void {
   ipcMain.handle('cure:doc:pick-import', async (event): Promise<ImportedDocumentPayload | null> => {
     const win = getMainWindow();
     if (!isTrustedSender(event) || !win) throw new Error('Untrusted sender');
+    const allExts = ['pdf', 'docx', 'epub', 'pptx', 'xlsx', 'csv', 'tsv', 'html', 'htm', 'rtf', 'md', 'markdown', 'txt', 'srt', 'vtt'];
     const res = await dialog.showOpenDialog(win, {
-      title: '导入文档到书摘',
-      properties: ['openFile'],
+      title: '导入文档到书摘', properties: ['openFile'],
       filters: [
-        { name: '所有支持文档', extensions: ['pdf', 'docx', 'epub', 'pptx', 'xlsx', 'csv', 'tsv', 'html', 'htm', 'rtf', 'md', 'markdown', 'txt', 'srt', 'vtt'] },
+        { name: '所有支持文档', extensions: allExts },
         { name: 'PDF 文献', extensions: ['pdf'] },
         { name: 'Word / EPUB / PPT / Excel', extensions: ['docx', 'epub', 'pptx', 'xlsx', 'csv', 'tsv', 'rtf'] },
         { name: 'HTML / Markdown / 文本', extensions: ['html', 'htm', 'md', 'markdown', 'txt', 'srt', 'vtt'] }
@@ -344,15 +343,11 @@ export function registerBlobClipperIpc(deps: RegisterBlobClipperIpcDeps): void {
     const info = classifyFile(filename);
     const maxSize = info.sourceKind === 'pdf' ? 512 * 1024 * 1024 : 64 * 1024 * 1024;
     if (stat.size > maxSize) throw new Error(`文件体积超过 ${info.sourceKind === 'pdf' ? '512' : '64'} MiB 上限`);
-
     const blobId = await ingestLocalFileToCasDir(srcPath, blobsDir);
-    const blob: BlobMeta = {
-      blobId, mime: info.mime, size: stat.size, filename, isUploaded: false, localPresent: true, createdAt: Date.now()
-    };
+    const blob: BlobMeta = { blobId, mime: info.mime, size: stat.size, filename, isUploaded: false, localPresent: true, createdAt: Date.now() };
     await getPool().run(
       `INSERT INTO blobs(blob_id, mime, size, filename, is_uploaded, local_present, created_at)
-       VALUES (?, ?, ?, ?, 0, 1, ?)
-       ON CONFLICT(blob_id) DO UPDATE SET local_present = 1, filename = excluded.filename`,
+       VALUES (?, ?, ?, ?, 0, 1, ?) ON CONFLICT(blob_id) DO UPDATE SET local_present = 1, filename = excluded.filename`,
       [blob.blobId, blob.mime, blob.size, blob.filename, blob.createdAt]
     );
     if (info.sourceKind === 'pdf') return { blob, parsed: null };

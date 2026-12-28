@@ -15,6 +15,7 @@ import {
   buildWikiLinkSuggestions, detectAutocompleteTrigger, type AutocompleteMenuState, type AutocompleteSuggestionItem
 } from './EditorAutocompleteMenu';
 import { htmlToMarkdown, markdownToHtml } from './markdownCodec';
+import { runCausalYjsCardSplit, splitEditorAtSelection } from './splitAtCursor';
 
 const MarkdownSourceEditor = lazy(() =>
   import('./MarkdownSourceEditor').then((m) => ({ default: m.MarkdownSourceEditor }))
@@ -59,6 +60,7 @@ export function CureEditor({
   const sourceTimerRef = useRef<number | null>(null);
   const pendingSourceMdRef = useRef<string | null>(null);
   const pendingUpdatesRef = useRef<Uint8Array[]>([]);
+  const flushPendingNowRef = useRef<() => void>(() => {});
   const seedingRef = useRef(false);
   const [autoState, setAutoState] = useState<AutocompleteMenuState | null>(null);
   const [bubblePos, setBubblePos] = useState<{ top: number; left: number } | null>(null);
@@ -210,14 +212,24 @@ export function CureEditor({
               curEditor
             ) {
               event.preventDefault();
-              const fullMd = htmlToMarkdown(curEditor.getHTML());
-              const ratio = selection.from / Math.max(1, doc.content.size);
-              const splitPos = Math.round(fullMd.length * ratio);
-              const before = fullMd.slice(0, splitPos).trim();
-              const after = fullMd.slice(splitPos).trim();
-              if (before && after) {
-                curEditor.commands.setContent(markdownToHtml(before), { emitUpdate: true });
-                splitAtCursor(before, after);
+              const split = splitEditorAtSelection(curEditor);
+              if (split) {
+                runCausalYjsCardSplit({
+                  doc: managed.doc, hasBinaryHistory: managed.hasBinaryHistory,
+                  markHasBinaryHistory: () => ydocHub.markHasBinaryHistory(leafId),
+                  beforeMd: split.beforeMd, afterMd: split.afterMd,
+                  flushPendingPreSplitEdits: () => flushPendingNowRef.current(),
+                  applyBeforeContentToDoc: () => {
+                    seedingRef.current = true;
+                    try { curEditor.commands.setContent(markdownToHtml(split.beforeMd), { emitUpdate: false }); }
+                    finally { seedingRef.current = false; }
+                  },
+                  onSplitPlacement: splitAtCursor,
+                  persistBeforeLeafAndYjs: (md, plain, title, upd) => {
+                    setSourceDraft(md);
+                    updateLeafContentCache(leafId, md, plain, title, uint8ToBase64(upd));
+                  }
+                });
               }
               return true;
             }
@@ -326,6 +338,10 @@ export function CureEditor({
         idleHandleRef.current = null;
       }
     };
+    flushPendingNowRef.current = () => {
+      cancelScheduled();
+      flush();
+    };
 
     const onDocUpdate = (update: Uint8Array, origin: unknown): void => {
       if (
@@ -373,43 +389,27 @@ export function CureEditor({
     const nextMd = pendingSourceMdRef.current;
     if (managed.disposed) {
       pendingSourceMdRef.current = null;
-      if (sourceTimerRef.current !== null) {
-        window.clearTimeout(sourceTimerRef.current);
-        sourceTimerRef.current = null;
-      }
+      if (sourceTimerRef.current !== null) { window.clearTimeout(sourceTimerRef.current); sourceTimerRef.current = null; }
       return;
     }
     if (nextMd === null || !editor) return;
     pendingSourceMdRef.current = null;
-    if (sourceTimerRef.current !== null) {
-      window.clearTimeout(sourceTimerRef.current);
-      sourceTimerRef.current = null;
-    }
+    if (sourceTimerRef.current !== null) { window.clearTimeout(sourceTimerRef.current); sourceTimerRef.current = null; }
     seedingRef.current = true;
-    try {
-      editor.commands.setContent(markdownToHtml(nextMd), { emitUpdate: false });
-    } finally {
-      seedingRef.current = false;
-    }
-    const plain = markdownToPlainText(nextMd);
-    const fullState = ydocHub.encodeFullState(leafId);
+    try { editor.commands.setContent(markdownToHtml(nextMd), { emitUpdate: false }); }
+    finally { seedingRef.current = false; }
+    const plain = markdownToPlainText(nextMd), fullState = ydocHub.encodeFullState(leafId);
     ydocHub.markHasBinaryHistory(leafId);
     updateLeafContentCache(leafId, nextMd, plain, extractTitleFromMarkdown(nextMd), fullState);
   };
 
   useEffect(() => {
     if (sourceMode && editor) setSourceDraft(htmlToMarkdown(editor.getHTML()));
-    return () => {
-      if (sourceMode && pendingSourceMdRef.current !== null) flushSourceEditRef.current();
-    };
+    return () => { if (sourceMode && pendingSourceMdRef.current !== null) flushSourceEditRef.current(); };
   }, [sourceMode, editor]);
 
-  useEffect(() => {
-    return () => {
-      if (sourceTimerRef.current !== null || pendingSourceMdRef.current !== null) {
-        flushSourceEditRef.current();
-      }
-    };
+  useEffect(() => () => {
+    if (sourceTimerRef.current !== null || pendingSourceMdRef.current !== null) flushSourceEditRef.current();
   }, [leafId]);
 
   const handleSourceChange = (nextMd: string): void => {

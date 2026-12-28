@@ -166,6 +166,7 @@ export function LeafLibrary() {
               className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-ink-muted"
             />
             <input
+              aria-label="搜索卡片库"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="搜索标题、正文或标签…"
@@ -279,6 +280,7 @@ export function LeafLibrary() {
                         <button
                           type="button"
                           title="查看所在白板与反向链接"
+                          aria-label="查看所在白板与反向链接"
                           className="cure-wash rounded-[var(--radius-xs)] p-1 text-ink-muted hover:text-ink"
                           onClick={() => setInspectorLeafId(leaf.id)}
                         >

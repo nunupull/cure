@@ -1,10 +1,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import * as Y from 'yjs';
 import type { IpcMain, IpcMainInvokeEvent, SafeStorage } from 'electron';
-import type { HlcClock } from '@cure/core';
+import type { EntityType, HlcClock } from '@cure/core';
+import type { SyncPushOp } from '@cure/sync-protocol';
 import { loadAiConfigFile, runAiAgent, saveAiConfigFile, testAiConnection } from '../aiRunner';
 import type { SqlitePool } from '../db/pool';
+import { loadVaultSnapshot } from '../vaultRepository';
 import type { LocalEmbeddingIndexer } from '../embeddings';
 import {
   resolveLocalCliMcpEntryPath,
@@ -92,6 +95,72 @@ async function writeTargetBoundCursor(
   await db.run('INSERT OR REPLACE INTO vault_meta(key, value) VALUES (?, ?)', [metaKey, payload]);
 }
 
+export async function buildCheckpointSnapshotOpsFromDb(db: SqlitePool): Promise<SyncPushOp[]> {
+  const [snap, clockRows] = await Promise.all([
+    loadVaultSnapshot(db),
+    db.queryOnWriter<{ entity_type: string; entity_id: string; field: string; hlc: string }>(
+      'SELECT entity_type, entity_id, field, hlc FROM field_clocks'
+    )
+  ]);
+  const fieldHlc = new Map<string, string>();
+  const minEntityHlc = new Map<string, string>();
+  const maxEntityHlc = new Map<string, string>();
+  for (const r of clockRows) {
+    const eKey = `${r.entity_type}\0${r.entity_id}`;
+    fieldHlc.set(`${eKey}\0${r.field}`, r.hlc);
+    const curMin = minEntityHlc.get(eKey);
+    if (!curMin || r.hlc < curMin) minEntityHlc.set(eKey, r.hlc);
+    const curMax = maxEntityHlc.get(eKey);
+    if (!curMax || r.hlc > curMax) maxEntityHlc.set(eKey, r.hlc);
+  }
+  const seedFallbackHlc = `0000000000001:0000:${snap.meta.deviceId || 'seed'}`;
+  const ops: SyncPushOp[] = [];
+  const emit = (entityType: EntityType, list: Array<{ id: string } & Record<string, unknown>>): void => {
+    for (const item of list) {
+      const eKey = `${entityType}\0${item.id}`;
+      const minHlc = minEntityHlc.get(eKey);
+      if (!minHlc && !(entityType === 'leaf' && snap.yjsStates[item.id])) continue;
+      const baseHlc = minHlc ?? seedFallbackHlc;
+      for (const [field, value] of Object.entries(item)) {
+        if (field === 'id' || value === undefined) continue;
+        const hlc = fieldHlc.get(`${eKey}\0${field}`) ?? baseHlc;
+        const opHash = crypto.createHash('sha256').update(`${eKey}\0${field}\0${hlc}`).digest('hex').slice(0, 32);
+        ops.push({
+          clientOpId: `ckpt:${opHash}`, hlc, entityType, entityId: item.id,
+          kind: 'field', encryptionMode: 'none', keyId: null, nonce: null,
+          payload: Buffer.from(JSON.stringify({ field, value }), 'utf8').toString('base64')
+        });
+      }
+    }
+  };
+  emit('desk', snap.desks as unknown as Array<{ id: string } & Record<string, unknown>>);
+  emit('folio', snap.folios as unknown as Array<{ id: string } & Record<string, unknown>>);
+  emit('leaf', snap.leaves as unknown as Array<{ id: string } & Record<string, unknown>>);
+  emit('placement', snap.placements as unknown as Array<{ id: string } & Record<string, unknown>>);
+  emit('thread', snap.threads as unknown as Array<{ id: string } & Record<string, unknown>>);
+  emit('source', snap.sources as unknown as Array<{ id: string } & Record<string, unknown>>);
+  emit('annotation', snap.annotations as unknown as Array<{ id: string } & Record<string, unknown>>);
+  emit('ink_stroke', (snap.inkStrokes ?? []) as unknown as Array<{ id: string } & Record<string, unknown>>);
+
+  for (const [leafId, rawJson] of Object.entries(snap.yjsStates)) {
+    try {
+      const chunks = (JSON.parse(rawJson) as string[])
+        .filter(Boolean)
+        .map((b64) => new Uint8Array(Buffer.from(b64, 'base64')));
+      if (chunks.length === 0) continue;
+      const merged = chunks.length === 1 ? chunks[0]! : Y.mergeUpdates(chunks);
+      const hlc = maxEntityHlc.get(`leaf\0${leafId}`) ?? seedFallbackHlc;
+      const opHash = crypto.createHash('sha256').update(`yjs\0${leafId}\0${hlc}`).update(merged).digest('hex').slice(0, 32);
+      ops.push({
+        clientOpId: `ckpt-yjs:${opHash}`, hlc, entityType: 'leaf', entityId: leafId,
+        kind: 'yjs_snapshot', encryptionMode: 'none', keyId: null, nonce: null,
+        payload: Buffer.from(merged).toString('base64')
+      });
+    } catch {}
+  }
+  return ops;
+}
+
 export function registerSyncAiBridgeIpc(deps: RegisterSyncAiBridgeIpcDeps): void {
   const {
     ipcMain, safeStorage, isTrustedSender, getPool, ensureMainHlcClock,
@@ -113,6 +182,11 @@ export function registerSyncAiBridgeIpc(deps: RegisterSyncAiBridgeIpcDeps): void
   ipcMain.handle('cure:sync:outbox-remove', async (event, clientOpIds: string[]) => {
     if (!isTrustedSender(event)) return;
     await removeSyncOutbox(getPool(), clientOpIds);
+  });
+
+  ipcMain.handle('cure:sync:checkpoint-ops', async (event): Promise<SyncPushOp[]> => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+    return buildCheckpointSnapshotOpsFromDb(getPool());
   });
 
   ipcMain.handle('cure:sync:bind-target', async (event, targetKey: string) => {

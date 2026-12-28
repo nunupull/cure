@@ -13,6 +13,7 @@ import {
   type BibMetadata,
   type FlowRole,
   type HighlightColor,
+  type Leaf,
   type LeafTint,
   type NormalizedRect,
   type Placement,
@@ -27,6 +28,7 @@ import {
   makeId,
   persist,
   removeFromIndexSet,
+  undoStack,
   vaultRuntime,
   type VaultGet,
   type VaultSet
@@ -138,29 +140,103 @@ export function createReadingSourceActions(
     },
 
     deleteSource: (id) => {
-      const prev = get().sources.get(id);
+      const s = get();
+      const prev = s.sources.get(id);
       if (!prev) return;
-      const hlc = vaultRuntime.clock.tick();
-      const childAnnIds = [...(get().annotationIdsBySource.get(id) ?? [])];
-      const entities: UpsertEntityPayload[] = [{ source: { ...prev, deletedAtHlc: hlc } }];
-      const fieldOps: FieldMutation[] = makeFieldOps('source', id, { deletedAtHlc: hlc });
-      set((cur) => {
-        const sources = new Map(cur.sources);
-        const annotations = new Map(cur.annotations);
-        const annotationIdsBySource = new Map(cur.annotationIdsBySource);
-        sources.delete(id);
-        for (const aid of childAnnIds) {
-          const a = annotations.get(aid);
-          if (a) {
+      const childAnnIds = [...(s.annotationIdsBySource.get(id) ?? [])];
+      const savedAnnotations = childAnnIds
+        .map((aid) => s.annotations.get(aid))
+        .filter((a): a is Annotation => Boolean(a));
+      const annIdSet = new Set(savedAnnotations.map((a) => a.id));
+      const linkedLeafSnapshots = [...s.leaves.values()]
+        .filter(
+          (l) =>
+            l.deletedAtHlc === null &&
+            (l.sourceId === id || (l.sourceAnnotationId !== null && annIdSet.has(l.sourceAnnotationId)))
+        )
+        .map((l) => ({
+          leafId: l.id,
+          sourceId: l.sourceId,
+          sourcePage: l.sourcePage,
+          sourceAnnotationId: l.sourceAnnotationId
+        }));
+
+      const doDelete = (): void => {
+        const hlc = vaultRuntime.clock.tick();
+        const now = Date.now();
+        const entities: UpsertEntityPayload[] = [{ source: { ...prev, deletedAtHlc: hlc } }];
+        const fieldOps: FieldMutation[] = makeFieldOps('source', id, { deletedAtHlc: hlc });
+        set((cur) => {
+          const sources = new Map(cur.sources);
+          const annotations = new Map(cur.annotations);
+          const annotationIdsBySource = new Map(cur.annotationIdsBySource);
+          const leaves = new Map(cur.leaves);
+          sources.delete(id);
+          for (const a of savedAnnotations) {
             entities.push({ annotation: { ...a, deletedAtHlc: hlc } });
-            fieldOps.push(...makeFieldOps('annotation', aid, { deletedAtHlc: hlc }));
+            fieldOps.push(...makeFieldOps('annotation', a.id, { deletedAtHlc: hlc }));
+            annotations.delete(a.id);
           }
-          annotations.delete(aid);
-        }
-        annotationIdsBySource.delete(id);
-        return { sources, annotations, annotationIdsBySource };
+          annotationIdsBySource.delete(id);
+          for (const snap of linkedLeafSnapshots) {
+            const curLeaf = leaves.get(snap.leafId);
+            if (!curLeaf) continue;
+            const patch = {
+              ...(curLeaf.sourceId === id ? { sourceId: null, sourcePage: null } : {}),
+              sourceAnnotationId: null,
+              updatedAt: now
+            };
+            const nextLeaf: Leaf = { ...curLeaf, ...patch };
+            leaves.set(snap.leafId, nextLeaf);
+            entities.push({ leaf: nextLeaf });
+            fieldOps.push(...makeFieldOps('leaf', snap.leafId, patch));
+          }
+          return { sources, annotations, annotationIdsBySource, leaves };
+        });
+        persist(entities, fieldOps);
+      };
+
+      const doRestore = (): void => {
+        const now = Date.now();
+        const restoredSource: Source = { ...prev, deletedAtHlc: null, updatedAt: now };
+        const entities: UpsertEntityPayload[] = [{ source: restoredSource }];
+        const fieldOps: FieldMutation[] = makeFieldOps('source', id, { deletedAtHlc: null, updatedAt: now });
+        set((cur) => {
+          const sources = new Map(cur.sources);
+          const annotations = new Map(cur.annotations);
+          const annotationIdsBySource = new Map(cur.annotationIdsBySource);
+          const leaves = new Map(cur.leaves);
+          sources.set(id, restoredSource);
+          for (const a of savedAnnotations) {
+            const ra: Annotation = { ...a, deletedAtHlc: null };
+            annotations.set(a.id, ra);
+            addToIndexSet(annotationIdsBySource, id, a.id);
+            entities.push({ annotation: ra });
+            fieldOps.push(...makeFieldOps('annotation', a.id, { deletedAtHlc: null }));
+          }
+          for (const snap of linkedLeafSnapshots) {
+            const curLeaf = leaves.get(snap.leafId);
+            if (!curLeaf) continue;
+            const patch = {
+              sourceId: snap.sourceId,
+              sourcePage: snap.sourcePage,
+              sourceAnnotationId: snap.sourceAnnotationId,
+              updatedAt: now
+            };
+            const nextLeaf: Leaf = { ...curLeaf, ...patch };
+            leaves.set(snap.leafId, nextLeaf);
+            entities.push({ leaf: nextLeaf });
+            fieldOps.push(...makeFieldOps('leaf', snap.leafId, patch));
+          }
+          return { sources, annotations, annotationIdsBySource, leaves };
+        });
+        persist(entities, fieldOps);
+      };
+
+      undoStack.record(`删除资料「${prev.title}」`, (add) => {
+        doDelete();
+        add({ undo: doRestore, redo: doDelete });
       });
-      persist(entities, fieldOps);
     },
 
     createAnnotation: (params) => {
@@ -210,17 +286,65 @@ export function createReadingSourceActions(
     },
 
     deleteAnnotation: (id) => {
-      const prev = get().annotations.get(id);
+      const s = get();
+      const prev = s.annotations.get(id);
       if (!prev) return;
-      const hlc = vaultRuntime.clock.tick();
-      set((cur) => {
-        const annotations = new Map(cur.annotations);
-        const annotationIdsBySource = new Map(cur.annotationIdsBySource);
-        annotations.delete(id);
-        removeFromIndexSet(annotationIdsBySource, prev.sourceId, id);
-        return { annotations, annotationIdsBySource };
+      const linkedLeafIds = [...s.leaves.values()]
+        .filter((l) => l.deletedAtHlc === null && l.sourceAnnotationId === id)
+        .map((l) => l.id);
+
+      const doDelete = (): void => {
+        const hlc = vaultRuntime.clock.tick();
+        const now = Date.now();
+        const entities: UpsertEntityPayload[] = [{ annotation: { ...prev, deletedAtHlc: hlc } }];
+        const fieldOps: FieldMutation[] = makeFieldOps('annotation', id, { deletedAtHlc: hlc });
+        set((cur) => {
+          const annotations = new Map(cur.annotations);
+          const annotationIdsBySource = new Map(cur.annotationIdsBySource);
+          const leaves = new Map(cur.leaves);
+          annotations.delete(id);
+          removeFromIndexSet(annotationIdsBySource, prev.sourceId, id);
+          for (const lid of linkedLeafIds) {
+            const curLeaf = leaves.get(lid);
+            if (!curLeaf || curLeaf.sourceAnnotationId !== id) continue;
+            const nextLeaf: Leaf = { ...curLeaf, sourceAnnotationId: null, updatedAt: now };
+            leaves.set(lid, nextLeaf);
+            entities.push({ leaf: nextLeaf });
+            fieldOps.push(...makeFieldOps('leaf', lid, { sourceAnnotationId: null, updatedAt: now }));
+          }
+          return { annotations, annotationIdsBySource, leaves };
+        });
+        persist(entities, fieldOps);
+      };
+
+      const doRestore = (): void => {
+        const now = Date.now();
+        const restored: Annotation = { ...prev, deletedAtHlc: null, updatedAt: now };
+        const entities: UpsertEntityPayload[] = [{ annotation: restored }];
+        const fieldOps: FieldMutation[] = makeFieldOps('annotation', id, { deletedAtHlc: null, updatedAt: now });
+        set((cur) => {
+          const annotations = new Map(cur.annotations);
+          const annotationIdsBySource = new Map(cur.annotationIdsBySource);
+          const leaves = new Map(cur.leaves);
+          annotations.set(id, restored);
+          addToIndexSet(annotationIdsBySource, prev.sourceId, id);
+          for (const lid of linkedLeafIds) {
+            const curLeaf = leaves.get(lid);
+            if (!curLeaf) continue;
+            const nextLeaf: Leaf = { ...curLeaf, sourceAnnotationId: id, updatedAt: now };
+            leaves.set(lid, nextLeaf);
+            entities.push({ leaf: nextLeaf });
+            fieldOps.push(...makeFieldOps('leaf', lid, { sourceAnnotationId: id, updatedAt: now }));
+          }
+          return { annotations, annotationIdsBySource, leaves };
+        });
+        persist(entities, fieldOps);
+      };
+
+      undoStack.record('删除高亮批注', (add) => {
+        doDelete();
+        add({ undo: doRestore, redo: doDelete });
       });
-      persist([{ annotation: { ...prev, deletedAtHlc: hlc } }], makeFieldOps('annotation', id, { deletedAtHlc: hlc }));
     },
 
     sendAnnotationToDesk: (annotationId, deskId, flowRole: FlowRole = 'aside', opts) => {

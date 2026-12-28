@@ -13,7 +13,7 @@ import { useVaultStore } from '../../store/vaultStore';
 
 export type DeskVisualExportFormat = 'svg' | 'png' | 'canvas';
 
-function triggerBlobDownload(blob: Blob, filename: string): void {
+export function triggerBlobDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -24,7 +24,7 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-async function rasterizeSvgToRetinaPng(svg: string, width: number, height: number): Promise<Blob> {
+export async function rasterizeSvgToRetinaPng(svg: string, width: number, height: number): Promise<Blob> {
   const maxDim = 8192;
   const scale = Math.min(2, maxDim / Math.max(1, width), maxDim / Math.max(1, height));
   const canvas = document.createElement('canvas');
