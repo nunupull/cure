@@ -91,7 +91,7 @@ export function StaticLeafView({ markdown, variant = 'card', leafId }: StaticLea
     return (
       <div
         className="flex h-full w-full items-center justify-center p-4 text-center font-semibold leading-snug text-ink"
-        style={{ fontSize: 32, fontFamily: 'var(--font-reading)' }}
+        style={{ fontSize: 32, fontFamily: 'var(--font-heading, var(--font-reading))' }}
       >
         <span className="line-clamp-4">{html || '未命名卡片'}</span>
       </div>

@@ -425,7 +425,10 @@ export const MacroCanvasLayer = memo(function MacroCanvasLayer({
       paletteRef.current = samplePalette();
       schedule();
     });
-    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    mo.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'data-paper']
+    });
 
     // Draw immediately on mount / data refresh
     draw(cameraStore.getState());

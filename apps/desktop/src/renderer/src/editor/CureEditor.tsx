@@ -441,19 +441,19 @@ export function CureEditor({
           onPointerDown={(e) => e.stopPropagation()}
         >
           <BubbleBtn active={editor.isActive('bold')} title="加粗" onClick={() => editor.chain().focus().toggleBold().run()}>
-            <Bold size={13.5} strokeWidth={1.8} />
+            <Bold size={13.5} strokeWidth={1.65} />
           </BubbleBtn>
           <BubbleBtn active={editor.isActive('italic')} title="斜体" onClick={() => editor.chain().focus().toggleItalic().run()}>
-            <Italic size={13.5} strokeWidth={1.8} />
+            <Italic size={13.5} strokeWidth={1.65} />
           </BubbleBtn>
           <BubbleBtn active={editor.isActive('strike')} title="删除线" onClick={() => editor.chain().focus().toggleStrike().run()}>
-            <Strikethrough size={13.5} strokeWidth={1.8} />
+            <Strikethrough size={13.5} strokeWidth={1.65} />
           </BubbleBtn>
           <BubbleBtn active={editor.isActive('code')} title="行内代码" onClick={() => editor.chain().focus().toggleCode().run()}>
-            <Code size={13.5} strokeWidth={1.8} />
+            <Code size={13.5} strokeWidth={1.65} />
           </BubbleBtn>
           <BubbleBtn active={editor.isActive('highlight')} title="高亮" onClick={() => editor.chain().focus().toggleHighlight().run()}>
-            <Highlighter size={13.5} strokeWidth={1.8} />
+            <Highlighter size={13.5} strokeWidth={1.65} />
           </BubbleBtn>
         </div>
       )}

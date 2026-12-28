@@ -331,7 +331,7 @@ export function PdfPageCanvas({
             }
           >
             <span>已摘录 {pageExcerptCards.length} 张卡片</span>
-            <ArrowUpRight size={12} className="text-[var(--accent-seal)]" />
+            <ArrowUpRight size={12} strokeWidth={1.65} className="text-[var(--accent-seal)]" />
           </button>
 
           {citationsOpen && pageExcerptCards.length > 1 && (
@@ -347,7 +347,7 @@ export function PdfPageCanvas({
                   className="cure-wash flex items-center justify-between gap-1.5 rounded-[var(--radius-xs)] px-2 py-1 text-left text-ink"
                 >
                   <span className="min-w-0 flex-1 truncate">{card.title}</span>
-                  <ArrowUpRight size={12} className="shrink-0 text-[var(--accent-indigo)]" />
+                  <ArrowUpRight size={12} strokeWidth={1.65} className="shrink-0 text-[var(--accent-indigo)]" />
                 </button>
               ))}
             </div>

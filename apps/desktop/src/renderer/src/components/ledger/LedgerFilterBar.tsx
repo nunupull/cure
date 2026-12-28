@@ -12,6 +12,7 @@ import {
   type LedgerRoleFilter,
   type LedgerViewMode
 } from './ledgerModel';
+import { SectorStateRing } from '../ui/SectorStateRing';
 
 const GROUP_BY_OPTIONS: ReadonlyArray<{ id: LedgerGroupBy; label: string }> = [
   { id: 'role', label: '按角色' },
@@ -87,13 +88,14 @@ export function LedgerFilterBar({
           <div className="relative w-56">
             <Search
               size={14}
+              strokeWidth={1.65}
               className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-ink-muted"
             />
             <input
               value={query}
               onChange={(e) => onQueryChange(e.target.value)}
               placeholder="搜索标题、正文、标签或白板…"
-              className="w-full rounded-[var(--radius-sm)] bg-sunken py-1.5 pr-3 pl-8 text-[12.5px] text-ink placeholder:text-ink-faint"
+              className="w-full rounded-[8px] bg-sunken py-1.5 pr-3 pl-8 text-[12.5px] text-ink placeholder:text-ink-faint"
             />
           </div>
 
@@ -101,7 +103,7 @@ export function LedgerFilterBar({
             <div
               role="group"
               aria-label="看板分组维度"
-              className="flex items-center rounded-[var(--radius-sm)] bg-sunken p-0.5 text-[12px]"
+              className="flex items-center rounded-[8px] bg-sunken p-[3px] text-[12px]"
             >
               {GROUP_BY_OPTIONS.map((opt) => {
                 const active = groupBy === opt.id;
@@ -111,10 +113,13 @@ export function LedgerFilterBar({
                     type="button"
                     aria-pressed={active}
                     onClick={() => onGroupByChange(opt.id)}
-                    className="rounded-[4px] px-2 py-1 font-medium transition-colors"
+                    className="rounded-[5px] px-2.5 py-1 font-medium transition-colors"
                     style={{
                       backgroundColor: active ? 'var(--surface-paper)' : 'transparent',
-                      color: active ? 'var(--accent-seal)' : 'var(--ink-muted)'
+                      color: active ? 'var(--accent-seal)' : 'var(--ink-muted)',
+                      boxShadow: active
+                        ? '0 1px 2px color-mix(in oklch, var(--shadow-base) 14%, transparent)'
+                        : undefined
                     }}
                   >
                     {opt.label}
@@ -127,32 +132,40 @@ export function LedgerFilterBar({
           <div
             role="group"
             aria-label="台账视图切换"
-            className="flex items-center rounded-[var(--radius-sm)] bg-sunken p-0.5"
+            className="flex items-center rounded-[8px] bg-sunken p-[3px]"
           >
             <button
               type="button"
               aria-pressed={mode === 'table'}
               onClick={() => onModeChange('table')}
-              className="inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 text-[12px] font-medium"
+              className="inline-flex items-center gap-1.5 rounded-[5px] px-2.5 py-1 text-[12px] font-medium"
               style={{
                 backgroundColor: mode === 'table' ? 'var(--surface-paper)' : 'transparent',
-                color: mode === 'table' ? 'var(--ink-primary)' : 'var(--ink-muted)'
+                color: mode === 'table' ? 'var(--ink-primary)' : 'var(--ink-muted)',
+                boxShadow:
+                  mode === 'table'
+                    ? '0 1px 2px color-mix(in oklch, var(--shadow-base) 14%, transparent)'
+                    : undefined
               }}
             >
-              <Table2 size={13} />
+              <Table2 size={13} strokeWidth={1.65} />
               表格台账
             </button>
             <button
               type="button"
               aria-pressed={mode === 'kanban'}
               onClick={() => onModeChange('kanban')}
-              className="inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 text-[12px] font-medium"
+              className="inline-flex items-center gap-1.5 rounded-[5px] px-2.5 py-1 text-[12px] font-medium"
               style={{
                 backgroundColor: mode === 'kanban' ? 'var(--surface-paper)' : 'transparent',
-                color: mode === 'kanban' ? 'var(--ink-primary)' : 'var(--ink-muted)'
+                color: mode === 'kanban' ? 'var(--ink-primary)' : 'var(--ink-muted)',
+                boxShadow:
+                  mode === 'kanban'
+                    ? '0 1px 2px color-mix(in oklch, var(--shadow-base) 14%, transparent)'
+                    : undefined
               }}
             >
-              <KanbanSquare size={13} />
+              <KanbanSquare size={13} strokeWidth={1.65} />
               分组看板
             </button>
           </div>
@@ -198,25 +211,28 @@ export function LedgerFilterBar({
               ))}
             </select>
 
-            <select
-              aria-label="按卡片状态筛选"
-              value={statusFilter}
-              onChange={(e) => onStatusFilterChange(e.target.value as LeafStatus | 'all')}
-              className="rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper px-2 py-0.5 text-[12px] text-ink"
-            >
-              <option value="all">全部状态</option>
-              {LEAF_STATUS_LIST.map((st) => (
-                <option key={st.id} value={st.id}>
-                  状态：{STATUS_META[st.id].label}
-                </option>
-              ))}
-            </select>
+            <div className="inline-flex items-center gap-1.5">
+              {statusFilter !== 'all' && <SectorStateRing status={statusFilter} />}
+              <select
+                aria-label="按卡片状态筛选"
+                value={statusFilter}
+                onChange={(e) => onStatusFilterChange(e.target.value as LeafStatus | 'all')}
+                className="rounded-[4px] border border-[var(--hairline)] bg-paper px-2 py-0.5 text-[12px] text-ink"
+              >
+                <option value="all">全部状态</option>
+                {LEAF_STATUS_LIST.map((st) => (
+                  <option key={st.id} value={st.id}>
+                    状态：{STATUS_META[st.id].label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
         </div>
 
         {tagTree.length > 0 && (
           <div className="flex flex-wrap items-center gap-1 pt-0.5">
-            <Tag size={12.5} className="mr-0.5 shrink-0 text-ink-faint" />
+            <Tag size={12.5} strokeWidth={1.65} className="mr-0.5 shrink-0 text-ink-faint" />
             {tagTree.slice(0, 14).map((node) => {
               const active =
                 tagFilter === node.tag || Boolean(tagFilter?.startsWith(`${node.tag}/`));
@@ -243,7 +259,7 @@ export function LedgerFilterBar({
                   <span className="ml-1 inline-flex items-center gap-0.5 text-[12px] text-ink-muted">
                     {tagAncestors.map((anc, idx) => (
                       <span key={anc} className="inline-flex items-center gap-0.5">
-                        {idx > 0 && <ChevronRight size={11.5} />}
+                        {idx > 0 && <ChevronRight size={11.5} strokeWidth={1.65} />}
                         <button
                           type="button"
                           onClick={() => onTagFilterChange(anc)}
@@ -262,7 +278,7 @@ export function LedgerFilterBar({
                     onClick={() => onTagFilterChange(sub.tag)}
                     className="cure-wash cure-tabular inline-flex items-center gap-0.5 rounded-full border border-[var(--hairline-strong)] bg-paper px-2 py-0.5 text-[12px] text-ink-secondary"
                   >
-                    <ChevronRight size={11} />
+                    <ChevronRight size={11} strokeWidth={1.65} />
                     <span>{sub.name}</span>
                     <span className="opacity-65">{sub.totalCount}</span>
                   </button>

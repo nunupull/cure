@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft, ArrowRight, BookOpen, Check, Edit3, GripVertical,
-  LayoutDashboard, Link2, Loader2, Plus, Sparkles, X
+  BookOpen, Check, Edit3, GripVertical,
+  LayoutDashboard, Link2, Loader2, Plus, X
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -19,7 +19,9 @@ import {
 } from '../desk/subDeskActions';
 import { CURE_DRAG_LEAF_MIME } from '../desk/useDeskMediaDrop';
 import { syncWikilinkIntoYDocIfPresent } from '../ledger/wikilinkYjsSync';
+import { SectorStateRing } from '../ui/SectorStateRing';
 import { LeafHistoryPanel } from './LeafHistoryPanel';
+import { LeafInspectorRelations } from './LeafInspectorRelations';
 
 const LazyCureEditor = lazy(() =>
   import('../../editor/CureEditor').then((m) => ({ default: m.CureEditor }))
@@ -161,7 +163,7 @@ export function LeafInspectorDrawer() {
     >
       <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline)] px-3.5 py-2.5">
         <div className="flex min-w-0 items-center gap-1.5">
-          <Link2 size={14} style={{ color: 'var(--accent-seal)' }} className="shrink-0" />
+          <Link2 size={14} strokeWidth={1.65} style={{ color: 'var(--accent-seal)' }} className="shrink-0" />
           <span className="truncate font-semibold text-ink">卡片详情与反向链接</span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
@@ -170,13 +172,13 @@ export function LeafInspectorDrawer() {
               type="button"
               aria-pressed={editingBody}
               onClick={() => setEditingBody((v) => !v)}
-              className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2 py-0.5 text-[12px] font-medium text-ink"
+              className="cure-wash inline-flex items-center gap-1 rounded-[4px] border border-[var(--hairline-strong)] bg-paper px-2 py-0.5 text-[12px] font-medium text-ink"
               style={{
                 backgroundColor: editingBody ? 'var(--accent-seal-soft)' : undefined,
                 color: editingBody ? 'var(--accent-seal)' : undefined
               }}
             >
-              {editingBody ? <Check size={11.5} /> : <Edit3 size={11.5} />}
+              {editingBody ? <Check size={11.5} strokeWidth={1.65} /> : <Edit3 size={11.5} strokeWidth={1.65} />}
               <span>{editingBody ? '完成' : '编辑'}</span>
             </button>
           )}
@@ -184,9 +186,9 @@ export function LeafInspectorDrawer() {
             type="button"
             aria-label="关闭卡片详情面板"
             onClick={() => setInspectorLeafId(null)}
-            className="cure-wash rounded p-1 text-ink-secondary"
+            className="cure-wash rounded-[4px] p-1 text-ink-secondary"
           >
-            <X size={14} />
+            <X size={14} strokeWidth={1.65} />
           </button>
         </div>
       </div>
@@ -200,9 +202,9 @@ export function LeafInspectorDrawer() {
             e.dataTransfer.setData('text/plain', leaf.title || '未命名卡片');
             e.dataTransfer.effectAllowed = 'copy';
           }}
-          className="flex items-start gap-1.5 rounded-[var(--radius-sm)] border border-transparent px-1 py-0.5 hover:border-[var(--hairline)]"
+          className="flex items-start gap-1.5 rounded-[8px] border border-transparent px-1 py-0.5 hover:border-[var(--hairline)]"
         >
-          <GripVertical size={14} className="mt-1 shrink-0 cursor-grab text-ink-secondary active:cursor-grabbing" />
+          <GripVertical size={14} strokeWidth={1.65} className="mt-1 shrink-0 cursor-grab text-ink-secondary active:cursor-grabbing" />
           <div className="min-w-0 flex-1">
             {editingTitle ? (
               <input
@@ -234,11 +236,11 @@ export function LeafInspectorDrawer() {
         </div>
 
         {canEditProse && editingBody && (
-          <section className="mt-3 rounded-[var(--radius-sm)] border border-[var(--hairline-strong)] bg-paper p-2.5 shadow-sm">
+          <section className="mt-3 rounded-[8px] border border-[var(--hairline-strong)] bg-paper p-2.5 shadow-sm">
             <Suspense
               fallback={
                 <div className="flex items-center justify-center gap-1.5 py-6 text-[12px] text-ink-secondary">
-                  <Loader2 size={13} className="animate-spin" />正在加载编辑器…
+                  <Loader2 size={13} strokeWidth={1.65} className="animate-spin" />正在加载编辑器…
                 </div>
               }
             >
@@ -253,9 +255,9 @@ export function LeafInspectorDrawer() {
             <button
               type="button"
               onClick={() => openSource(source.id, { page: leaf.sourcePage ?? undefined, annotationId: leaf.sourceAnnotationId ?? undefined })}
-              className="cure-wash flex w-full items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper px-2.5 py-2 text-left"
+              className="cure-wash flex w-full items-center gap-2 rounded-[8px] border border-[var(--hairline)] bg-paper px-2.5 py-2 text-left"
             >
-              <BookOpen size={14} style={{ color: 'var(--accent-indigo)' }} className="shrink-0" />
+              <BookOpen size={14} strokeWidth={1.65} style={{ color: 'var(--accent-indigo)' }} className="shrink-0" />
               <div className="min-w-0 flex-1">
                 <div className="truncate font-medium text-ink">{source.title}</div>
                 <div className="text-[12px] text-[var(--accent-indigo)]">
@@ -271,14 +273,17 @@ export function LeafInspectorDrawer() {
         <section className="mt-4 border-t border-[var(--hairline)] pt-3.5">
           <div className="mb-2 flex items-center justify-between">
             <span className="text-[12px] font-semibold tracking-wider text-ink-secondary uppercase">状态与标签</span>
-            <select
-              aria-label="卡片状态"
-              value={leaf.status}
-              onChange={(e) => updateLeafMeta(leaf.id, { status: e.target.value as LeafStatus })}
-              className="rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper px-1.5 py-0.5 text-[12px] text-ink"
-            >
-              {LEAF_STATUS_LIST.map((st) => <option key={st.id} value={st.id}>{st.label}</option>)}
-            </select>
+            <div className="inline-flex items-center gap-1.5">
+              <SectorStateRing status={leaf.status} />
+              <select
+                aria-label="卡片状态"
+                value={leaf.status}
+                onChange={(e) => updateLeafMeta(leaf.id, { status: e.target.value as LeafStatus })}
+                className="rounded-[4px] border border-[var(--hairline)] bg-paper px-1.5 py-0.5 text-[12px] text-ink"
+              >
+                {LEAF_STATUS_LIST.map((st) => <option key={st.id} value={st.id}>{st.label}</option>)}
+              </select>
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-1">
             {mergedTags.map((t) => (
@@ -290,7 +295,7 @@ export function LeafInspectorDrawer() {
                     onClick={() => updateLeafMeta(leaf.id, { tags: leaf.tags.filter((x) => x !== t) })}
                     className="text-ink-secondary hover:text-ink"
                   >
-                    <X size={10} />
+                    <X size={10} strokeWidth={1.65} />
                   </button>
                 )}
               </span>
@@ -319,14 +324,14 @@ export function LeafInspectorDrawer() {
                 type="button"
                 title={`将此卡片放入「${activeDesk?.title ?? '当前白板'}」（共用同一卡片源，实时同步）`}
                 onClick={handlePlaceOnCurrentDesk}
-                className="cure-wash inline-flex items-center gap-0.5 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2 py-0.5 text-[12px] font-medium text-ink hover:border-[var(--accent-seal)] hover:text-[var(--accent-seal)]"
+                className="cure-wash inline-flex items-center gap-0.5 rounded-[4px] border border-[var(--hairline-strong)] bg-paper px-2 py-0.5 text-[12px] font-medium text-ink hover:border-[var(--accent-seal)] hover:text-[var(--accent-seal)]"
               >
-                <Plus size={11.5} /><span>放入当前白板</span>
+                <Plus size={11.5} strokeWidth={1.65} /><span>放入当前白板</span>
               </button>
             )}
           </div>
           {appearances.length === 0 ? (
-            <div className="flex items-center justify-between gap-2 rounded-[var(--radius-xs)] bg-sunken/60 px-2.5 py-2 text-[12px] text-ink-secondary">
+            <div className="flex items-center justify-between gap-2 rounded-[4px] bg-sunken/60 px-2.5 py-2 text-[12px] text-ink-secondary">
               <span>当前未入板</span>
               {canEditProse && !editingBody && (
                 <button
@@ -334,7 +339,7 @@ export function LeafInspectorDrawer() {
                   onClick={() => setEditingBody(true)}
                   className="inline-flex items-center gap-1 font-medium text-[var(--accent-seal)] hover:underline"
                 >
-                  <Edit3 size={11.5} />直接编辑正文
+                  <Edit3 size={11.5} strokeWidth={1.65} />直接编辑正文
                 </button>
               )}
             </div>
@@ -344,18 +349,18 @@ export function LeafInspectorDrawer() {
                 <button
                   key={app.placementId} type="button"
                   onClick={() => { openDesk(app.deskId); selectSinglePlacement(app.placementId); requestScrollToPlacement(app.placementId); }}
-                  className="cure-wash flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper/80 px-2.5 py-1.5 text-left"
+                  className="cure-wash flex items-center justify-between gap-2 rounded-[8px] border border-[var(--hairline)] bg-paper/80 px-2.5 py-1.5 text-left"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 text-ink">
-                      <LayoutDashboard size={12.5} className="shrink-0 text-[var(--accent-indigo)]" />
+                      <LayoutDashboard size={12.5} strokeWidth={1.65} className="shrink-0 text-[var(--accent-indigo)]" />
                       <span className="truncate font-medium">{app.deskTitle}</span>
                     </div>
                     <div className="cure-tabular mt-0.5 truncate text-[12px] text-ink-secondary">
                       {app.folioTitle ? `${app.folioTitle} · ` : ''}({app.x}, {app.y})
                     </div>
                   </div>
-                  <span className="shrink-0 rounded bg-sunken px-1.5 py-0.5 text-[12px] text-ink-secondary">
+                  <span className="shrink-0 rounded-[4px] bg-sunken px-1.5 py-0.5 text-[12px] text-ink-secondary">
                     {ROLE_LABELS[app.flowRole]}
                   </span>
                 </button>
@@ -364,128 +369,16 @@ export function LeafInspectorDrawer() {
           )}
         </section>
 
-        {incomingTransclusions.length > 0 && (
-          <section className="mt-4 border-t border-[var(--hairline)] pt-3.5">
-            <h3 className="cure-tabular mb-1.5 flex items-center gap-1 text-[12px] font-semibold tracking-wider text-ink-secondary uppercase">
-              <Link2 size={11} />嵌入引用（{incomingTransclusions.length}）
-            </h3>
-            <div className="flex flex-col gap-1.5">
-              {incomingTransclusions.map((tr, idx) => (
-                <button
-                  key={`tr-${tr.sourceLeafId}-${idx}`} type="button" onClick={() => jumpToLeaf(tr.sourceLeafId)}
-                  className="cure-wash rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper/75 px-2.5 py-2 text-left"
-                >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span className="truncate font-medium text-ink">{tr.sourceTitle}</span>
-                    {tr.section && (
-                      <span className="shrink-0 rounded bg-[var(--accent-seal-soft)] px-1.5 py-0.2 text-[12px] text-[var(--accent-seal)]">#{tr.section}</span>
-                    )}
-                  </div>
-                  <p className="mt-0.5 line-clamp-2 text-[12px] text-ink-secondary">{tr.snippet}</p>
-                </button>
-              ))}
-            </div>
-          </section>
-        )}
-
-        <section className="mt-4 border-t border-[var(--hairline)] pt-3.5">
-          <h3 className="cure-tabular mb-1.5 flex items-center gap-1 text-[12px] font-semibold tracking-wider text-ink-secondary uppercase">
-            <ArrowLeft size={11} />反向链接（{incoming.length}）
-          </h3>
-          {incoming.length === 0 ? (
-            <p className="text-[12px] text-ink-secondary">暂无其他卡片通过 [[{leaf.title}]] 引用此卡片。</p>
-          ) : (
-            <div className="flex flex-col gap-1.5">
-              {incoming.map((b, idx) => (
-                <button
-                  key={`${b.sourceLeafId}-${idx}`} type="button" onClick={() => jumpToLeaf(b.sourceLeafId)}
-                  className="cure-wash rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper/75 px-2.5 py-2 text-left"
-                >
-                  <div className="truncate font-medium text-ink">{b.sourceTitle}</div>
-                  <p className="mt-0.5 line-clamp-2 text-[12px] text-ink-secondary">{b.snippet}</p>
-                </button>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section className="mt-4 border-t border-[var(--hairline)] pt-3.5">
-          <h3 className="cure-tabular mb-1.5 flex items-center gap-1 text-[12px] font-semibold tracking-wider text-ink-secondary uppercase">
-            <Sparkles size={11} />潜在提及（{unlinkedMentions.length}）
-          </h3>
-          {unlinkedMentions.length === 0 ? (
-            <p className="text-[12px] text-ink-secondary">暂无未关联双链的同名提及。</p>
-          ) : (
-            <div className="flex flex-col gap-1.5">
-              {unlinkedMentions.map((m) => (
-                <div key={m.sourceLeafId} className="rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper/75 px-2.5 py-2">
-                  <div className="flex flex-wrap items-center justify-between gap-1.5">
-                    <button
-                      type="button" onClick={() => jumpToLeaf(m.sourceLeafId)}
-                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-medium text-ink hover:text-[var(--accent-indigo)]"
-                    >
-                      <span className="truncate">{m.sourceTitle}</span>
-                      <span className="cure-tabular shrink-0 rounded bg-sunken px-1.5 py-0.5 text-[12px] text-ink-secondary">
-                        {m.occurrenceCount} 处
-                      </span>
-                    </button>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <button
-                        type="button" title={`将首处提及转为 [[${leaf.title.trim()}]] 双链`}
-                        onClick={() => void handleLinkMention(m, false)}
-                        className="cure-wash inline-flex items-center gap-0.5 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-1.5 py-0.5 text-[12px] font-medium text-[var(--accent-seal)]"
-                      >
-                        <Link2 size={11} /><span>关联</span>
-                      </button>
-                      {m.occurrenceCount > 1 && (
-                        <button
-                          type="button" title={`将全部 ${m.occurrenceCount} 处提及转为 [[${leaf.title.trim()}]] 双链`}
-                          onClick={() => void handleLinkMention(m, true)}
-                          className="cure-wash rounded-[var(--radius-xs)] bg-[var(--accent-seal-soft)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--accent-seal)]"
-                        >
-                          全部关联
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <p className="mt-1 line-clamp-2 text-[12px] text-ink-secondary">{m.snippet}</p>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section className="mt-4 border-t border-[var(--hairline)] pt-3.5">
-          <h3 className="cure-tabular mb-1.5 flex items-center gap-1 text-[12px] font-semibold tracking-wider text-ink-secondary uppercase">
-            <ArrowRight size={11} />正向链接（{outgoing.length}）
-          </h3>
-          {outgoing.length === 0 ? (
-            <p className="text-[12px] text-ink-secondary">在正文输入 [[卡片标题]] 即可建立双向链接。</p>
-          ) : (
-            <div className="flex flex-col gap-1">
-              {outgoing.map((o) =>
-                o.resolvedLeafId ? (
-                  <button
-                    key={o.target} type="button" onClick={() => jumpToLeaf(o.resolvedLeafId!)}
-                    className="cure-wash flex items-center justify-between gap-2 rounded-[var(--radius-xs)] px-2 py-1 text-left text-[var(--accent-indigo)]"
-                  >
-                    <span className="truncate">[[{o.alias ?? o.target}]]</span>
-                    <ArrowRight size={11} className="shrink-0" />
-                  </button>
-                ) : (
-                  <button
-                    key={o.target} type="button"
-                    onClick={() => { const created = createStandaloneLeaf({ title: o.target }); toast.success(`已创建卡片「${created.title}」`); }}
-                    className="cure-wash flex items-center justify-between gap-2 rounded-[var(--radius-xs)] border border-dashed border-[var(--hairline-strong)] px-2 py-1 text-left text-ink-secondary"
-                  >
-                    <span className="truncate">[[{o.target}]]</span>
-                    <span className="shrink-0 text-[12px] text-[var(--accent-seal)]">+ 创建</span>
-                  </button>
-                )
-              )}
-            </div>
-          )}
-        </section>
+        <LeafInspectorRelations
+          leaf={leaf}
+          incomingTransclusions={incomingTransclusions}
+          incoming={incoming}
+          unlinkedMentions={unlinkedMentions}
+          outgoing={outgoing}
+          onJumpToLeaf={jumpToLeaf}
+          onLinkMention={handleLinkMention}
+          onCreateStandaloneTarget={(title) => createStandaloneLeaf({ title })}
+        />
 
         <LeafHistoryPanel leaf={leaf} />
       </div>

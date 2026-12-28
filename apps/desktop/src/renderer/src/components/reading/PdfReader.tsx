@@ -389,7 +389,7 @@ export default function PdfReader({
         <div ref={scrollRef} className="flex-1 overflow-auto px-6 py-6" onScroll={() => { if (pendingSelection) setPendingSelection(null); }}>
           {loading && (
             <div className="flex h-64 flex-col items-center justify-center gap-2 text-ink-muted">
-              <Loader2 size={20} className="animate-spin" />
+              <Loader2 size={20} strokeWidth={1.65} className="animate-spin" />
               <span className="text-[13px]">正在加载 PDF…</span>
             </div>
           )}
@@ -400,7 +400,7 @@ export default function PdfReader({
               className="mx-auto mt-14 max-w-md rounded-[var(--radius-lg)] border border-[var(--hairline-strong)] bg-paper p-6 text-center shadow-sm"
             >
               <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-[var(--accent-seal-soft)] text-[var(--accent-seal)]">
-                <CloudDownload size={20} />
+                <CloudDownload size={20} strokeWidth={1.65} />
               </div>
               <h3 className="mt-3 text-[15px] font-semibold text-ink">该 PDF 附件尚未下载到本机，点击立即同步拉取附件</h3>
               <p className="mt-2 text-[13px] leading-relaxed text-ink-secondary">
@@ -414,7 +414,7 @@ export default function PdfReader({
                     type="button" disabled={syncPullBusy} onClick={() => void handleSyncPullAttachment()}
                     className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-seal)] px-4 py-2 text-[13px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)] disabled:opacity-50"
                   >
-                    {syncPullBusy ? <Loader2 size={14} className="animate-spin" /> : <CloudDownload size={14} />}
+                    {syncPullBusy ? <Loader2 size={14} strokeWidth={1.65} className="animate-spin" /> : <CloudDownload size={14} strokeWidth={1.65} />}
                     {syncPullBusy ? '正在同步拉取附件…' : '立即同步拉取附件'}
                   </button>
                 ) : (
@@ -422,14 +422,14 @@ export default function PdfReader({
                     type="button" onClick={() => useUiStore.getState().setSettingsOpen(true)}
                     className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-seal)] px-4 py-2 text-[13px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)]"
                   >
-                    <Settings size={14} />打开同步设置
+                    <Settings size={14} strokeWidth={1.65} />打开同步设置
                   </button>
                 )}
                 <button
                   type="button" disabled={syncPullBusy} onClick={() => setReloadNonce((n) => n + 1)}
                   className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--hairline-strong)] bg-paper px-3.5 py-2 text-[13px] font-medium text-ink disabled:opacity-50"
                 >
-                  <RefreshCw size={13.5} />重试加载
+                  <RefreshCw size={13.5} strokeWidth={1.65} />重试加载
                 </button>
               </div>
             </div>
@@ -442,7 +442,7 @@ export default function PdfReader({
                 type="button" onClick={() => setReloadNonce((n) => n + 1)}
                 className="cure-wash mt-4 inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--hairline-strong)] bg-paper px-3.5 py-1.5 text-[12.5px] font-medium text-ink"
               >
-                <RefreshCw size={13} />重试加载
+                <RefreshCw size={13} strokeWidth={1.65} />重试加载
               </button>
             </div>
           )}

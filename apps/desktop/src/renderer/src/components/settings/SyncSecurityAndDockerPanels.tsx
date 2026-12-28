@@ -81,15 +81,15 @@ export function ConnectedE2eeAccordion({ activeE2ee }: { activeE2ee?: SyncE2eeCo
         className="flex w-full items-center justify-between px-3 py-1.5 text-[12px] text-ink-secondary hover:text-ink"
       >
         <span className="inline-flex items-center gap-1.5">
-          <Lock size={12} />
+          <Lock size={12} strokeWidth={1.65} />
           端到端加密与密钥轮换
           {prevEpochs.length > 0 && (
-            <span className="rounded bg-[var(--accent-seal-soft)] px-1.5 py-0.5 text-[12px] text-[var(--accent-seal)]">
+            <span className="cure-tabular rounded bg-[var(--accent-seal-soft)] px-1.5 py-0.5 text-[12px] text-[var(--accent-seal)]">
               保留 {prevEpochs.length} 代旧密钥
             </span>
           )}
         </span>
-        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        {open ? <ChevronDown size={13} strokeWidth={1.65} /> : <ChevronRight size={13} strokeWidth={1.65} />}
       </button>
       {open && (
         <div className="flex flex-col gap-2 border-t border-[var(--hairline)] px-3 py-2.5 text-[12px]">
@@ -120,14 +120,14 @@ export function ConnectedE2eeAccordion({ activeE2ee }: { activeE2ee?: SyncE2eeCo
               className="cure-wash shrink-0 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] p-1.5 text-ink-secondary"
               title="复制盐值"
             >
-              <Copy size={12} />
+              <Copy size={12} strokeWidth={1.65} />
             </button>
           </div>
 
           {isE2eeActive && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-xs)] bg-sunken/70 px-2.5 py-1.5 text-[12px] text-ink-secondary">
               <span className="inline-flex items-center gap-1.5 font-mono">
-                <KeyRound size={12} />
+                <KeyRound size={12} strokeWidth={1.65} />
                 主密钥 {activeE2ee?.keyId}
                 {prevEpochs.length > 0
                   ? ` · 历史密钥 ${prevEpochs.map((e) => e.keyId.slice(0, 8)).join(', ')}`
@@ -139,7 +139,7 @@ export function ConnectedE2eeAccordion({ activeE2ee }: { activeE2ee?: SyncE2eeCo
                   onClick={() => setAddingOld((v) => !v)}
                   className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2 py-0.5 text-[12px] text-ink"
                 >
-                  <Plus size={11.5} />
+                  <Plus size={11.5} strokeWidth={1.65} />
                   {addingOld ? '收起' : '补充旧口令'}
                 </button>
                 {prevEpochs.length > 0 && (
@@ -149,7 +149,7 @@ export function ConnectedE2eeAccordion({ activeE2ee }: { activeE2ee?: SyncE2eeCo
                     onClick={() => void handleSave(true, { clearPrev: true })}
                     className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2 py-0.5 text-[12px] text-ink-secondary hover:text-[var(--sem-danger)]"
                   >
-                    <Trash2 size={11.5} />
+                    <Trash2 size={11.5} strokeWidth={1.65} />
                     清空历史
                   </button>
                 )}
@@ -191,7 +191,7 @@ export function ConnectedE2eeAccordion({ activeE2ee }: { activeE2ee?: SyncE2eeCo
                 onClick={() => void handleSave(false)}
                 className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] px-2.5 py-1 text-[12px] text-ink-secondary disabled:opacity-50"
               >
-                <ShieldOff size={12} />
+                <ShieldOff size={12} strokeWidth={1.65} />
                 切回明文
               </button>
             )}
@@ -240,11 +240,11 @@ export function PreConnectE2eeFields({
             }}
             className="accent-[var(--accent-seal)]"
           />
-          <Lock size={12} />
+          <Lock size={12} strokeWidth={1.65} />
           启用端到端加密（可选，默认明文）
         </span>
         {enabled && previousEpochs && previousEpochs.length > 0 && (
-          <span className="rounded bg-[var(--accent-seal-soft)] px-1.5 py-0.5 text-[12px] text-[var(--accent-seal)]">
+          <span className="cure-tabular rounded bg-[var(--accent-seal-soft)] px-1.5 py-0.5 text-[12px] text-[var(--accent-seal)]">
             已附带 {previousEpochs.length} 代历史密钥
           </span>
         )}
@@ -281,7 +281,7 @@ export function PreConnectE2eeFields({
               className="cure-wash shrink-0 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] p-1.5 text-ink-secondary"
               title="复制盐值"
             >
-              <Copy size={12} />
+              <Copy size={12} strokeWidth={1.65} />
             </button>
           </div>
         </div>
@@ -316,10 +316,10 @@ export function SelfHostDockerComposeAccordion() {
         className="flex w-full items-center justify-between px-3 py-1.5 text-[12px] font-medium text-ink-secondary hover:text-ink"
       >
         <span className="inline-flex items-center gap-1.5">
-          <Server size={12.5} />
+          <Server size={12.5} strokeWidth={1.65} />
           一键生成服务端 Docker 部署配置
         </span>
-        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        {open ? <ChevronDown size={13} strokeWidth={1.65} /> : <ChevronRight size={13} strokeWidth={1.65} />}
       </button>
       {open && (
         <div className="flex flex-col gap-2 border-t border-[var(--hairline)] px-3 py-2.5 text-[12px]">
@@ -360,7 +360,7 @@ export function SelfHostDockerComposeAccordion() {
               onClick={() => void copyToClipboard(yamlText, 'docker-compose.yml 配置')}
               className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1 text-[12px] font-medium text-ink"
             >
-              <Copy size={12} />
+              <Copy size={12} strokeWidth={1.65} />
               复制 docker-compose.yml
             </button>
           </div>

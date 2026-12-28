@@ -155,9 +155,9 @@ export function DaybookExtractBar({
           e.preventDefault();
         }}
         onClick={handleQuickExtract}
-        className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline)] px-2 py-1 text-[12px] font-medium text-ink-secondary"
+        className="cure-wash inline-flex items-center gap-1 rounded-[4px] border border-[var(--hairline)] px-2 py-1 text-[12px] font-medium text-ink-secondary"
       >
-        <Scissors size={12.5} />
+        <Scissors size={12.5} strokeWidth={1.65} />
         <span>提取为白板卡片</span>
       </button>
 
@@ -165,7 +165,7 @@ export function DaybookExtractBar({
         <div
           role="dialog"
           aria-label="提取日记小节为白板卡片"
-          className="cure-elevated cure-pop-in absolute top-9 right-0 z-30 w-[336px] rounded-[var(--radius-md)] p-3 text-[12.5px] text-ink"
+          className="cure-elevated cure-pop-in absolute top-9 right-0 z-30 w-[336px] rounded-[16px] p-3 text-[12.5px] text-ink"
           style={{ boxShadow: 'var(--shadow-float)' }}
         >
           <div className="mb-2 flex items-center justify-between">
@@ -174,13 +174,13 @@ export function DaybookExtractBar({
               type="button"
               aria-label="关闭"
               onClick={() => setPickerOpen(false)}
-              className="cure-wash rounded-[var(--radius-xs)] p-1 text-ink-muted"
+              className="cure-wash rounded-[4px] p-1 text-ink-muted"
             >
-              <X size={13.5} />
+              <X size={13.5} strokeWidth={1.65} />
             </button>
           </div>
 
-          <div className="max-h-44 overflow-y-auto rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-shell/35 p-1">
+          <div className="max-h-44 overflow-y-auto rounded-[4px] border border-[var(--hairline)] bg-shell/35 p-1">
             {blocks.map((blk) => {
               const active = selectedBlock?.id === blk.id;
               return (
@@ -191,14 +191,14 @@ export function DaybookExtractBar({
                     setSelectedBlockId(blk.id);
                     setTitleDraft(blk.label);
                   }}
-                  className="flex w-full flex-col gap-0.5 rounded-[var(--radius-xs)] px-2.5 py-1.5 text-left transition-colors"
+                  className="flex w-full flex-col gap-0.5 rounded-[4px] px-2.5 py-1.5 text-left transition-colors"
                   style={{
                     backgroundColor: active ? 'var(--accent-seal-soft)' : undefined,
                     color: active ? 'var(--ink-primary)' : 'var(--ink-secondary)'
                   }}
                 >
                   <div className="flex items-center gap-1.5">
-                    <span className="shrink-0 rounded bg-sunken px-1.5 py-0.2 text-[12px] font-medium text-ink-muted">
+                    <span className="ui-protocol-badge text-ink-muted">
                       {blk.kind === 'section' ? `H${blk.headingLevel ?? 2}` : '段落'}
                     </span>
                     <span className="truncate font-medium">{blk.label}</span>
@@ -216,7 +216,7 @@ export function DaybookExtractBar({
               value={titleDraft}
               onChange={(e) => setTitleDraft(e.target.value)}
               placeholder="新白板卡片标题…"
-              className="h-7 flex-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2 text-[12.5px] text-ink focus-visible:border-[var(--accent-seal)] focus-visible:outline-none"
+              className="h-7 flex-1 rounded-[4px] border border-[var(--hairline-strong)] bg-paper px-2 text-[12.5px] text-ink focus-visible:border-[var(--accent-seal)] focus-visible:outline-none"
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                   e.preventDefault();
@@ -227,10 +227,10 @@ export function DaybookExtractBar({
             <button
               type="button"
               onClick={() => void handleExtractChosenBlock()}
-              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-[var(--radius-xs)] bg-[var(--accent-seal)] px-2.5 text-[12px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)]"
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-[4px] bg-[var(--accent-seal)] px-2.5 text-[12px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)]"
             >
               <span>提取并留链</span>
-              <ArrowUpRight size={12.5} />
+              <ArrowUpRight size={12.5} strokeWidth={1.65} />
             </button>
           </div>
         </div>

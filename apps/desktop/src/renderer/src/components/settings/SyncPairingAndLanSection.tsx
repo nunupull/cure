@@ -73,7 +73,7 @@ export function SyncPairingQrBox({
     <div className="flex flex-col gap-2.5 rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper p-3 text-[12px]">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 font-medium text-ink">
-          <QrCode size={13} className="text-[var(--accent-seal)]" />
+          <QrCode size={13} strokeWidth={1.65} className="text-[var(--accent-seal)]" />
           手机扫码或粘贴配对码一步接入
         </span>
         {canIncludeSecrets && (
@@ -110,9 +110,9 @@ export function SyncPairingQrBox({
             className="cure-wash inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-3 py-1.5 text-[12px] font-medium text-ink"
           >
             {copied ? (
-              <Check size={13} style={{ color: 'var(--sem-success)' }} />
+              <Check size={13} strokeWidth={1.65} style={{ color: 'var(--sem-success)' }} />
             ) : (
-              <Copy size={13} />
+              <Copy size={13} strokeWidth={1.65} />
             )}
             复制 cure-sync:// 配对码
           </button>
@@ -142,7 +142,7 @@ export function ImportPairingCodeBar({
 
   return (
     <div className="flex items-center gap-1.5 rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper px-2.5 py-1.5">
-      <ClipboardPaste size={13.5} className="shrink-0 text-ink-muted" />
+      <ClipboardPaste size={13.5} strokeWidth={1.65} className="shrink-0 text-ink-muted" />
       <input
         value={rawCode}
         onChange={(e) => setRawCode(e.target.value)}
@@ -236,14 +236,14 @@ export function LanMobileBridgeSection({ open }: { open: boolean }) {
   return (
     <section>
       <h3 className="mb-2 flex items-center gap-1.5 text-[12px] font-semibold tracking-wider text-ink-muted uppercase">
-        <Smartphone size={13.5} />
+        <Smartphone size={13.5} strokeWidth={1.65} />
         局域网手机扫码直连（同一 Wi-Fi 免服务器）
       </h3>
       <div className="rounded-[var(--radius-md)] bg-sunken/70 p-3 text-[12.5px]">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <span
-              className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] font-medium"
+              className="cure-tabular inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] font-medium"
               style={{
                 backgroundColor: info?.running
                   ? info.connectedClients > 0
@@ -257,7 +257,7 @@ export function LanMobileBridgeSection({ open }: { open: boolean }) {
                   : 'var(--sem-danger)'
               }}
             >
-              <Wifi size={11.5} />
+              <Wifi size={11.5} strokeWidth={1.65} />
               {!info
                 ? '检测中…'
                 : !info.running
@@ -275,7 +275,7 @@ export function LanMobileBridgeSection({ open }: { open: boolean }) {
                 onClick={() => setQrExpanded((v) => !v)}
                 className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1 text-[12px] font-medium text-ink"
               >
-                <QrCode size={12.5} />
+                <QrCode size={12.5} strokeWidth={1.65} />
                 {qrExpanded ? '收起二维码' : '显示扫码二维码'}
               </button>
               <button
@@ -283,7 +283,7 @@ export function LanMobileBridgeSection({ open }: { open: boolean }) {
                 onClick={() => void copyLanPairingCode()}
                 className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1 text-[12px] text-ink"
               >
-                <Copy size={12} />
+                <Copy size={12} strokeWidth={1.65} />
                 复制配对码
               </button>
               <button
@@ -292,7 +292,7 @@ export function LanMobileBridgeSection({ open }: { open: boolean }) {
                 onClick={() => void handleRotate()}
                 className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper px-2 py-1 text-[12px] text-ink-secondary"
               >
-                <RefreshCw size={12} className={rotating ? 'animate-spin' : ''} />
+                <RefreshCw size={12} strokeWidth={1.65} className={rotating ? 'animate-spin' : ''} />
                 刷新令牌
               </button>
             </div>

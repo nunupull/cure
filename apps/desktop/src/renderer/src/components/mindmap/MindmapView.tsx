@@ -294,7 +294,7 @@ export function MindmapView({ deskId }: { deskId: string }) {
               }}
             >
               {node.kind === 'folio' && (
-                <Folder size={13.5} className="shrink-0 text-ink-muted" strokeWidth={1.7} />
+                <Folder size={13.5} className="shrink-0 text-ink-muted" strokeWidth={1.65} />
               )}
               {isEditing ? (
                 <input
@@ -333,7 +333,7 @@ export function MindmapView({ deskId }: { deskId: string }) {
                   }}
                   className="cure-tabular absolute top-1/2 -right-3 flex h-5 min-w-5 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--hairline-strong)] bg-paper px-1 text-[12px] font-medium text-ink-secondary shadow-xs"
                 >
-                  {node.collapsed ? node.hiddenChildCount : <ChevronRight size={10} />}
+                  {node.collapsed ? node.hiddenChildCount : <ChevronRight size={11} strokeWidth={1.65} />}
                 </button>
               )}
             </div>
@@ -363,21 +363,19 @@ export function MindmapView({ deskId }: { deskId: string }) {
 
       <div
         data-mm-ui="true"
-        className="cure-elevated cure-no-print absolute top-3.5 left-3.5 flex items-center gap-1 rounded-[var(--radius-sm)] px-2 py-1 text-[12px] text-ink-secondary"
+        className="cure-elevated cure-no-print absolute top-3.5 left-3.5 flex items-center gap-1 rounded-[12px] p-1 text-[12px] text-ink-secondary"
         style={{ zIndex: 'var(--z-rail)' }}
       >
-        <span className="mr-1 px-1 text-[12px] font-medium text-ink-muted">
-          脑图（可拖拽重组层级，与白板实时同步）
-        </span>
+        <span className="px-2 text-[12px] font-semibold text-ink">脑图</span>
         <div className="h-3.5 w-px bg-[var(--hairline-strong)]" />
         <button
           type="button"
           disabled={!selectedNode}
           title="添加子节点 (Tab)"
           onClick={() => selectedNode && addChildOf(selectedNode)}
-          className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-2 py-1 disabled:opacity-40"
+          className="cure-wash inline-flex items-center gap-1 rounded-[8px] px-2 py-1 disabled:opacity-40"
         >
-          <GitBranchPlus size={13} />
+          <GitBranchPlus size={13} strokeWidth={1.65} />
           <span>子节点</span>
         </button>
         <button
@@ -385,9 +383,9 @@ export function MindmapView({ deskId }: { deskId: string }) {
           disabled={!selectedNode || selectedNode.kind === 'desk'}
           title="添加同级节点 (Enter)"
           onClick={() => selectedNode && addSiblingOf(selectedNode)}
-          className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-2 py-1 disabled:opacity-40"
+          className="cure-wash inline-flex items-center gap-1 rounded-[8px] px-2 py-1 disabled:opacity-40"
         >
-          <Plus size={13} />
+          <Plus size={13} strokeWidth={1.65} />
           <span>同级</span>
         </button>
         {selectedNode?.kind === 'placement' && (
@@ -402,21 +400,21 @@ export function MindmapView({ deskId }: { deskId: string }) {
                       cur === selectedNode.leafId ? null : selectedNode.leafId!
                     )
                   }
-                  className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-2 py-1"
+                  className="cure-wash inline-flex items-center gap-1 rounded-[8px] px-2 py-1"
                   style={{
                     backgroundColor:
                       proseLeafId === selectedNode.leafId ? 'var(--wash-hover)' : undefined,
                     color: proseLeafId === selectedNode.leafId ? 'var(--accent-seal)' : undefined
                   }}
                 >
-                  <FileText size={13} />
+                  <FileText size={13} strokeWidth={1.65} />
                   <span>编辑正文</span>
                 </button>
                 <button
                   type="button"
                   title="在脑图侧栏打开双向链接与卡片详情"
                   onClick={() => openInspectorInSitu(selectedNode.leafId!)}
-                  className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-2 py-1"
+                  className="cure-wash inline-flex items-center gap-1 rounded-[8px] px-2 py-1"
                   style={{
                     backgroundColor:
                       inspectorLeafId === selectedNode.leafId ? 'var(--wash-hover)' : undefined,
@@ -424,7 +422,7 @@ export function MindmapView({ deskId }: { deskId: string }) {
                       inspectorLeafId === selectedNode.leafId ? 'var(--accent-indigo)' : undefined
                   }}
                 >
-                  <Link2 size={13} />
+                  <Link2 size={13} strokeWidth={1.65} />
                   <span>双链详情</span>
                 </button>
               </>
@@ -437,9 +435,9 @@ export function MindmapView({ deskId }: { deskId: string }) {
                 selectSinglePlacement(selectedNode.entityId);
                 requestScrollToPlacement(selectedNode.entityId);
               }}
-              className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-2 py-1"
+              className="cure-wash inline-flex items-center gap-1 rounded-[8px] px-2 py-1"
             >
-              <Compass size={13} />
+              <Compass size={13} strokeWidth={1.65} />
               <span>定位白板</span>
             </button>
           </>
@@ -450,9 +448,9 @@ export function MindmapView({ deskId }: { deskId: string }) {
             title="移除选中节点 (Delete)"
             aria-label="移除选中节点"
             onClick={() => deleteNode(selectedNode)}
-            className="cure-wash rounded-[var(--radius-xs)] p-1 text-ink-muted hover:text-[var(--sem-danger)]"
+            className="cure-wash rounded-[8px] p-1 text-ink-muted hover:text-[var(--sem-danger)]"
           >
-            <Trash2 size={13} />
+            <Trash2 size={13} strokeWidth={1.65} />
           </button>
         )}
       </div>
@@ -462,13 +460,13 @@ export function MindmapView({ deskId }: { deskId: string }) {
 
       <div
         data-mm-ui="true"
-        className="cure-elevated cure-no-print cure-tabular absolute right-3.5 bottom-3 flex items-center gap-0.5 rounded-[var(--radius-sm)] px-1 py-0.5 text-[12px] text-ink-secondary"
+        className="cure-elevated cure-no-print cure-tabular absolute right-3.5 bottom-3 flex items-center gap-0.5 rounded-[8px] p-[3px] text-[12px] text-ink-secondary"
         style={{ zIndex: 'var(--z-rail)' }}
       >
-        <button type="button" aria-label="全局居中" title="全局居中 (Shift+1)" onClick={fitView} className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]"><Maximize size={12} /></button>
-        <button type="button" aria-label="缩小" onClick={() => setCam((c) => ({ ...c, zoom: Math.max(0.2, c.zoom - 0.1) }))} className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]"><Minus size={12} /></button>
-        <button type="button" onClick={() => setCam((c) => ({ ...c, zoom: 1 }))} className="cure-wash min-w-[40px] rounded-[var(--radius-xs)] px-1 py-0.5 text-center">{Math.round(cam.zoom * 100)}%</button>
-        <button type="button" aria-label="放大" onClick={() => setCam((c) => ({ ...c, zoom: Math.min(2, c.zoom + 0.1) }))} className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]"><Plus size={12} /></button>
+        <button type="button" aria-label="全局居中" title="全局居中 (Shift+1)" onClick={fitView} className="cure-wash flex h-6 w-6 items-center justify-center rounded-[5px]"><Maximize size={12} strokeWidth={1.65} /></button>
+        <button type="button" aria-label="缩小" onClick={() => setCam((c) => ({ ...c, zoom: Math.max(0.2, c.zoom - 0.1) }))} className="cure-wash flex h-6 w-6 items-center justify-center rounded-[5px]"><Minus size={12} strokeWidth={1.65} /></button>
+        <button type="button" onClick={() => setCam((c) => ({ ...c, zoom: 1 }))} className="cure-wash min-w-[40px] rounded-[5px] px-1 py-0.5 text-center">{Math.round(cam.zoom * 100)}%</button>
+        <button type="button" aria-label="放大" onClick={() => setCam((c) => ({ ...c, zoom: Math.min(2, c.zoom + 0.1) }))} className="cure-wash flex h-6 w-6 items-center justify-center rounded-[5px]"><Plus size={12} strokeWidth={1.65} /></button>
       </div>
     </div>
   );

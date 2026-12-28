@@ -141,7 +141,7 @@ export function DaybookView() {
       <aside className="cure-no-print flex w-64 shrink-0 flex-col border-r border-[var(--hairline)] bg-shell/55 px-4 py-4 select-none">
         <div className="mb-3 flex items-center justify-between">
           <div className="flex items-center gap-1.5 text-[13.5px] font-semibold text-ink">
-            <CalendarDays size={15} strokeWidth={1.7} style={{ color: 'var(--accent-seal)' }} />
+            <CalendarDays size={15} strokeWidth={1.65} style={{ color: 'var(--accent-seal)' }} />
             <span className="cure-tabular">
               {cursorYear} 年 {cursorMonth + 1} 月
             </span>
@@ -151,17 +151,17 @@ export function DaybookView() {
               type="button"
               aria-label="上个月"
               onClick={() => shiftMonth(-1)}
-              className="cure-wash rounded-[var(--radius-xs)] p-1 text-ink-muted"
+              className="cure-wash rounded-[4px] p-1 text-ink-muted"
             >
-              <ChevronLeft size={14} />
+              <ChevronLeft size={14} strokeWidth={1.65} />
             </button>
             <button
               type="button"
               aria-label="下个月"
               onClick={() => shiftMonth(1)}
-              className="cure-wash rounded-[var(--radius-xs)] p-1 text-ink-muted"
+              className="cure-wash rounded-[4px] p-1 text-ink-muted"
             >
-              <ChevronRight size={14} />
+              <ChevronRight size={14} strokeWidth={1.65} />
             </button>
           </div>
         </div>
@@ -292,18 +292,18 @@ export function DaybookView() {
                   type="button"
                   title={sourceMode ? '切回富文本' : 'Markdown 源码'}
                   onClick={() => setSourceMode((v) => !v)}
-                  className="cure-wash rounded-[var(--radius-xs)] p-1.5 text-ink-muted"
+                  className="cure-wash rounded-[4px] p-1.5 text-ink-muted"
                   style={{ color: sourceMode ? 'var(--accent-seal)' : undefined }}
                 >
-                  <Code2 size={15} />
+                  <Code2 size={15} strokeWidth={1.65} />
                 </button>
                 <button
                   type="button"
                   title="查看反向链接与标签"
                   onClick={() => setInspectorLeafId(currentEntry.id)}
-                  className="cure-wash rounded-[var(--radius-xs)] p-1.5 text-ink-muted"
+                  className="cure-wash rounded-[4px] p-1.5 text-ink-muted"
                 >
-                  <Link2 size={15} />
+                  <Link2 size={15} strokeWidth={1.65} />
                 </button>
                 {activeDeskId && (
                   <button
@@ -318,9 +318,9 @@ export function DaybookView() {
                     onClick={() =>
                       handlePlaceLeafOnDesk(currentEntry.id, `${selectedIso} 日记`)
                     }
-                    className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline)] px-2 py-1 text-[12px] text-ink-secondary"
+                    className="cure-wash inline-flex items-center gap-1 rounded-[4px] border border-[var(--hairline)] px-2 py-1 text-[12px] text-ink-secondary"
                   >
-                    <Plus size={12.5} />
+                    <Plus size={12.5} strokeWidth={1.65} />
                     放入白板
                   </button>
                 )}
@@ -355,7 +355,7 @@ export function DaybookView() {
                 onClick={() => getOrCreateDaybookLeaf(selectedIso)}
                 className="mt-4 inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-seal)] px-4 py-1.5 text-[13px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)]"
               >
-                <FilePlus2 size={14} />
+                <FilePlus2 size={14} strokeWidth={1.65} />
                 {selectedIso === todayIso ? '开始写今日日记' : '新建该日日记'}
               </button>
             </div>
@@ -391,6 +391,7 @@ export function DaybookView() {
                     >
                       <GripVertical
                         size={13.5}
+                        strokeWidth={1.65}
                         className="shrink-0 text-ink-faint opacity-60 group-hover:opacity-100"
                       />
                       <button
@@ -427,18 +428,18 @@ export function DaybookView() {
                             onClick={() =>
                               handlePlaceLeafOnDesk(leaf.id, leaf.title || '未命名卡片')
                             }
-                            className="cure-wash rounded p-1 text-ink-muted opacity-0 transition-opacity group-hover:opacity-100"
+                            className="cure-wash rounded-[4px] p-1 text-ink-muted opacity-0 transition-opacity group-hover:opacity-100"
                           >
-                            <Plus size={13.5} />
+                            <Plus size={13.5} strokeWidth={1.65} />
                           </button>
                         )}
                         <button
                           type="button"
                           title="定位卡片"
                           onClick={() => jumpToLeaf(leaf.id)}
-                          className="cure-wash rounded p-1 text-ink-muted"
+                          className="cure-wash rounded-[4px] p-1 text-ink-muted"
                         >
-                          <Compass size={13.5} />
+                          <Compass size={13.5} strokeWidth={1.65} />
                         </button>
                       </div>
                     </div>

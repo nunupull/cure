@@ -29,6 +29,30 @@ interface LocalVaultStorageSectionProps {
   onCloseModal: () => void;
 }
 
+export function formatMiddleEllipsisPath(rawPath: string, maxChars = 40): string {
+  const trimmed = String(rawPath ?? '').trim();
+  if (!trimmed) return '';
+  const sep = trimmed.includes('\\') ? '\\' : '/';
+  const normalized = trimmed.replace(/[\\/]+/g, sep);
+  // Anonymize OS user home prefix (`C:\Users\<user>\...` or `/Users/<user>/...` or `/home/<user>/...`) into `~\` / `~/`
+  const homeCompressed = normalized
+    .replace(/^[A-Za-z]:\\Users\\[^\\]+\\/i, '~\\')
+    .replace(/^\/(?:Users|home)\/[^/]+\//, '~/');
+  if (homeCompressed.length <= maxChars) return homeCompressed;
+  const parts = homeCompressed.split(sep).filter(Boolean);
+  if (parts.length <= 2) {
+    const head = Math.max(8, Math.floor((maxChars - 1) * 0.45));
+    const tail = Math.max(8, maxChars - 1 - head);
+    return `${homeCompressed.slice(0, head)}…${homeCompressed.slice(-tail)}`;
+  }
+  const prefix = homeCompressed.startsWith(sep) ? `${sep}${parts[0]}` : parts[0]!;
+  const tailTwo = `${parts[parts.length - 2]}${sep}${parts[parts.length - 1]}`;
+  const candidate = `${prefix}${sep}…${sep}${tailTwo}`;
+  if (candidate.length <= maxChars) return candidate;
+  const tailOne = parts[parts.length - 1]!;
+  return `${prefix}${sep}…${sep}${tailOne}`.slice(0, maxChars);
+}
+
 export function LocalVaultStorageSection({
   open,
   activeDeskId,
@@ -229,14 +253,14 @@ export function LocalVaultStorageSection({
   return (
     <section>
       <h3 className="mb-2 flex items-center gap-1.5 text-[12px] font-semibold tracking-wider text-ink-muted uppercase">
-        <HardDrive size={13.5} />
+        <HardDrive size={13.5} strokeWidth={1.65} />
         本地存储与导入导出
       </h3>
-      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-xs)] bg-sunken/70 px-3 py-2 text-[12px]">
-        <span className="min-w-0 flex-1 truncate font-mono text-ink-secondary" title={vaultPath}>
-          {vaultPath}
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] bg-sunken/70 px-3 py-2 text-[12px]">
+        <span className="min-w-0 flex-1 font-mono text-ink-secondary" title={vaultPath}>
+          {formatMiddleEllipsisPath(vaultPath, 42)}
         </span>
-        <span className="cure-tabular shrink-0 rounded-full bg-paper px-2 py-0.5 text-ink-secondary">
+        <span className="cure-tabular shrink-0 rounded-full bg-paper px-2.5 py-0.5 text-ink-secondary">
           本机就绪附件 {attSummary.totalRequired - attSummary.missingLocal}/{attSummary.totalRequired} · 待发队列 {outboxCount}
         </span>
       </div>
@@ -262,7 +286,7 @@ export function LocalVaultStorageSection({
           onClick={() => void handleImportFile()}
           className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-3 py-1.5 text-[12.5px] font-medium text-ink"
         >
-          <Upload size={13.5} className="text-[var(--accent-seal)]" />
+          <Upload size={13.5} strokeWidth={1.65} className="text-[var(--accent-seal)]" />
           导入 .canvas / .md
         </button>
         {isElectronEnv && (
@@ -272,7 +296,7 @@ export function LocalVaultStorageSection({
             onClick={() => void handleImportMarkdownFolder()}
             className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-3 py-1.5 text-[12.5px] font-medium text-ink disabled:opacity-50"
           >
-            <FolderOpen size={13.5} className="text-[var(--accent-seal)]" />
+            <FolderOpen size={13.5} strokeWidth={1.65} className="text-[var(--accent-seal)]" />
             导入 Markdown 文件夹
           </button>
         )}
@@ -281,7 +305,7 @@ export function LocalVaultStorageSection({
           onClick={() => void handleExportMd()}
           className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-3 py-1.5 text-[12.5px] text-ink"
         >
-          <Download size={13.5} />
+          <Download size={13.5} strokeWidth={1.65} />
           导出笔记 Markdown
         </button>
         <button
@@ -289,7 +313,7 @@ export function LocalVaultStorageSection({
           onClick={() => void handleExportCanvas()}
           className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-3 py-1.5 text-[12.5px] text-ink"
         >
-          <Download size={13.5} />
+          <Download size={13.5} strokeWidth={1.65} />
           导出 JSON Canvas (.canvas)
         </button>
         <button
@@ -297,7 +321,7 @@ export function LocalVaultStorageSection({
           onClick={() => void handleExportVaultJson()}
           className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-3 py-1.5 text-[12.5px] text-ink"
         >
-          <Database size={13.5} />
+          <Database size={13.5} strokeWidth={1.65} />
           导出整库 JSON 备份
         </button>
         <button
@@ -305,7 +329,7 @@ export function LocalVaultStorageSection({
           onClick={() => void handleExportPdf()}
           className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-3 py-1.5 text-[12.5px] text-ink"
         >
-          <Download size={13.5} />
+          <Download size={13.5} strokeWidth={1.65} />
           打印 / 导出 PDF
         </button>
       </div>
@@ -327,14 +351,14 @@ export function LocalVaultStorageSection({
               type="button" disabled={gcBusy} onClick={() => void handleScanOrphanBlobs()}
               className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1 text-[12px] text-ink disabled:opacity-50"
             >
-              <RefreshCw size={12} className={gcBusy ? 'animate-spin' : ''} />预览可释放空间
+              <RefreshCw size={12} strokeWidth={1.65} className={gcBusy ? 'animate-spin' : ''} />预览可释放空间
             </button>
             {gcPreview && gcPreview.orphanCount > 0 && (
               <button
                 type="button" disabled={gcBusy} onClick={() => void handleCleanOrphanBlobs()}
                 className="inline-flex items-center gap-1 rounded-[var(--radius-xs)] bg-[var(--accent-seal)] px-2.5 py-1 text-[12px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)] disabled:opacity-50"
               >
-                <Trash2 size={12} />清理 {gcPreview.orphanCount} 份
+                <Trash2 size={12} strokeWidth={1.65} />清理 {gcPreview.orphanCount} 份
               </button>
             )}
           </div>
@@ -345,29 +369,21 @@ export function LocalVaultStorageSection({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 text-[12px] font-medium text-ink">
-              <FolderOpen size={13} className="text-ink-muted" />
-              本地文件夹同步（可选）
+              <FolderOpen size={13} strokeWidth={1.65} className="text-ink-muted" />
+              本地文件夹同步（.md / .canvas 双向同步）
             </div>
-            {!isElectronEnv ? (
-              <p className="mt-0.5 text-[12px] text-ink-muted">
-                仅桌面端支持与本地文件夹的 Markdown / .canvas 双向同步。
-              </p>
-            ) : mirrorStatus?.enabled ? (
+            {mirrorStatus?.enabled && (
               <div className="mt-0.5 space-y-0.5">
-                <div className="truncate font-mono text-[12px] text-ink-secondary" title={mirrorStatus.dir ?? ''}>
-                  {mirrorStatus.dir}
+                <div className="font-mono text-[12px] text-ink-secondary" title={mirrorStatus.dir ?? ''}>
+                  {formatMiddleEllipsisPath(mirrorStatus.dir ?? '', 44)}
                 </div>
-                <div className="cure-tabular text-[12px] text-ink-muted">
+                <div className="cure-tabular text-[12px] text-ink-secondary">
                   已同步 {mirrorStatus.leafCount} 张卡片 / {mirrorStatus.deskCount} 个白板
                   {mirrorStatus.lastSyncedAt
                     ? ` · ${new Date(mirrorStatus.lastSyncedAt).toLocaleTimeString()}`
                     : ''}
                 </div>
               </div>
-            ) : (
-              <p className="mt-0.5 text-[12px] text-ink-muted">
-                将卡片与白板实时同步为标准 .md 与 .canvas 文件；外部编辑会自动回写，且不改动目录中原有的其他文件。
-              </p>
             )}
           </div>
           {isElectronEnv && (
@@ -380,7 +396,7 @@ export function LocalVaultStorageSection({
                     onClick={() => void handleSyncMirrorNow()}
                     className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1 text-[12px] text-ink disabled:opacity-50"
                   >
-                    <RefreshCw size={12} className={mirrorBusy ? 'animate-spin' : ''} />
+                    <RefreshCw size={12} strokeWidth={1.65} className={mirrorBusy ? 'animate-spin' : ''} />
                     立即同步
                   </button>
                   <button
@@ -399,7 +415,7 @@ export function LocalVaultStorageSection({
                   onClick={() => void handlePickMirror()}
                   className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1 text-[12px] text-ink disabled:opacity-50"
                 >
-                  <FolderOpen size={12} />
+                  <FolderOpen size={12} strokeWidth={1.65} />
                   选择同步文件夹
                 </button>
               )}

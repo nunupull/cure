@@ -33,6 +33,7 @@ export function GraphView({ deskId }: { deskId: string }) {
   const placeExistingLeafOnDesk = useVaultStore((s) => s.placeExistingLeafOnDesk);
 
   const theme = useUiStore((s) => s.theme);
+  const paperStock = useUiStore((s) => s.paperStock);
   const openDesk = useUiStore((s) => s.openDesk);
   const setViewMode = useUiStore((s) => s.setViewMode);
   const openSource = useUiStore((s) => s.openSource);
@@ -152,7 +153,7 @@ export function GraphView({ deskId }: { deskId: string }) {
     [cam, graph.nodes]
   );
 
-  useGraphCanvasRenderer({ hostRef, canvasRef, graph, nodeById, cam, selectedNodeId, hoveredNodeId, theme });
+  useGraphCanvasRenderer({ hostRef, canvasRef, graph, nodeById, cam, selectedNodeId, hoveredNodeId, theme, paperStock });
 
   const activateNodeJump = (node: KnowledgeGraphNode): void => {
     if (node.kind === 'leaf') {
@@ -282,20 +283,24 @@ export function GraphView({ deskId }: { deskId: string }) {
 
         <div
           data-graph-ui="true"
-          className="cure-elevated cure-no-print absolute top-3.5 left-3.5 right-3.5 flex max-w-fit flex-wrap items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[12px] text-ink-secondary"
+          className="cure-elevated cure-no-print absolute top-3.5 left-3.5 right-3.5 flex max-w-fit flex-wrap items-center gap-1.5 rounded-[12px] p-1.5 text-[12px] text-ink-secondary"
           style={{ zIndex: 'var(--z-rail)' }}
         >
-          <div className="flex items-center rounded-[var(--radius-xs)] bg-sunken p-0.5">
+          <div className="flex items-center rounded-[8px] bg-sunken p-[3px]">
             {(['global', 'local'] as const).map((sc) => (
               <button
                 key={sc}
                 type="button"
                 aria-pressed={scope === sc}
                 onClick={() => setScope(sc)}
-                className="rounded-[3px] px-2 py-0.5 text-[12px] font-medium"
+                className="rounded-[5px] px-2.5 py-0.5 text-[12px] font-medium transition-colors"
                 style={{
                   backgroundColor: scope === sc ? 'var(--surface-paper)' : 'transparent',
-                  color: scope === sc ? 'var(--ink-primary)' : 'var(--ink-muted)'
+                  color: scope === sc ? 'var(--ink-primary)' : 'var(--ink-muted)',
+                  boxShadow:
+                    scope === sc
+                      ? '0 1px 2px color-mix(in oklch, var(--shadow-base) 14%, transparent)'
+                      : undefined
                 }}
               >
                 {sc === 'global' ? '全局图谱' : '局部 2 跳'}
@@ -322,13 +327,13 @@ export function GraphView({ deskId }: { deskId: string }) {
           </div>
 
           <div className="relative flex items-center">
-            <Search size={12.5} className="pointer-events-none absolute left-2 text-ink-faint" />
+            <Search size={12.5} strokeWidth={1.65} className="pointer-events-none absolute left-2 text-ink-faint" />
             <input
               aria-label="筛选图谱节点"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="筛选节点…"
-              className="h-6 w-28 rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper pr-2 pl-6 text-[12px] text-ink placeholder:text-ink-faint focus-visible:border-[var(--accent-seal)] focus-visible:outline-none"
+              className="h-6 w-28 rounded-[6px] border border-[var(--hairline)] bg-paper pr-2 pl-6 text-[12px] text-ink placeholder:text-ink-faint focus-visible:border-[var(--accent-seal)] focus-visible:outline-none"
             />
           </div>
 
@@ -337,13 +342,13 @@ export function GraphView({ deskId }: { deskId: string }) {
             aria-pressed={splitDesk}
             title="与当前白板左右分屏（可直接把图谱节点拖入白板）"
             onClick={() => setSplitDesk((v) => !v)}
-            className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline)] px-2 py-0.5 text-[12px] font-medium"
+            className="cure-wash inline-flex items-center gap-1 rounded-[6px] border border-[var(--hairline)] px-2 py-0.5 text-[12px] font-medium"
             style={{
               backgroundColor: splitDesk ? 'var(--accent-seal-soft)' : undefined,
               color: splitDesk ? 'var(--accent-seal)' : undefined
             }}
           >
-            <Columns2 size={12.5} />
+            <Columns2 size={12.5} strokeWidth={1.65} />
             <span>分屏白板</span>
           </button>
 
@@ -353,16 +358,16 @@ export function GraphView({ deskId }: { deskId: string }) {
               aria-label="导出知识图谱"
               aria-expanded={exportMenuOpen}
               onClick={() => setExportMenuOpen((v) => !v)}
-              className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline)] px-2 py-0.5 text-[12px] font-medium text-ink-secondary"
+              className="cure-wash inline-flex items-center gap-1 rounded-[6px] border border-[var(--hairline)] px-2 py-0.5 text-[12px] font-medium text-ink-secondary"
             >
-              <Download size={12.5} />
+              <Download size={12.5} strokeWidth={1.65} />
               <span>导出</span>
             </button>
             {exportMenuOpen && (
               <div
                 role="menu"
                 aria-label="导出当前知识图谱"
-                className="cure-elevated cure-pop-in absolute top-full right-0 mt-1.5 w-44 rounded-[var(--radius-sm)] p-1 text-[12px] shadow-lg"
+                className="cure-elevated cure-pop-in absolute top-full right-0 mt-1.5 w-48 rounded-[12px] p-1 text-[12px] shadow-lg"
                 style={{ zIndex: 'var(--z-popover)' }}
               >
                 <button
@@ -375,10 +380,10 @@ export function GraphView({ deskId }: { deskId: string }) {
                       isDark: isDarkTheme
                     });
                   }}
-                  className="cure-wash flex w-full items-center justify-between rounded-[var(--radius-xs)] px-2 py-1.5 text-left text-ink"
+                  className="cure-wash flex w-full items-center justify-between rounded-[8px] px-2.5 py-1.5 text-left text-ink"
                 >
                   <span>导出矢量图</span>
-                  <span className="font-mono text-[12px] text-ink-muted">.svg</span>
+                  <span className="ui-protocol-badge text-ink-muted">.svg</span>
                 </button>
                 <button
                   type="button"
@@ -390,10 +395,10 @@ export function GraphView({ deskId }: { deskId: string }) {
                       isDark: isDarkTheme
                     });
                   }}
-                  className="cure-wash flex w-full items-center justify-between rounded-[var(--radius-xs)] px-2 py-1.5 text-left text-ink"
+                  className="cure-wash flex w-full items-center justify-between rounded-[8px] px-2.5 py-1.5 text-left text-ink"
                 >
                   <span>导出 2x 图片</span>
-                  <span className="font-mono text-[12px] text-ink-muted">.png</span>
+                  <span className="ui-protocol-badge text-ink-muted">.png</span>
                 </button>
               </div>
             )}
@@ -410,10 +415,12 @@ export function GraphView({ deskId }: { deskId: string }) {
               e.dataTransfer.setData('text/plain', `[[${activeNode.label}]]`);
               e.dataTransfer.effectAllowed = 'copyMove';
             }}
-            className="cure-elevated absolute bottom-3 left-3.5 flex max-w-md items-center gap-2 rounded-[var(--radius-sm)] px-3 py-1.5 text-[12px]"
+            className="cure-elevated absolute bottom-3 left-3.5 flex max-w-md items-center gap-2 rounded-[12px] p-2 text-[12px]"
             style={{ zIndex: 'var(--z-rail)' }}
           >
-            {activeNode.kind === 'leaf' && <GripVertical size={13} className="shrink-0 cursor-grab text-ink-faint" />}
+            {activeNode.kind === 'leaf' && (
+              <GripVertical size={13} strokeWidth={1.65} className="shrink-0 cursor-grab text-ink-faint" />
+            )}
             <div className="min-w-0">
               <div className="truncate font-semibold text-ink">{activeNode.label}</div>
               <div className="cure-tabular truncate text-[12px] text-ink-muted">
@@ -424,32 +431,32 @@ export function GraphView({ deskId }: { deskId: string }) {
               <button
                 type="button"
                 onClick={() => placeActiveNodeOnDesk(activeNode.entityId, activeNode.label)}
-                className="cure-wash inline-flex shrink-0 items-center gap-0.5 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2 py-0.5 text-[12px] font-medium text-ink"
+                className="cure-wash inline-flex shrink-0 items-center gap-0.5 rounded-[4px] border border-[var(--hairline-strong)] bg-paper px-2 py-0.5 text-[12px] font-medium text-ink"
               >
-                <Plus size={11.5} />
+                <Plus size={11.5} strokeWidth={1.65} />
                 <span>放入白板</span>
               </button>
             )}
             <button
               type="button"
               onClick={() => activateNodeJump(activeNode)}
-              className="inline-flex shrink-0 items-center gap-0.5 rounded-[var(--radius-xs)] bg-[var(--accent-seal)] px-2 py-0.5 text-[12px] font-medium text-[var(--ink-on-seal)]"
+              className="inline-flex shrink-0 items-center gap-0.5 rounded-[4px] bg-[var(--accent-seal)] px-2 py-0.5 text-[12px] font-medium text-[var(--ink-on-seal)]"
             >
               <span>打开</span>
-              <ArrowUpRight size={12} />
+              <ArrowUpRight size={12} strokeWidth={1.65} />
             </button>
           </div>
         )}
 
         <div
           data-graph-ui="true"
-          className="cure-elevated cure-tabular absolute right-3.5 bottom-3 flex items-center gap-0.5 rounded-[var(--radius-sm)] px-1 py-0.5 text-[12px] text-ink-secondary"
+          className="cure-elevated cure-tabular absolute right-3.5 bottom-3 flex items-center gap-0.5 rounded-[8px] p-[3px] text-[12px] text-ink-secondary"
           style={{ zIndex: 'var(--z-rail)' }}
         >
-          <button type="button" aria-label="全局居中" onClick={fitGraph} className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]"><Maximize size={12} /></button>
-          <button type="button" aria-label="缩小图谱" onClick={() => setCam((c) => ({ ...c, zoom: Math.max(0.2, c.zoom - 0.15) }))} className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]"><Minus size={12} /></button>
-          <button type="button" aria-label="重置缩放为 100%" onClick={() => setCam((c) => ({ ...c, zoom: 1 }))} className="cure-wash min-w-[40px] rounded-[var(--radius-xs)] px-1 py-0.5 text-center">{Math.round(cam.zoom * 100)}%</button>
-          <button type="button" aria-label="放大图谱" onClick={() => setCam((c) => ({ ...c, zoom: Math.min(2.8, c.zoom + 0.15) }))} className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]"><Plus size={12} /></button>
+          <button type="button" aria-label="全局居中" onClick={fitGraph} className="cure-wash flex h-6 w-6 items-center justify-center rounded-[5px]"><Maximize size={12} strokeWidth={1.65} /></button>
+          <button type="button" aria-label="缩小图谱" onClick={() => setCam((c) => ({ ...c, zoom: Math.max(0.2, c.zoom - 0.15) }))} className="cure-wash flex h-6 w-6 items-center justify-center rounded-[5px]"><Minus size={12} strokeWidth={1.65} /></button>
+          <button type="button" aria-label="重置缩放为 100%" onClick={() => setCam((c) => ({ ...c, zoom: 1 }))} className="cure-wash min-w-[40px] rounded-[5px] px-1 py-0.5 text-center">{Math.round(cam.zoom * 100)}%</button>
+          <button type="button" aria-label="放大图谱" onClick={() => setCam((c) => ({ ...c, zoom: Math.min(2.8, c.zoom + 0.15) }))} className="cure-wash flex h-6 w-6 items-center justify-center rounded-[5px]"><Plus size={12} strokeWidth={1.65} /></button>
         </div>
       </div>
 

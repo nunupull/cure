@@ -192,7 +192,7 @@ export function ReadingHub() {
           style={{ zIndex: 'var(--z-popover)' }}
         >
           <div className="flex items-center gap-2 rounded-full bg-paper px-5 py-2.5 text-[13.5px] font-medium text-ink shadow-md">
-            <Upload size={16} className="text-[var(--accent-seal)]" />
+            <Upload size={16} strokeWidth={1.65} className="text-[var(--accent-seal)]" />
             松开以导入文档到书摘（PDF / Word / EPUB / PPT / Excel / CSV / HTML / Markdown / TXT）
           </div>
         </div>
@@ -210,7 +210,7 @@ export function ReadingHub() {
                   aria-label="导出 .bib 题录库" title="导出 .bib 题录库"
                   className="cure-wash inline-flex items-center gap-0.5 rounded-[var(--radius-xs)] px-1.5 py-0.5 text-[12px] text-ink-secondary hover:text-ink disabled:opacity-40"
                 >
-                  <Download size={12} /><span>导出 .bib</span>
+                  <Download size={12} strokeWidth={1.65} /><span>导出 .bib</span>
                 </button>
                 <button
                   type="button"
@@ -219,7 +219,7 @@ export function ReadingHub() {
                   onClick={() => setLeftRailOpen(false)}
                   className="cure-wash rounded-[var(--radius-xs)] p-0.5 text-ink-muted"
                 >
-                  <PanelLeftClose size={14} />
+                  <PanelLeftClose size={14} strokeWidth={1.65} />
                 </button>
               </div>
             </div>
@@ -228,30 +228,30 @@ export function ReadingHub() {
                 type="button" disabled={importingDoc} onClick={() => void handleImportDocument()}
                 className="cure-wash inline-flex items-center justify-center gap-1 rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper px-1 py-1.5 text-[12px] font-medium whitespace-nowrap text-ink disabled:opacity-50"
               >
-                {importingDoc ? <Loader2 size={12} className="shrink-0 animate-spin" /> : <FileUp size={12} className="shrink-0" />}
+                {importingDoc ? <Loader2 size={12} strokeWidth={1.65} className="shrink-0 animate-spin" /> : <FileUp size={12} strokeWidth={1.65} className="shrink-0" />}
                 <span>文档</span>
               </button>
               <button
                 type="button" onClick={() => void handleImportBibliography()} title="导入 BibTeX (.bib) 或 RIS (.ris) 文献题录"
                 className="cure-wash inline-flex items-center justify-center gap-1 rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper px-1 py-1.5 text-[12px] font-medium whitespace-nowrap text-ink"
               >
-                <BookOpen size={12} className="shrink-0" /><span>题录</span>
+                <BookOpen size={12} strokeWidth={1.65} className="shrink-0" /><span>题录</span>
               </button>
               <button
                 type="button" onClick={() => setClipModalOpen(true)}
                 className="cure-wash inline-flex items-center justify-center gap-1 rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper px-1 py-1.5 text-[12px] font-medium whitespace-nowrap text-ink"
               >
-                <Globe size={12} className="shrink-0" /><span>剪藏</span>
+                <Globe size={12} strokeWidth={1.65} className="shrink-0" /><span>剪藏</span>
               </button>
             </div>
-            <div className="flex items-center gap-1 rounded-[var(--radius-xs)] bg-sunken p-0.5 text-[12px]">
+            <div className="flex items-center gap-0.5 rounded-[var(--radius-sm)] bg-sunken p-[3px] text-[12px]">
               {(['all', 'pdf', 'doc', 'web'] as const).map((k) => (
                 <button
                   key={k}
                   type="button"
                   aria-pressed={kindFilter === k}
                   onClick={() => setKindFilter(k)}
-                  className="flex-1 rounded-[3px] py-0.5 font-medium"
+                  className="flex-1 rounded-[5px] py-0.5 font-medium"
                   style={{
                     backgroundColor: kindFilter === k ? 'var(--surface-paper)' : 'transparent',
                     color: kindFilter === k ? 'var(--ink-primary)' : 'var(--ink-muted)'
@@ -296,6 +296,7 @@ export function ReadingHub() {
                         <div className="flex items-center gap-1.5">
                           <SrcIcon
                             size={13}
+                            strokeWidth={1.65}
                             style={{ color: src.kind === 'pdf' ? 'var(--accent-seal)' : 'var(--accent-indigo)' }}
                             className="shrink-0"
                           />
@@ -316,9 +317,9 @@ export function ReadingHub() {
                         type="button"
                         aria-label={`删除 ${src.title}`}
                         onClick={() => { deleteSource(src.id); toast('已删除资料及其高亮'); }}
-                        className="rounded p-1 text-ink-muted opacity-0 hover:text-[var(--sem-danger)] group-hover:opacity-100"
+                        className="rounded-[var(--radius-xs)] p-1 text-ink-muted opacity-0 hover:text-[var(--sem-danger)] group-focus-within:opacity-100 group-hover:opacity-100"
                       >
-                        <Trash2 size={12} />
+                        <Trash2 size={12} strokeWidth={1.65} />
                       </button>
                     </div>
                   );
@@ -339,7 +340,7 @@ export function ReadingHub() {
             style={{ position: 'absolute', zIndex: 'var(--z-chrome)' }}
             className="cure-elevated bottom-4 left-3 inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-medium text-ink"
           >
-            <PanelLeftOpen size={13.5} />
+            <PanelLeftOpen size={13.5} strokeWidth={1.65} />
             资料列表
           </button>
         )}
@@ -350,16 +351,16 @@ export function ReadingHub() {
             title="展开高亮与摘录"
             onClick={() => setRightRailOpen(true)}
             style={{ position: 'absolute', zIndex: 'var(--z-chrome)' }}
-            className="cure-elevated bottom-4 right-3 inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-medium text-ink"
+            className="cure-elevated cure-tabular bottom-4 right-3 inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-medium text-ink"
           >
-            <PanelRightOpen size={13.5} />
+            <PanelRightOpen size={13.5} strokeWidth={1.65} />
             高亮（{activeAnnotations.length}）
           </button>
         )}
 
         {!activeSource ? (
           <div className="flex h-full flex-col items-center justify-center bg-canvas/45 px-8 text-center">
-            <BookOpen size={34} strokeWidth={1.3} className="text-ink-muted" />
+            <BookOpen size={34} strokeWidth={1.65} className="text-ink-muted" />
             <h2 className="mt-3 text-[17px] font-semibold text-ink">阅读与书摘</h2>
             <p className="mt-1.5 max-w-md text-[13px] leading-relaxed text-ink-secondary">
               支持 PDF（双栏智能划词、扫描件自动 OCR、区域框选）、Word（.docx）、EPUB、PowerPoint（.pptx）、Excel（.xlsx / .csv）、HTML、RTF、Markdown 与离线网页剪藏。所有高亮摘录均可一键加入白板并双向跳回。
@@ -371,21 +372,21 @@ export function ReadingHub() {
                 onClick={() => void handleImportDocument()}
                 className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-seal)] px-4 py-2 text-[13px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)] disabled:opacity-50"
               >
-                <FileUp size={14} />导入文档
+                <FileUp size={14} strokeWidth={1.65} />导入文档
               </button>
               <button
                 type="button"
                 onClick={() => void handleImportBibliography()}
                 className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--hairline-strong)] bg-paper px-4 py-2 text-[13px] font-medium text-ink"
               >
-                <BookOpen size={14} />导入题录
+                <BookOpen size={14} strokeWidth={1.65} />导入题录
               </button>
               <button
                 type="button"
                 onClick={() => setClipModalOpen(true)}
                 className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--hairline-strong)] bg-paper px-4 py-2 text-[13px] font-medium text-ink"
               >
-                <Globe size={14} />离线剪藏网页
+                <Globe size={14} strokeWidth={1.65} />离线剪藏网页
               </button>
             </div>
           </div>
@@ -393,7 +394,7 @@ export function ReadingHub() {
           <Suspense
             fallback={
               <div className="flex h-full items-center justify-center gap-2 text-ink-muted">
-                <Loader2 size={18} className="animate-spin" /><span className="text-[13px]">正在初始化 PDF 阅读器…</span>
+                <Loader2 size={18} strokeWidth={1.65} className="animate-spin" /><span className="text-[13px]">正在初始化 PDF 阅读器…</span>
               </div>
             }
           >

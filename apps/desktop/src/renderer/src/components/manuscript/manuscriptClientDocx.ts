@@ -93,8 +93,8 @@ function isDelimiterRow(line: string): boolean {
 
 function runPropsXml(s: RunStyle): string {
   const t: string[] = [];
-  if (s.math) t.push('<w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math" w:cs="Cambria Math"/><w:i/>');
-  else if (s.code) t.push('<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:cs="Consolas"/><w:shd w:val="clear" w:color="auto" w:fill="F1EFEA"/>');
+  if (s.math) t.push('<w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math" w:eastAsia="宋体" w:cs="Cambria Math"/><w:i/>');
+  else if (s.code) t.push('<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:eastAsia="Microsoft YaHei" w:cs="Consolas"/><w:shd w:val="clear" w:color="auto" w:fill="F1EFEA"/>');
   if (s.bold) t.push('<w:b/><w:bCs/>');
   if (s.italic && !s.math) t.push('<w:i/><w:iCs/>');
   if (s.strike) t.push('<w:strike/>');

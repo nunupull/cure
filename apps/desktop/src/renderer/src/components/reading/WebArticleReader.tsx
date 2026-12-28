@@ -254,12 +254,15 @@ export function WebArticleReader({
 
   return (
     <div className="cure-manuscript-scroll relative h-full w-full bg-paper">
-      <article className={`mx-auto w-full px-8 pt-10 pb-28 ${isWide ? 'max-w-[960px]' : 'max-w-[700px]'}`}>
+      <article
+        className="mx-auto w-full px-8 pt-10 pb-28"
+        style={{ maxWidth: isWide ? '960px' : 'calc(var(--measure) + 64px)' }}
+      >
         <header className="mb-8 border-b border-[var(--hairline)] pb-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink-muted">
-              {source.kind === 'web' ? <Globe size={13} /> : <FileText size={13} />}
-              <span className="rounded bg-sunken px-1.5 py-0.5 font-mono text-[12px] font-medium text-ink-secondary">
+            <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink-secondary">
+              {source.kind === 'web' ? <Globe size={13} strokeWidth={1.65} /> : <FileText size={13} strokeWidth={1.65} />}
+              <span className="ui-protocol-badge">
                 {badge}
               </span>
               <span>{source.siteName || (source.kind === 'web' ? '网页剪藏' : '本地文档')}</span>
@@ -273,7 +276,7 @@ export function WebArticleReader({
                   className="inline-flex items-center gap-0.5 text-[var(--accent-indigo)] hover:underline"
                 >
                   原网页
-                  <ExternalLink size={11} />
+                  <ExternalLink size={11} strokeWidth={1.65} />
                 </a>
               )}
             </div>
@@ -285,30 +288,27 @@ export function WebArticleReader({
                     onClick={() => void handleOpenOriginal()}
                     className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] px-2 py-0.5 text-ink-secondary"
                   >
-                    <ExternalLink size={11.5} />
+                    <ExternalLink size={11.5} strokeWidth={1.65} />
                     系统打开原文件
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() => void handleExportOriginal()}
-                  className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline)] px-2 py-0.5 text-ink-muted"
+                  className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline)] px-2 py-0.5 text-ink-secondary"
                 >
-                  <Download size={11.5} />
+                  <Download size={11.5} strokeWidth={1.65} />
                   导出原文件
                 </button>
               </div>
             )}
           </div>
           <h1
-            className="mt-2 text-[28px] leading-tight font-semibold tracking-tight text-ink"
-            style={{ fontFamily: 'var(--font-reading)' }}
+            className="mt-3 text-[28px] leading-tight font-semibold text-ink"
+            style={{ fontFamily: 'var(--font-heading)' }}
           >
             {source.title}
           </h1>
-          <p className="mt-2 text-[12px] text-ink-faint">
-            提示：拖动鼠标选中任意段落即可离线划线高亮，并在右侧一键加入白板作为旁注或正文卡片。
-          </p>
         </header>
 
         <div

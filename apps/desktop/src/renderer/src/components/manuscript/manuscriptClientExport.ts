@@ -272,7 +272,7 @@ function assemblePreparedMarkdown(
   return parts.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
 }
 
-function renderPreparedHtml(
+export function renderPreparedHtml(
   title: string, chapters: readonly PreparedClientChapter[],
   bibliography: readonly CompiledBibliographyEntry[], mediaMap: ReadonlyMap<string, ClientBlobMedia>
 ): string {
@@ -307,19 +307,22 @@ function renderPreparedHtml(
     ? `<section class="cure-section"><h2 class="cure-sec-heading">参考文献</h2>${bibliography.map((e) => `<p class="cure-bib-item">${escHtml(e.formattedText)}</p>`).join('')}</section>`
     : '';
   const cols = hasAsides ? 'minmax(0, 680px) 248px' : 'minmax(0, 680px)';
+  const monoStack = '"JetBrains Mono", "Cascadia Mono", Consolas, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei UI", monospace';
   return `<!DOCTYPE html>\n<html lang="zh-CN"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>${escHtml(title)}</title><style>
-    * { box-sizing: border-box; } html, body { margin: 0; background: #faf8f4; color: #24211e; font-family: "Newsreader", "Songti SC", Georgia, serif; font-size: 16px; line-height: 1.78; }
+    * { box-sizing: border-box; } html, body { margin: 0; background: #faf8f4; color: #24211e; font-family: "Newsreader", "Songti SC", "Noto Serif CJK SC", Georgia, serif; font-size: 16px; line-height: 1.78; }
     main { max-width: ${hasAsides ? '1020px' : '720px'}; margin: 0 auto; padding: 48px 28px 80px; }
-    h1 { font-size: 30px; margin: 0 0 32px; padding-bottom: 18px; border-bottom: 1px solid rgba(36,33,30,0.14); max-width: 680px; }
-    .cure-sec-heading { font-size: 22px; max-width: 680px; border-bottom: 1px solid rgba(36,33,30,0.13); padding-bottom: 8px; break-after: avoid; }
+    h1 { font-size: 30px; margin: 0 0 32px; padding-bottom: 18px; border-bottom: 1px solid rgba(36,33,30,0.14); max-width: 680px; text-wrap: balance; }
+    .cure-sec-heading { font-size: 22px; max-width: 680px; border-bottom: 1px solid rgba(36,33,30,0.13); padding-bottom: 8px; break-after: avoid; text-wrap: balance; }
+    :is(h1, h2, h3, h4):lang(en) { letter-spacing: -0.015em; }
     .cure-row { display: grid; grid-template-columns: ${cols}; gap: 36px; align-items: start; margin-bottom: 22px; }
-    table { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 14px; } th, td { border: 1px solid rgba(36,33,30,0.16); padding: 7px 11px; } th { background: #f1eee8; font-weight: 600; }
+    .cure-body-col { overflow-wrap: break-word; line-break: strict; }
+    table { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 14px; font-variant-numeric: tabular-nums; } th, td { border: 1px solid rgba(36,33,30,0.16); padding: 7px 11px; } th { background: #f1eee8; font-weight: 600; }
     blockquote { margin: 14px 0; padding: 10px 16px; border-left: 3px solid #a63a2b; background: rgba(166,58,43,0.05); font-size: 15px; }
-    code { font-family: Consolas, monospace; font-size: 13.5px; background: #f1eee8; padding: 2px 6px; border-radius: 4px; }
-    pre { padding: 14px; background: #f1eee8; border-radius: 6px; overflow-x: auto; font-size: 13px; } pre code { padding: 0; background: none; }
-    img { max-width: 100%; border-radius: 6px; } .cure-citation, .cure-aside-cit { margin-top: 6px; font-size: 12px; color: #335884; }
-    .cure-margin-col { display: flex; flex-direction: column; gap: 12px; font-size: 13px; } .cure-aside-card { padding: 10px 12px; border-left: 2.5px solid #a63a2b; background: #fff; border-radius: 4px; font-size: 13px; }
-    .cure-aside-label { font-size: 12px; font-weight: 600; color: #a63a2b; margin-bottom: 4px; } .cure-bib-item { max-width: 680px; margin: 0 0 10px; padding-left: 28px; text-indent: -28px; font-size: 14.5px; }
+    code { font-family: ${monoStack}; font-size: max(12px, 0.875em); line-height: 1; background: #f1eee8; padding: 2px 6px; border-radius: 4px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+    pre { font-family: ${monoStack}; padding: 14px; background: #f1eee8; border-radius: 8px; overflow-x: auto; font-size: 13px; } pre code { padding: 0; background: none; font-size: 13px; line-height: 1.6; }
+    img { max-width: 100%; border-radius: 8px; } .cure-citation, .cure-aside-cit { margin-top: 6px; font-size: 12px; font-variant-numeric: tabular-nums; color: #335884; }
+    .cure-margin-col { display: flex; flex-direction: column; gap: 12px; font-size: 13px; } .cure-aside-card { padding: 10px 12px; border-left: 2.5px solid #a63a2b; background: #fff; border-radius: 8px; font-size: 13px; }
+    .cure-aside-label { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; color: #a63a2b; margin-bottom: 4px; } .cure-bib-item { max-width: 680px; margin: 0 0 10px; padding-left: 28px; text-indent: -28px; font-size: 14.5px; font-variant-numeric: tabular-nums; }
     @media print { @page { size: A4; margin: 18mm 16mm; } html, body { background: #fff !important; font-size: 14px; } main { max-width: 100%; padding: 0; } }
   </style></head><body><main><h1>${escHtml(title)}</h1>${secHtml}${bibHtml}</main></body></html>`;
 }

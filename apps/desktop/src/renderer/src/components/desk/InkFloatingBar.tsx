@@ -34,7 +34,7 @@ export function InkFloatingBar({
         className="cure-wash rounded-full p-1"
         style={{ color: tool === 'ink' ? 'var(--accent-seal)' : undefined }}
       >
-        <PenTool size={13.5} />
+        <PenTool size={13.5} strokeWidth={1.65} />
       </button>
       <button
         type="button"
@@ -44,7 +44,7 @@ export function InkFloatingBar({
         className="cure-wash rounded-full p-1"
         style={{ color: tool === 'eraser' ? 'var(--accent-seal)' : undefined }}
       >
-        <Eraser size={13.5} />
+        <Eraser size={13.5} strokeWidth={1.65} />
       </button>
       <div className="h-3.5 w-px bg-[var(--hairline-strong)]" />
       <div className="flex items-center gap-1.5">
@@ -98,7 +98,7 @@ export function InkFloatingBar({
             onClick={() => clearDeskInk(deskId)}
             className="cure-wash rounded-full p-1 text-ink-muted hover:text-[var(--sem-danger)]"
           >
-            <Trash2 size={13} />
+            <Trash2 size={13} strokeWidth={1.65} />
           </button>
         </>
       )}

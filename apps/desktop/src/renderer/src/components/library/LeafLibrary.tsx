@@ -17,6 +17,7 @@ import {
   useSubDeskNavStore
 } from '../desk/subDeskActions';
 import { CURE_DRAG_LEAF_MIME } from '../desk/useDeskMediaDrop';
+import { SECTOR_STATUS_META, SectorStateRing } from '../ui/SectorStateRing';
 
 export function LeafLibrary() {
   const leaves = useVaultStore((s) => s.leaves);
@@ -125,7 +126,7 @@ export function LeafLibrary() {
           <div
             role="tablist"
             aria-label="卡片筛选"
-            className="flex items-center gap-1 rounded-[var(--radius-sm)] bg-sunken p-0.5"
+            className="flex items-center gap-1 rounded-[8px] bg-sunken p-[3px]"
           >
             {chips.map((chip) => {
               const active = mode === chip.id;
@@ -136,16 +137,16 @@ export function LeafLibrary() {
                   role="tab"
                   aria-selected={active}
                   onClick={() => setMode(chip.id)}
-                  className="inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 text-[12.5px] font-medium transition-colors"
+                  className="inline-flex items-center gap-1.5 rounded-[5px] px-2.5 py-1 text-[12.5px] font-medium transition-colors"
                   style={{
                     backgroundColor: active ? 'var(--surface-paper)' : 'transparent',
                     color: active ? 'var(--ink-primary)' : 'var(--ink-muted)',
-                    boxShadow: active ? '0 1px 2px oklch(0.18 0.01 72 / 0.12)' : undefined
+                    boxShadow: active ? '0 1px 2px color-mix(in oklch, var(--shadow-base) 14%, transparent)' : undefined
                   }}
                 >
                   <span>{chip.label}</span>
                   <span
-                    className="cure-tabular rounded-full px-1.5 py-0.2 text-[12px]"
+                    className="cure-tabular rounded-full px-1.5 py-0.5 text-[12px]"
                     style={{
                       backgroundColor: active ? 'var(--accent-seal-soft)' : 'var(--wash-subtle)',
                       color: active ? 'var(--accent-seal)' : 'var(--ink-muted)'
@@ -163,6 +164,7 @@ export function LeafLibrary() {
           <div className="relative w-64">
             <Search
               size={14.5}
+              strokeWidth={1.65}
               className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-ink-muted"
             />
             <input
@@ -170,7 +172,7 @@ export function LeafLibrary() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="搜索标题、正文或标签…"
-              className="w-full rounded-[var(--radius-sm)] bg-sunken py-1.5 pr-3 pl-8 text-[13px] text-ink placeholder:text-ink-faint"
+              className="w-full rounded-[8px] bg-sunken py-1.5 pr-3 pl-8 text-[13px] text-ink placeholder:text-ink-faint"
             />
           </div>
 
@@ -182,9 +184,9 @@ export function LeafLibrary() {
               setInspectorLeafId(created.id);
               toast.success('已新建未入板卡片');
             }}
-            className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1.5 text-[12.5px] font-medium text-ink"
+            className="cure-wash inline-flex items-center gap-1 rounded-[8px] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1.5 text-[12.5px] font-medium text-ink"
           >
-            <Plus size={13.5} />
+            <Plus size={13.5} strokeWidth={1.65} />
             <span>速记入库</span>
           </button>
         </div>
@@ -218,11 +220,18 @@ export function LeafLibrary() {
                 >
                   <div>
                     <div className="flex items-start justify-between gap-2">
-                      <h3 className="line-clamp-2 text-[14.5px] leading-snug font-semibold text-ink">
-                        {leaf.title || '未命名卡片'}
-                      </h3>
+                      <div className="flex min-w-0 items-start gap-2">
+                        <SectorStateRing
+                          status={leaf.status}
+                          label={SECTOR_STATUS_META[leaf.status].label}
+                          className="mt-1"
+                        />
+                        <h3 className="line-clamp-2 text-[14.5px] leading-snug font-semibold text-ink">
+                          {leaf.title || '未命名卡片'}
+                        </h3>
+                      </div>
                       {appearances.length === 0 && (
-                        <span className="shrink-0 rounded-[var(--radius-xs)] bg-[var(--accent-seal-soft)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--accent-seal)]">
+                        <span className="shrink-0 rounded-[4px] bg-[var(--accent-seal-soft)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--accent-seal)]">
                           未入板
                         </span>
                       )}
@@ -249,9 +258,9 @@ export function LeafLibrary() {
                               selectSinglePlacement(app.placementId);
                               requestScrollToPlacement(app.placementId);
                             }}
-                            className="cure-wash inline-flex max-w-[180px] items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-sunken/70 px-1.5 py-0.5 text-[12px] text-ink-secondary hover:border-[var(--accent-indigo)] hover:text-[var(--accent-indigo)]"
+                            className="cure-wash inline-flex max-w-[180px] items-center gap-1 rounded-[4px] border border-[var(--hairline)] bg-sunken/70 px-1.5 py-0.5 text-[12px] text-ink-secondary hover:border-[var(--accent-indigo)] hover:text-[var(--accent-indigo)]"
                           >
-                            <LayoutDashboard size={11.5} className="shrink-0" />
+                            <LayoutDashboard size={11.5} strokeWidth={1.65} className="shrink-0" />
                             <span className="truncate">
                               {app.deskTitle}
                               {app.folioTitle ? ` · ${app.folioTitle}` : ''}
@@ -266,10 +275,10 @@ export function LeafLibrary() {
                         <button
                           type="button"
                           title={`将同一张卡片放入「${activeDesk?.title ?? '当前白板'}」，内容实时同步`}
-                          className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2 py-1 font-medium text-ink hover:border-[var(--accent-seal)] hover:text-[var(--accent-seal)]"
+                          className="cure-wash inline-flex items-center gap-1 rounded-[4px] border border-[var(--hairline-strong)] bg-paper px-2 py-1 font-medium text-ink hover:border-[var(--accent-seal)] hover:text-[var(--accent-seal)]"
                           onClick={() => handlePlaceOnActiveDesk(leaf.id, leaf.title)}
                         >
-                          <Plus size={12} />
+                          <Plus size={12} strokeWidth={1.65} />
                           <span>放入当前白板</span>
                         </button>
                       ) : (
@@ -281,10 +290,10 @@ export function LeafLibrary() {
                           type="button"
                           title="查看所在白板与反向链接"
                           aria-label="查看所在白板与反向链接"
-                          className="cure-wash rounded-[var(--radius-xs)] p-1 text-ink-muted hover:text-ink"
+                          className="cure-wash rounded-[4px] p-1 text-ink-muted hover:text-ink"
                           onClick={() => setInspectorLeafId(leaf.id)}
                         >
-                          <Link2 size={13} />
+                          <Link2 size={13} strokeWidth={1.65} />
                         </button>
                         {confirmDeleteId === leaf.id ? (
                           <div className="inline-flex items-center gap-1">
@@ -305,14 +314,14 @@ export function LeafLibrary() {
                                     : undefined
                                 });
                               }}
-                              className="rounded-[var(--radius-xs)] bg-[var(--sem-danger)] px-2 py-0.5 text-[12px] font-medium text-white"
+                              className="rounded-[4px] bg-[var(--sem-danger)] px-2 py-0.5 text-[12px] font-medium text-white"
                             >
                               确认删除
                             </button>
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteId(null)}
-                              className="cure-wash rounded-[var(--radius-xs)] px-1.5 py-0.5 text-[12px] text-ink-muted"
+                              className="cure-wash rounded-[4px] px-1.5 py-0.5 text-[12px] text-ink-muted"
                             >
                               取消
                             </button>
@@ -322,10 +331,10 @@ export function LeafLibrary() {
                             type="button"
                             title="彻底删除卡片"
                             aria-label="彻底删除卡片"
-                            className="cure-wash rounded-[var(--radius-xs)] p-1 text-ink-muted hover:text-[var(--sem-danger)]"
+                            className="cure-wash rounded-[4px] p-1 text-ink-muted hover:text-[var(--sem-danger)]"
                             onClick={() => setConfirmDeleteId(leaf.id)}
                           >
-                            <Trash2 size={13} />
+                            <Trash2 size={13} strokeWidth={1.65} />
                           </button>
                         )}
                       </div>

@@ -226,12 +226,12 @@ export function DeskCanvas({ deskId }: { deskId: string }) {
           <div className="flex items-center gap-2 rounded-full bg-paper px-5 py-2.5 text-[13.5px] font-medium text-ink shadow-md">
             {dragOverlayKind === 'leaf' ? (
               <>
-                <Layers size={16} className="text-[var(--accent-indigo)]" />
+                <Layers size={16} strokeWidth={1.65} className="text-[var(--accent-indigo)]" />
                 松开即可将卡片放入当前白板（同一卡片跨白板实时同步）
               </>
             ) : (
               <>
-                <Upload size={16} className="text-[var(--accent-seal)]" />
+                <Upload size={16} strokeWidth={1.65} className="text-[var(--accent-seal)]" />
                 松开即可变成白板卡片（支持任意文件与链接）
               </>
             )}
@@ -430,34 +430,28 @@ export function DeskCanvas({ deskId }: { deskId: string }) {
       )}
 
       <div
-        className="cure-elevated cure-focus-fade cure-no-print cure-tabular absolute right-3.5 bottom-3 flex items-center gap-0.5 rounded-[var(--radius-sm)] px-1 py-0.5 text-[12px] text-ink-secondary opacity-80 transition-opacity hover:opacity-100"
+        className="cure-elevated cure-focus-fade cure-no-print cure-tabular absolute right-3.5 bottom-3 flex items-center gap-0.5 rounded-[8px] p-[3px] text-[12px] text-ink-secondary opacity-80 transition-opacity hover:opacity-100"
         style={{ zIndex: 'var(--z-rail)' }}
         onPointerDown={(e) => e.stopPropagation()}
       >
-        <button
-          type="button"
-          title="全局居中 (Shift+1)"
-          aria-label="全局居中"
-          className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]"
-          onClick={requestFitView}
-        >
-          <Maximize size={12} />
+        <button type="button" title="全局居中 (Shift+1)" aria-label="全局居中" className="cure-wash flex h-6 w-6 items-center justify-center rounded-[5px]" onClick={requestFitView}>
+          <Maximize size={12} strokeWidth={1.65} />
         </button>
         <div className="mx-0.5 h-3.5 w-px bg-[var(--hairline-strong)]" />
-        <button type="button" title="缩小" aria-label="缩小画布" className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]" onClick={() => stepZoom(-0.1)}>
-          <Minus size={12.5} />
+        <button type="button" title="缩小" aria-label="缩小画布" className="cure-wash flex h-6 w-6 items-center justify-center rounded-[5px]" onClick={() => stepZoom(-0.1)}>
+          <Minus size={12.5} strokeWidth={1.65} />
         </button>
         <button
           type="button"
           title="重置为 100%"
           aria-label="重置缩放为 100%"
-          className="cure-wash min-w-[42px] rounded-[var(--radius-xs)] px-1 py-0.5 text-center"
+          className="cure-wash min-w-[42px] rounded-[5px] px-1 py-0.5 text-center"
           onClick={() => animateCameraTo({ ...cameraStore.getState(), zoom: 1 }, 200)}
         >
           {Math.round(zoomUi * 100)}%
         </button>
-        <button type="button" title="放大" aria-label="放大画布" className="cure-wash flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)]" onClick={() => stepZoom(0.1)}>
-          <Plus size={12.5} />
+        <button type="button" title="放大" aria-label="放大画布" className="cure-wash flex h-6 w-6 items-center justify-center rounded-[5px]" onClick={() => stepZoom(0.1)}>
+          <Plus size={12.5} strokeWidth={1.65} />
         </button>
       </div>
     </div>

@@ -78,7 +78,7 @@ export function PdfReaderToolbar({
             color: outlineOpen ? 'var(--accent-seal)' : undefined
           }}
         >
-          <ListTree size={13.5} />
+          <ListTree size={13.5} strokeWidth={1.65} />
           <span>目录</span>
         </button>
         <div className="mx-0.5 h-3.5 w-px bg-[var(--hairline-strong)]" />
@@ -87,9 +87,9 @@ export function PdfReaderToolbar({
           aria-label="上一页"
           disabled={currentPage <= 1}
           onClick={() => onGoToPage(currentPage - 1)}
-          className="cure-wash shrink-0 rounded p-1 disabled:opacity-35"
+          className="cure-wash shrink-0 rounded-[var(--radius-xs)] p-1 disabled:opacity-35"
         >
-          <ChevronLeft size={14} />
+          <ChevronLeft size={14} strokeWidth={1.65} />
         </button>
         <form
           className="cure-tabular inline-flex items-center gap-1"
@@ -114,9 +114,9 @@ export function PdfReaderToolbar({
           aria-label="下一页"
           disabled={currentPage >= numPages}
           onClick={() => onGoToPage(currentPage + 1)}
-          className="cure-wash shrink-0 rounded p-1 disabled:opacity-35"
+          className="cure-wash shrink-0 rounded-[var(--radius-xs)] p-1 disabled:opacity-35"
         >
-          <ChevronRight size={14} />
+          <ChevronRight size={14} strokeWidth={1.65} />
         </button>
       </div>
 
@@ -132,7 +132,7 @@ export function PdfReaderToolbar({
             color: mode === 'text' ? 'var(--accent-seal)' : undefined
           }}
         >
-          <Highlighter size={13} />
+          <Highlighter size={13} strokeWidth={1.65} />
           <span>划词</span>
         </button>
         <button
@@ -146,7 +146,7 @@ export function PdfReaderToolbar({
             color: mode === 'area' ? 'var(--accent-seal)' : undefined
           }}
         >
-          <SquareDashedMousePointer size={13} />
+          <SquareDashedMousePointer size={13} strokeWidth={1.65} />
           <span>框选</span>
         </button>
         <div className="mx-1 h-3.5 w-px shrink-0 bg-[var(--hairline-strong)]" />
@@ -214,26 +214,26 @@ export function PdfReaderToolbar({
           type="button"
           aria-label="顺时针旋转 90 度"
           onClick={onRotate}
-          className="cure-wash rounded p-1"
+          className="cure-wash rounded-[var(--radius-xs)] p-1"
         >
-          <RotateCw size={13.5} />
+          <RotateCw size={13.5} strokeWidth={1.65} />
         </button>
         <button
           type="button"
           aria-label="缩小"
           onClick={() => onStepScale(-0.15)}
-          className="cure-wash rounded p-1"
+          className="cure-wash rounded-[var(--radius-xs)] p-1"
         >
-          <Minus size={13.5} />
+          <Minus size={13.5} strokeWidth={1.65} />
         </button>
-        <span className="min-w-[42px] text-center">{Math.round(scale * 100)}%</span>
+        <span className="cure-tabular min-w-[42px] text-center">{Math.round(scale * 100)}%</span>
         <button
           type="button"
           aria-label="放大"
           onClick={() => onStepScale(0.15)}
-          className="cure-wash rounded p-1"
+          className="cure-wash rounded-[var(--radius-xs)] p-1"
         >
-          <Plus size={13.5} />
+          <Plus size={13.5} strokeWidth={1.65} />
         </button>
       </div>
     </div>

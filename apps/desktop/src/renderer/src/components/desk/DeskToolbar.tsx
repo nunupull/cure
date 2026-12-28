@@ -137,7 +137,7 @@ export function DeskToolbar({
   return (
     <div
       ref={rootRef}
-      className={`cure-elevated cure-focus-fade cure-no-print absolute top-1/2 left-3.5 flex -translate-y-1/2 flex-col items-center gap-0.5 rounded-[var(--radius-md)] p-1 transition-opacity ${
+      className={`cure-elevated cure-focus-fade cure-no-print absolute top-1/2 left-3.5 flex -translate-y-1/2 flex-col items-center gap-0.5 rounded-[12px] p-1 transition-opacity ${
         openPopover ? 'opacity-100' : 'opacity-80 hover:opacity-100'
       }`}
       style={{ zIndex: 'var(--z-rail)' }}
@@ -230,7 +230,7 @@ export function DeskToolbar({
         <div
           role="dialog"
           aria-label="放入子白板"
-          className="cure-elevated cure-pop-in absolute top-1/2 left-full ml-2.5 w-72 -translate-y-1/2 rounded-[var(--radius-md)] p-3 text-[12.5px] shadow-xl"
+          className="cure-elevated cure-pop-in absolute top-1/2 left-full ml-2.5 w-72 -translate-y-1/2 rounded-[16px] p-3 text-[12.5px] shadow-xl"
           style={{ zIndex: 'var(--z-popover)' }}
           onPointerDown={(e) => e.stopPropagation()}
         >
@@ -242,7 +242,7 @@ export function DeskToolbar({
             }}
           >
             <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-ink">
-              <Layers size={13.5} className="text-[var(--accent-indigo)]" />
+              <Layers size={13.5} strokeWidth={1.65} className="text-[var(--accent-indigo)]" />
               <span>新建子白板</span>
             </div>
             <div className="flex items-center gap-1.5">
@@ -252,11 +252,11 @@ export function DeskToolbar({
                 value={subDeskTitle}
                 onChange={(e) => setSubDeskTitle(e.target.value)}
                 placeholder="输入子课题或分章名称…"
-                className="min-w-0 flex-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1.5 text-[12px] text-ink placeholder:text-ink-faint focus:border-[var(--accent-indigo)] focus:outline-none"
+                className="min-w-0 flex-1 rounded-[4px] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1.5 text-[12px] text-ink placeholder:text-ink-faint focus:border-[var(--accent-indigo)] focus:outline-none"
               />
               <button
                 type="submit"
-                className="shrink-0 rounded-[var(--radius-xs)] bg-[var(--accent-indigo)] px-2.5 py-1.5 text-[12px] font-medium text-white hover:opacity-90"
+                className="shrink-0 rounded-[4px] bg-[var(--accent-indigo)] px-2.5 py-1.5 text-[12px] font-medium text-white hover:opacity-90"
               >
                 新建
               </button>
@@ -284,14 +284,14 @@ export function DeskToolbar({
                       });
                       setOpenPopover(null);
                     }}
-                    className="cure-wash flex items-center justify-between gap-2 rounded-[var(--radius-xs)] px-2 py-1.5 text-left text-[12px] text-ink-secondary disabled:cursor-not-allowed disabled:opacity-45"
+                    className="cure-wash flex items-center justify-between gap-2 rounded-[4px] px-2 py-1.5 text-left text-[12px] text-ink-secondary disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     <span className="flex min-w-0 items-center gap-1.5">
-                      <LayoutDashboard size={12.5} className="shrink-0 text-ink-muted" />
+                      <LayoutDashboard size={12.5} strokeWidth={1.65} className="shrink-0 text-ink-muted" />
                       <span className="truncate font-medium text-ink">{desk.title}</span>
                     </span>
                     {!check.ok && check.reason === 'cycle' && (
-                      <span className="shrink-0 rounded bg-sunken px-1.5 py-0.5 text-[12px] text-ink-faint">
+                      <span className="shrink-0 rounded-[4px] bg-sunken px-1.5 py-0.5 text-[12px] text-ink-faint">
                         上级白板
                       </span>
                     )}
@@ -307,7 +307,7 @@ export function DeskToolbar({
         <div
           role="menu"
           aria-label="导出当前白板"
-          className="cure-elevated cure-pop-in absolute top-1/2 left-full ml-2.5 w-60 -translate-y-1/2 rounded-[var(--radius-md)] p-1.5 text-[12.5px] shadow-xl"
+          className="cure-elevated cure-pop-in absolute top-1/2 left-full ml-2.5 w-60 -translate-y-1/2 rounded-[12px] p-1 text-[12.5px] shadow-xl"
           style={{ zIndex: 'var(--z-popover)' }}
           onPointerDown={(e) => e.stopPropagation()}
         >
@@ -328,10 +328,10 @@ export function DeskToolbar({
                   toast.error(err instanceof Error ? err.message : '导出白板失败')
                 );
               }}
-              className="cure-wash flex w-full items-center justify-between rounded-[var(--radius-xs)] px-2.5 py-1.5 text-left text-ink"
+              className="cure-wash flex w-full items-center justify-between rounded-[8px] px-2.5 py-1.5 text-left text-ink"
             >
               <span>{item.label}</span>
-              <span className="font-mono text-[12px] text-ink-muted">{item.ext}</span>
+              <span className="ui-protocol-badge text-ink-muted">{item.ext}</span>
             </button>
           ))}
         </div>
@@ -341,7 +341,7 @@ export function DeskToolbar({
         <div
           role="dialog"
           aria-label="放入文件或链接"
-          className="cure-elevated cure-pop-in absolute top-1/2 left-full ml-2.5 w-72 -translate-y-1/2 rounded-[var(--radius-md)] p-3 text-[12.5px] shadow-xl"
+          className="cure-elevated cure-pop-in absolute top-1/2 left-full ml-2.5 w-72 -translate-y-1/2 rounded-[16px] p-3 text-[12.5px] shadow-xl"
           style={{ zIndex: 'var(--z-popover)' }}
           onPointerDown={(e) => e.stopPropagation()}
         >
@@ -349,9 +349,9 @@ export function DeskToolbar({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="cure-wash flex w-full items-center justify-center gap-2 rounded-[var(--radius-sm)] border border-dashed border-[var(--hairline-strong)] bg-sunken/50 px-3 py-2.5 font-medium text-ink hover:border-[var(--accent-seal)]"
+              className="cure-wash flex w-full items-center justify-center gap-2 rounded-[4px] border border-dashed border-[var(--hairline-strong)] bg-sunken/50 px-3 py-2.5 font-medium text-ink hover:border-[var(--accent-seal)]"
             >
-              <Upload size={14.5} className="text-[var(--accent-seal)]" />
+              <Upload size={14.5} strokeWidth={1.65} className="text-[var(--accent-seal)]" />
               上传任意本地文件（可多选）
             </button>
           )}
@@ -365,7 +365,7 @@ export function DeskToolbar({
               }}
             >
               <div className="flex items-center gap-1.5 text-[12px] font-medium text-ink-secondary">
-                <Globe size={12.5} className="text-ink-muted" />
+                <Globe size={12.5} strokeWidth={1.65} className="text-ink-muted" />
                 <span>粘贴视频或网页链接</span>
               </div>
               <div className="flex items-center gap-1.5">
@@ -375,12 +375,12 @@ export function DeskToolbar({
                   value={urlInput}
                   onChange={(e) => setUrlInput(e.target.value)}
                   placeholder="B站 / YouTube / 视频直链或网页…"
-                  className="min-w-0 flex-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1.5 text-[12px] text-ink placeholder:text-ink-faint focus:border-[var(--accent-seal)] focus:outline-none"
+                  className="min-w-0 flex-1 rounded-[4px] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1.5 text-[12px] text-ink placeholder:text-ink-faint focus:border-[var(--accent-seal)] focus:outline-none"
                 />
                 <button
                   type="submit"
                   disabled={!urlInput.trim()}
-                  className="shrink-0 rounded-[var(--radius-xs)] bg-[var(--accent-seal)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)] disabled:opacity-45"
+                  className="shrink-0 rounded-[4px] bg-[var(--accent-seal)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)] disabled:opacity-45"
                 >
                   放入
                 </button>
@@ -414,7 +414,7 @@ function RailButton({
       aria-label={title}
       aria-pressed={active}
       onClick={onClick}
-      className="cure-wash flex h-8 w-8 items-center justify-center rounded-[var(--radius-sm)] disabled:opacity-35"
+      className="cure-wash flex h-8 w-8 items-center justify-center rounded-[8px] disabled:opacity-35"
       style={{
         color: active ? 'var(--accent-seal)' : 'var(--ink-secondary)',
         backgroundColor: active ? 'var(--accent-seal-soft)' : undefined

@@ -195,7 +195,7 @@ export function AssistantDrawer() {
     >
       <div className="flex items-center justify-between border-b border-[var(--hairline)] px-3.5 py-2.5">
         <div className="flex items-center gap-1.5">
-          <Sparkles size={14} style={{ color: 'var(--accent-seal)' }} />
+          <Sparkles size={14} strokeWidth={1.65} style={{ color: 'var(--accent-seal)' }} />
           <span className="font-semibold text-ink">AI 助手</span>
         </div>
         <div className="flex items-center gap-0.5">
@@ -204,18 +204,18 @@ export function AssistantDrawer() {
             aria-label="模型与预算设置"
             aria-pressed={showConfig}
             onClick={() => setShowConfig((v) => !v)}
-            className="cure-wash rounded p-1 text-ink-secondary"
+            className="cure-wash rounded-[var(--radius-xs)] p-1 text-ink-secondary"
             style={{ color: showConfig ? 'var(--accent-seal)' : undefined }}
           >
-            <Settings2 size={14} />
+            <Settings2 size={14} strokeWidth={1.65} />
           </button>
           <button
             type="button"
             aria-label="关闭 AI 助手"
             onClick={() => setOpen(false)}
-            className="cure-wash rounded p-1 text-ink-secondary"
+            className="cure-wash rounded-[var(--radius-xs)] p-1 text-ink-secondary"
           >
-            <X size={14} />
+            <X size={14} strokeWidth={1.65} />
           </button>
         </div>
       </div>
@@ -273,9 +273,9 @@ export function AssistantDrawer() {
                     {t.steps.map((st, idx) => (
                       <div key={idx} className="flex items-center gap-1.5 text-ink-secondary">
                         {st.ok ? (
-                          <CheckCircle2 size={11} style={{ color: 'var(--sem-success)' }} className="shrink-0" />
+                          <CheckCircle2 size={11} strokeWidth={1.65} style={{ color: 'var(--sem-success)' }} className="shrink-0" />
                         ) : (
-                          <XCircle size={11} style={{ color: 'var(--sem-danger)' }} className="shrink-0" />
+                          <XCircle size={11} strokeWidth={1.65} style={{ color: 'var(--sem-danger)' }} className="shrink-0" />
                         )}
                         <code className="truncate font-mono text-[12px] text-ink-secondary">{st.tool}</code>
                         <span className="shrink-0 rounded bg-sunken px-1 text-[12px]">
@@ -291,7 +291,7 @@ export function AssistantDrawer() {
                       <AssistantMessageContent content={t.content} />
                     ) : t.streaming ? (
                       <span className="inline-flex items-center gap-1.5 text-[12px] text-ink-secondary">
-                        <Loader2 size={12} className="animate-spin" />
+                        <Loader2 size={12} strokeWidth={1.65} className="animate-spin" />
                         正在生成回答…
                       </span>
                     ) : null
@@ -311,7 +311,7 @@ export function AssistantDrawer() {
       </div>
 
       <div className="border-t border-[var(--hairline)] p-2.5">
-        <div className="flex items-end gap-1.5 rounded-[var(--radius-sm)] border border-[var(--hairline-strong)] bg-paper p-1.5">
+        <div className="flex items-end gap-1.5 rounded-[var(--radius-md)] border border-[var(--hairline-strong)] bg-paper p-1.5">
           <textarea
             rows={2}
             value={input}
@@ -331,9 +331,9 @@ export function AssistantDrawer() {
               aria-label="停止生成"
               title="停止生成"
               onClick={() => void handleCancel()}
-              className="flex h-7 shrink-0 items-center justify-center gap-1 rounded-[var(--radius-xs)] bg-[var(--sem-danger)] px-2 text-[12px] font-medium text-white"
+              className="flex h-7 shrink-0 items-center justify-center gap-1 rounded-[6px] bg-[var(--sem-danger)] px-2 text-[12px] font-medium text-white"
             >
-              <Square size={11} />
+              <Square size={11} strokeWidth={1.65} />
               停止
             </button>
           ) : (
@@ -342,9 +342,9 @@ export function AssistantDrawer() {
               aria-label="发送"
               disabled={!input.trim()}
               onClick={() => void handleSend()}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-xs)] bg-[var(--accent-seal)] text-[var(--ink-on-seal)] disabled:opacity-40"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] bg-[var(--accent-seal)] text-[var(--ink-on-seal)] disabled:opacity-40"
             >
-              <Send size={13} />
+              <Send size={13} strokeWidth={1.65} />
             </button>
           )}
         </div>

@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { BookOpen, Compass, LayoutDashboard, Link2, Plus } from 'lucide-react';
-import type { FlowRole, Leaf, LeafDeskAppearance } from '@cure/core';
+import type { FlowRole, Leaf, LeafDeskAppearance, LeafStatus } from '@cure/core';
 import { CURE_DRAG_LEAF_MIME } from '../desk/useDeskMediaDrop';
+import { SectorStateRing } from '../ui/SectorStateRing';
 import {
   FLOW_ROLE_OPTIONS,
   ROLE_META,
@@ -76,17 +77,21 @@ export function LedgerKanbanView({
               setDraggingLeafId(null);
               setDragOverColId(null);
             }}
-            className="flex w-72 shrink-0 flex-col rounded-[var(--radius-md)] border border-[var(--hairline)] bg-shell/75 p-2.5 transition-colors"
+            className="flex w-72 shrink-0 flex-col rounded-[12px] border border-[var(--hairline)] bg-shell/75 p-2 transition-colors"
             style={{
               boxShadow: isOver ? 'inset 0 0 0 2px var(--accent-seal)' : undefined
             }}
           >
-            <div className="mb-2.5 flex items-center justify-between gap-2 px-1.5">
+            <div className="mb-2 flex items-center justify-between gap-2 px-1.5">
               <div className="flex min-w-0 items-center gap-2">
-                <span
-                  className="h-2 w-2 shrink-0 rounded-full"
-                  style={{ backgroundColor: col.dot }}
-                />
+                {col.groupBy === 'status' ? (
+                  <SectorStateRing status={col.targetValue as LeafStatus} />
+                ) : (
+                  <span
+                    className="h-2 w-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: col.dot }}
+                  />
+                )}
                 <span className="truncate text-[13px] font-semibold text-ink">{col.title}</span>
                 <span className="cure-tabular shrink-0 rounded-full bg-sunken px-1.5 py-0.5 text-[12px] text-ink-muted">
                   {col.rows.length}
@@ -98,14 +103,14 @@ export function LedgerKanbanView({
                   title={`在「${col.title}」新建卡片`}
                   aria-label={`在${col.title}新建卡片`}
                   onClick={() => onCreateInColumn(col)}
-                  className="cure-wash shrink-0 rounded p-1 text-ink-muted hover:text-ink"
+                  className="cure-wash shrink-0 rounded-[4px] p-1 text-ink-muted hover:text-ink"
                 >
-                  <Plus size={13.5} />
+                  <Plus size={13.5} strokeWidth={1.65} />
                 </button>
               )}
             </div>
 
-            <div className="flex flex-1 flex-col gap-2.5 overflow-y-auto pr-0.5">
+            <div className="flex flex-1 flex-col gap-2 overflow-y-auto pr-0.5">
               {col.rows.map((row) => {
                 const roleMeta = ROLE_META[row.effectiveRole];
                 return (
@@ -122,7 +127,7 @@ export function LedgerKanbanView({
                       setDraggingLeafId(null);
                       setDragOverColId(null);
                     }}
-                    className="cursor-grab rounded-[var(--radius-sm)] bg-paper p-3 transition-shadow active:cursor-grabbing"
+                    className="cursor-grab rounded-[8px] bg-paper p-3 transition-shadow active:cursor-grabbing"
                     style={{
                       boxShadow: 'var(--shadow-leaf)',
                       opacity: draggingLeafId === row.leaf.id ? 0.52 : 1
@@ -132,9 +137,10 @@ export function LedgerKanbanView({
                       <button
                         type="button"
                         onClick={() => onJumpToRow(row)}
-                        className="min-w-0 flex-1 truncate text-left text-[13.5px] font-semibold text-ink hover:text-[var(--accent-seal)]"
+                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[13.5px] font-semibold text-ink hover:text-[var(--accent-seal)]"
                       >
-                        {row.leaf.title || '未命名卡片'}
+                        {col.groupBy !== 'status' && <SectorStateRing status={row.leaf.status} />}
+                        <span className="truncate">{row.leaf.title || '未命名卡片'}</span>
                       </button>
 
                       {/* 1-click inline role switcher on every Kanban card */}
@@ -197,9 +203,9 @@ export function LedgerKanbanView({
                           <button
                             type="button"
                             onClick={() => onOpenSource(row.leaf)}
-                            className="inline-flex max-w-full items-center gap-1 truncate rounded bg-[var(--accent-indigo-soft)] px-1.5 py-0.5 text-[12px] text-[var(--accent-indigo)]"
+                            className="inline-flex max-w-full items-center gap-1 truncate rounded-[4px] bg-[var(--accent-indigo-soft)] px-1.5 py-0.5 text-[12px] text-[var(--accent-indigo)]"
                           >
-                            <BookOpen size={11} className="shrink-0" />
+                            <BookOpen size={11} strokeWidth={1.65} className="shrink-0" />
                             <span className="truncate">{row.sourceLabel}</span>
                           </button>
                         )}
@@ -215,9 +221,9 @@ export function LedgerKanbanView({
                             type="button"
                             title={`打开并定位到「${app.deskTitle}」`}
                             onClick={() => onJumpToAppearance(app)}
-                            className="cure-wash inline-flex max-w-[120px] items-center gap-1 rounded-[var(--radius-xs)] bg-sunken/70 px-1.5 py-0.5 text-[12px] text-ink-muted hover:text-ink"
+                            className="cure-wash inline-flex max-w-[120px] items-center gap-1 rounded-[4px] bg-sunken/70 px-1.5 py-0.5 text-[12px] text-ink-muted hover:text-ink"
                           >
-                            <LayoutDashboard size={11} className="shrink-0" />
+                            <LayoutDashboard size={11} strokeWidth={1.65} className="shrink-0" />
                             <span className="truncate">{app.deskTitle}</span>
                           </button>
                         ))}
@@ -234,9 +240,9 @@ export function LedgerKanbanView({
                             type="button"
                             title="打开白板并定位"
                             onClick={() => onJumpToAppearance(row.primaryPlacement!)}
-                            className="cure-wash inline-flex items-center gap-0.5 rounded-[var(--radius-xs)] px-1.5 py-0.5 text-[12px] text-ink-secondary hover:text-ink"
+                            className="cure-wash inline-flex items-center gap-0.5 rounded-[4px] px-1.5 py-0.5 text-[12px] text-ink-secondary hover:text-ink"
                           >
-                            <Compass size={11.5} />
+                            <Compass size={11.5} strokeWidth={1.65} />
                             <span>定位</span>
                           </button>
                         )}
@@ -245,9 +251,9 @@ export function LedgerKanbanView({
                             type="button"
                             title={`放入「${activeDeskTitle ?? '当前白板'}」`}
                             onClick={() => onPlaceOnActiveDesk(row.leaf)}
-                            className="cure-wash inline-flex items-center gap-0.5 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-1.5 py-0.5 text-[12px] font-medium text-ink hover:border-[var(--accent-seal)] hover:text-[var(--accent-seal)]"
+                            className="cure-wash inline-flex items-center gap-0.5 rounded-[4px] border border-[var(--hairline-strong)] bg-paper px-1.5 py-0.5 text-[12px] font-medium text-ink hover:border-[var(--accent-seal)] hover:text-[var(--accent-seal)]"
                           >
-                            <Plus size={11} />
+                            <Plus size={11} strokeWidth={1.65} />
                             <span>入板</span>
                           </button>
                         )}
@@ -255,9 +261,9 @@ export function LedgerKanbanView({
                           type="button"
                           title="查看所在白板、反向链接与潜在提及"
                           onClick={() => onInspectLeaf(row.leaf.id)}
-                          className="cure-wash rounded p-0.5 text-ink-muted hover:text-ink"
+                          className="cure-wash rounded-[4px] p-0.5 text-ink-muted hover:text-ink"
                         >
-                          <Link2 size={12.5} />
+                          <Link2 size={12.5} strokeWidth={1.65} />
                         </button>
                       </div>
                     </div>

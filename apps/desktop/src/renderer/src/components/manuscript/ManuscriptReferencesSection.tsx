@@ -27,21 +27,22 @@ export function ManuscriptReferencesSection({
     >
       <div className="mb-4 flex items-center justify-between gap-3">
         <h2
-          className="text-[20px] font-semibold tracking-tight text-ink-secondary"
-          style={{ fontFamily: 'var(--font-reading)' }}
+          className="text-[20px] font-semibold text-ink-secondary"
+          style={{ fontFamily: 'var(--font-heading, var(--font-reading))' }}
         >
           参考文献
         </h2>
 
-        <div className="cure-no-print inline-flex items-center gap-1 rounded-[var(--radius-xs)] bg-sunken p-0.5 text-[12px]">
+        <div className="cure-no-print inline-flex items-center gap-0.5 rounded-[8px] bg-sunken p-[3px] text-[12px]">
           <button
             type="button"
             aria-pressed={citationStyle === 'gbt7714'}
             onClick={() => onCitationStyleChange('gbt7714')}
-            className="rounded-[var(--radius-xs)] px-2 py-0.5 font-medium transition-colors"
+            className="rounded-[5px] px-2 py-0.5 font-medium transition-colors"
             style={{
               backgroundColor: citationStyle === 'gbt7714' ? 'var(--surface-paper)' : 'transparent',
-              color: citationStyle === 'gbt7714' ? 'var(--ink-primary)' : 'var(--ink-muted)'
+              color: citationStyle === 'gbt7714' ? 'var(--ink-primary)' : 'var(--ink-muted)',
+              boxShadow: citationStyle === 'gbt7714' ? 'var(--shadow-leaf)' : 'none'
             }}
           >
             GB/T 7714
@@ -50,10 +51,11 @@ export function ManuscriptReferencesSection({
             type="button"
             aria-pressed={citationStyle === 'apa7'}
             onClick={() => onCitationStyleChange('apa7')}
-            className="rounded-[var(--radius-xs)] px-2 py-0.5 font-medium transition-colors"
+            className="rounded-[5px] px-2 py-0.5 font-medium transition-colors"
             style={{
               backgroundColor: citationStyle === 'apa7' ? 'var(--surface-paper)' : 'transparent',
-              color: citationStyle === 'apa7' ? 'var(--ink-primary)' : 'var(--ink-muted)'
+              color: citationStyle === 'apa7' ? 'var(--ink-primary)' : 'var(--ink-muted)',
+              boxShadow: citationStyle === 'apa7' ? 'var(--shadow-leaf)' : 'none'
             }}
           >
             APA 7
@@ -61,7 +63,7 @@ export function ManuscriptReferencesSection({
         </div>
       </div>
 
-      <ol className="flex flex-col gap-2.5 text-[14px] leading-[1.68] text-ink-secondary">
+      <ol className="cure-tabular flex flex-col gap-2.5 text-[14px] leading-[1.68] text-ink-secondary tabular-nums">
         {entries.map((entry) => (
           <li
             key={entry.citekey}
@@ -81,7 +83,7 @@ export function ManuscriptReferencesSection({
                   onClick={() => onOpenSource(entry.sourceId!)}
                   className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-1.5 py-0.5 text-[12px] text-[var(--accent-indigo)]"
                 >
-                  <BookOpen size={12} />
+                  <BookOpen size={12} strokeWidth={1.65} />
                   <span>原文</span>
                 </button>
               )}

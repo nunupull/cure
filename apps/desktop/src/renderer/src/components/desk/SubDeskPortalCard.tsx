@@ -128,8 +128,8 @@ export function SubDeskPortalCard({
         className="flex h-full flex-col items-center justify-center gap-1.5 py-3 text-center"
         onDoubleClick={(e) => (e.stopPropagation(), handleOpen())}
       >
-        <span className="inline-flex items-center gap-1 rounded bg-[var(--accent-indigo-soft)] px-2 py-0.5 text-[12px] font-semibold text-[var(--accent-indigo)]">
-          <Layers size={12} />
+        <span className="inline-flex items-center gap-1 rounded-[4px] bg-[var(--accent-indigo-soft)] px-2 py-0.5 text-[12px] font-semibold text-[var(--accent-indigo)]">
+          <Layers size={12} strokeWidth={1.65} />
           子白板
         </span>
         <span className="line-clamp-2 text-[14.5px] font-semibold text-ink">{displayTitle}</span>
@@ -146,8 +146,8 @@ export function SubDeskPortalCard({
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-xs)] bg-[var(--accent-indigo-soft)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--accent-indigo)]">
-            <Layers size={12} strokeWidth={1.75} />
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-[4px] bg-[var(--accent-indigo-soft)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--accent-indigo)]">
+            <Layers size={12} strokeWidth={1.65} />
             <span>子白板</span>
           </span>
           {isDeleted ? (
@@ -163,21 +163,21 @@ export function SubDeskPortalCard({
             title={`进入子白板「${displayTitle}」`}
             onPointerDown={stopLeftPointer}
             onClick={(e) => (e.stopPropagation(), handleOpen())}
-            className="cure-wash inline-flex shrink-0 items-center gap-0.5 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2 py-0.5 text-[12px] font-medium text-ink-secondary hover:border-[var(--accent-indigo)] hover:text-[var(--accent-indigo)]"
+            className="cure-wash inline-flex shrink-0 items-center gap-0.5 rounded-[4px] border border-[var(--hairline-strong)] bg-paper px-2 py-0.5 text-[12px] font-medium text-ink-secondary hover:border-[var(--accent-indigo)] hover:text-[var(--accent-indigo)]"
           >
             <span>进入</span>
-            <ArrowUpRight size={12} strokeWidth={1.75} />
+            <ArrowUpRight size={12} strokeWidth={1.65} />
           </button>
         )}
       </div>
 
-      <div className="mt-2 line-clamp-2 text-[14.5px] leading-snug font-semibold tracking-[-0.01em] text-ink">
+      <div className="mt-2 line-clamp-2 text-[14.5px] leading-snug font-semibold text-ink">
         {displayTitle}
       </div>
 
       <div
-        className="mt-2.5 overflow-hidden rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-sunken/55"
-        style={{ boxShadow: 'inset 0 1px 2px oklch(0.1 0.005 72 / 0.05)' }}
+        className="mt-2.5 overflow-hidden rounded-[8px] border border-[var(--hairline)] bg-sunken/55"
+        style={{ boxShadow: 'inset 0 1px 2px color-mix(in oklch, var(--shadow-base) 6%, transparent)' }}
       >
         <svg
           viewBox={`0 0 ${constellation.viewWidth} ${constellation.viewHeight}`}
@@ -192,6 +192,7 @@ export function SubDeskPortalCard({
             stroke="var(--hairline)"
             strokeWidth={0.75}
             strokeDasharray="3 3"
+            vectorEffect="non-scaling-stroke"
           />
           <line
             x1={constellation.viewWidth / 2}
@@ -201,6 +202,7 @@ export function SubDeskPortalCard({
             stroke="var(--hairline)"
             strokeWidth={0.75}
             strokeDasharray="3 3"
+            vectorEffect="non-scaling-stroke"
           />
           {isDeleted || (constellation.folios.length === 0 && constellation.cards.length === 0) ? (
             <text
@@ -229,6 +231,7 @@ export function SubDeskPortalCard({
                   stroke={TINT_CARD_BORDER[f.tint]}
                   strokeWidth={1}
                   strokeDasharray={f.isCollapsed ? '2.5 2' : undefined}
+                  vectorEffect="non-scaling-stroke"
                 />
               ))}
               {constellation.cards.map((c) => (
@@ -254,6 +257,7 @@ export function SubDeskPortalCard({
                         : TINT_CARD_BORDER[c.tint]
                   }
                   strokeWidth={1}
+                  vectorEffect="non-scaling-stroke"
                 />
               ))}
             </>

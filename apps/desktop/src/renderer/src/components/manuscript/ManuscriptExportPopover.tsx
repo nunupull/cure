@@ -103,24 +103,24 @@ export function ManuscriptExportPopover({
         style={{ backgroundColor: open ? 'var(--wash-hover)' : undefined }}
       >
         {busyFormat ? (
-          <Loader2 size={13} className="animate-spin text-[var(--accent-seal)]" />
+          <Loader2 size={13} strokeWidth={1.65} className="animate-spin text-[var(--accent-seal)]" />
         ) : (
-          <Download size={13} strokeWidth={1.7} />
+          <Download size={13} strokeWidth={1.65} />
         )}
         <span>导出</span>
-        <ChevronDown size={12} strokeWidth={1.7} />
+        <ChevronDown size={12} strokeWidth={1.65} />
       </button>
 
       {open && (
         <div
           role="menu"
           aria-label="导出笔记文稿"
-          className="cure-elevated cure-pop-in absolute top-full right-0 mt-1.5 w-64 min-w-[256px] rounded-[var(--radius-md)] py-1.5"
+          className="cure-elevated cure-pop-in absolute top-full right-0 mt-1.5 w-64 min-w-[256px] rounded-[var(--radius-md)] p-1.5"
           style={{ zIndex: 'var(--z-popover)' }}
         >
-          <div className="mb-1 border-b border-[var(--hairline)] px-3 pb-1.5">
+          <div className="mb-1 border-b border-[var(--hairline)] px-1.5 pb-1.5">
             <div className="mb-1 text-[12px] font-medium text-ink-muted">参考文献格式</div>
-            <div className="grid grid-cols-2 gap-1 rounded-[var(--radius-xs)] bg-sunken p-0.5">
+            <div className="grid grid-cols-2 gap-0.5 rounded-[8px] bg-sunken p-[3px]">
               {CITATION_STYLES.map((st) => {
                 const active = citationStyle === st.id;
                 return (
@@ -129,7 +129,7 @@ export function ManuscriptExportPopover({
                     type="button"
                     aria-pressed={active}
                     onClick={() => onCitationStyleChange(st.id)}
-                    className="rounded-[var(--radius-xs)] px-2 py-1 text-center text-[12px] font-medium whitespace-nowrap transition-colors"
+                    className="rounded-[5px] px-2 py-1 text-center text-[12px] font-medium whitespace-nowrap transition-colors"
                     style={{
                       backgroundColor: active ? 'var(--surface-paper)' : 'transparent',
                       color: active ? 'var(--ink-primary)' : 'var(--ink-muted)',
@@ -153,17 +153,17 @@ export function ManuscriptExportPopover({
                 role="menuitem"
                 disabled={busyFormat !== null}
                 onClick={() => void handleExport(opt.format, opt.label)}
-                className="cure-wash flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-[13px] whitespace-nowrap text-ink disabled:opacity-50"
+                className="cure-wash flex w-full items-center justify-between gap-3 rounded-[var(--radius-sm)] px-2 py-1.5 text-left text-[13px] whitespace-nowrap text-ink disabled:opacity-50"
               >
                 <span className="inline-flex items-center gap-2 whitespace-nowrap">
                   {isBusy ? (
-                    <Loader2 size={13.5} className="shrink-0 animate-spin text-[var(--accent-seal)]" />
+                    <Loader2 size={13.5} strokeWidth={1.65} className="shrink-0 animate-spin text-[var(--accent-seal)]" />
                   ) : (
                     <Icon size={13.5} strokeWidth={1.65} className="shrink-0 text-ink-muted" />
                   )}
                   <span>{opt.label}</span>
                 </span>
-                <span className="cure-tabular shrink-0 font-mono text-[12px] text-ink-muted">
+                <span className="cure-tabular shrink-0 font-mono text-[12px] text-ink-muted tabular-nums">
                   {opt.extLabel}
                 </span>
               </button>

@@ -71,9 +71,9 @@ export function DeskWorkspaceSidebar({
             openDesk(d.id);
             startRename(d.id);
           }}
-          className="cure-wash rounded p-0.5 text-ink-muted"
+          className="cure-wash rounded-[4px] p-0.5 text-ink-muted"
         >
-          <Plus size={13} />
+          <Plus size={13} strokeWidth={1.65} />
         </button>
       </div>
 
@@ -125,9 +125,9 @@ export function DeskWorkspaceSidebar({
                       const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
                       openMenu(d.id, r.left, r.bottom + 4);
                     }}
-                    className="rounded p-0.5 text-ink-faint opacity-0 hover:bg-[var(--wash-hover)] hover:text-ink group-hover:opacity-100 group-focus-within:opacity-100"
+                    className="rounded-[4px] p-0.5 text-ink-faint opacity-0 hover:bg-[var(--wash-hover)] hover:text-ink group-hover:opacity-100 group-focus-within:opacity-100"
                   >
-                    <MoreHorizontal size={13} />
+                    <MoreHorizontal size={13} strokeWidth={1.65} />
                   </button>
                 )}
               </div>

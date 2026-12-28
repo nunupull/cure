@@ -133,7 +133,7 @@ export function DeskTopBar({
                       onCloseDeskTab(tab.deskId);
                     }}
                   >
-                    <X size={11.5} />
+                    <X size={11.5} strokeWidth={1.65} />
                   </button>
                 )}
               </div>
@@ -149,14 +149,14 @@ export function DeskTopBar({
             }}
             className="cure-wash flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-xs)] text-ink-muted"
           >
-            <Plus size={14} />
+            <Plus size={14} strokeWidth={1.65} />
           </button>
         </div>
       </div>
 
       {page === 'desk' && (
         <div className="flex shrink-0 items-center gap-1">
-          <div role="group" aria-label="视图模式" className="flex items-center rounded-[var(--radius-sm)] bg-sunken p-0.5">
+          <div role="group" aria-label="视图模式" className="flex items-center rounded-[8px] bg-sunken p-[3px]">
             {primaryModes.map((m) => {
               const Icon = m.icon;
               const active = viewMode === m.id;
@@ -167,14 +167,14 @@ export function DeskTopBar({
                   aria-pressed={active}
                   title={`${m.label} (${m.hint})`}
                   onClick={() => setViewMode(m.id)}
-                  className="inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 text-[12px] font-medium transition-colors duration-100"
+                  className="inline-flex items-center gap-1.5 rounded-[5px] px-2.5 py-1 text-[12px] font-medium transition-colors duration-100"
                   style={{
                     backgroundColor: active ? 'var(--surface-paper)' : 'transparent',
                     color: active ? 'var(--ink-primary)' : 'var(--ink-muted)',
-                    boxShadow: active ? '0 1px 2px oklch(0.18 0.01 72 / 0.12)' : undefined
+                    boxShadow: active ? '0 1px 2px color-mix(in oklch, var(--shadow-base) 14%, transparent)' : undefined
                   }}
                 >
-                  <Icon size={13.5} strokeWidth={1.7} style={{ color: active ? 'var(--accent-seal)' : undefined }} />
+                  <Icon size={13.5} strokeWidth={1.65} style={{ color: active ? 'var(--accent-seal)' : undefined }} />
                   <span>{m.label}</span>
                 </button>
               );
@@ -259,16 +259,17 @@ export function DeskTopBar({
           }
           aria-label="同步与设置"
           onClick={() => setSettingsOpen(true)}
-          className="cure-wash inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] px-1.5 text-[12px] text-ink-secondary"
+          className="cure-wash inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-sm)] px-2 text-[12px] text-ink-secondary"
         >
-          <span className="relative inline-flex items-center">
-            <Settings size={14.5} strokeWidth={1.65} />
-            {hasSyncTarget && (
-              <span
-                aria-label={`同步状态：${syncState.status}`}
-                className="absolute -right-0.5 -bottom-0.5 h-2 w-2 rounded-full ring-[1.5px] ring-[var(--surface-shell)]"
-                style={{
-                  backgroundColor:
+          <Settings size={14.5} strokeWidth={1.65} />
+          {hasSyncTarget && (
+            <span
+              role="status"
+              aria-label={`同步状态：${syncState.status}`}
+              className="ui-telemetry-dot"
+              style={
+                {
+                  '--ui-dot-color':
                     syncState.status === 'error'
                       ? 'var(--sem-danger)'
                       : syncState.status === 'warning' || syncState.status === 'syncing' || outboxCount > 0
@@ -276,12 +277,12 @@ export function DeskTopBar({
                         : syncState.status === 'offline'
                           ? 'var(--ink-faint)'
                           : 'var(--sem-success)'
-                }}
-              />
-            )}
-          </span>
+                } as React.CSSProperties
+              }
+            />
+          )}
           {outboxCount > 0 && hasSyncTarget && (
-            <span className="cure-tabular text-[12px] text-ink-muted">{outboxCount}</span>
+            <span className="cure-tabular text-[12px] font-medium text-ink-muted">{outboxCount}</span>
           )}
         </button>
       </div>

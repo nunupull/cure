@@ -40,7 +40,7 @@ export function DeskBreadcrumbBar({ deskId }: { deskId: string }) {
     <nav
       aria-label="子白板层级导航"
       data-testid="cure-desk-breadcrumbs"
-      className="cure-elevated cure-focus-fade cure-no-print absolute top-3 left-3.5 flex max-w-[min(560px,calc(100%-24px))] items-center gap-1 rounded-[var(--radius-md)] px-2 py-1 text-[12.5px]"
+      className="cure-elevated cure-focus-fade cure-no-print absolute top-3 left-3.5 flex max-w-[min(560px,calc(100%-24px))] items-center gap-1 rounded-[12px] p-1 text-[12.5px]"
       style={{ zIndex: 'var(--z-rail)' }}
       onPointerDown={(e) => e.stopPropagation()}
     >
@@ -49,9 +49,9 @@ export function DeskBreadcrumbBar({ deskId }: { deskId: string }) {
         title={`返回上级白板：${parentDesk.title}`}
         aria-label={`返回上级白板：${parentDesk.title}`}
         onClick={() => jumpToBreadcrumbDesk(parentDesk.id)}
-        className="cure-wash inline-flex h-6 items-center gap-1 rounded-[var(--radius-xs)] px-1.5 text-[12px] font-medium text-[var(--accent-indigo)]"
+        className="cure-wash inline-flex h-6 items-center gap-1 rounded-[8px] px-2 text-[12px] font-medium text-[var(--accent-indigo)]"
       >
-        <CornerLeftUp size={13} strokeWidth={1.75} />
+        <CornerLeftUp size={13} strokeWidth={1.65} />
         <span>上级</span>
       </button>
 
@@ -65,6 +65,7 @@ export function DeskBreadcrumbBar({ deskId }: { deskId: string }) {
               {idx > 0 && (
                 <ChevronRight
                   size={12.5}
+                  strokeWidth={1.65}
                   aria-hidden="true"
                   className="shrink-0 text-ink-faint"
                 />
@@ -72,7 +73,7 @@ export function DeskBreadcrumbBar({ deskId }: { deskId: string }) {
               {isCurrent ? (
                 <span
                   aria-current="page"
-                  className="max-w-[180px] truncate rounded-[var(--radius-xs)] px-1.5 py-0.5 font-semibold text-ink"
+                  className="max-w-[180px] truncate rounded-[8px] px-2 py-0.5 font-semibold text-ink"
                 >
                   {desk.title || '未命名白板'}
                 </span>
@@ -80,7 +81,7 @@ export function DeskBreadcrumbBar({ deskId }: { deskId: string }) {
                 <button
                   type="button"
                   onClick={() => jumpToBreadcrumbDesk(desk.id)}
-                  className="cure-wash max-w-[150px] truncate rounded-[var(--radius-xs)] px-1.5 py-0.5 text-ink-secondary hover:text-ink"
+                  className="cure-wash max-w-[150px] truncate rounded-[8px] px-2 py-0.5 text-ink-secondary hover:text-ink"
                 >
                   {desk.title || '未命名白板'}
                 </button>

@@ -166,7 +166,7 @@ export function WikiLinkPeekPopover() {
       role="dialog"
       aria-label="双链卡片预览"
       data-testid="wikilink-peek-popover"
-      className="cure-elevated cure-pop-in cure-no-print fixed flex flex-col gap-2 rounded-[var(--radius-md)] border border-[var(--hairline-strong)] bg-paper p-3 text-[12.5px] text-ink shadow-xl"
+      className="cure-elevated cure-pop-in cure-no-print fixed flex flex-col gap-2 rounded-[16px] border border-[var(--hairline-strong)] bg-paper p-3 text-[12.5px] text-ink shadow-xl"
       style={{ left, top, width: cardWidth, zIndex: 'var(--z-popover)' }}
       onPointerDown={(e) => e.stopPropagation()}
     >
@@ -176,14 +176,14 @@ export function WikiLinkPeekPopover() {
             {leaf?.title || parts.title || '未命名卡片'}
           </div>
           {parts.section && (
-            <div className="mt-0.5 inline-flex max-w-full items-center gap-1 rounded-[var(--radius-xs)] bg-[var(--accent-indigo-soft)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--accent-indigo)]">
-              <Hash size={11.5} className="shrink-0" />
+            <div className="mt-0.5 inline-flex max-w-full items-center gap-1 rounded-[4px] bg-[var(--accent-indigo-soft)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--accent-indigo)]">
+              <Hash size={11.5} strokeWidth={1.65} className="shrink-0" />
               <span className="truncate">{matchedHeading?.text ?? parts.section}</span>
             </div>
           )}
         </div>
         {leaf && (
-          <span className="cure-tabular shrink-0 rounded bg-sunken px-1.5 py-0.5 text-[12px] text-ink-muted">
+          <span className="cure-tabular shrink-0 rounded-[4px] bg-sunken px-1.5 py-0.5 text-[12px] text-ink-muted">
             {boardCount > 0 ? `${boardCount} 处入板` : '未入板'}
           </span>
         )}
@@ -197,7 +197,7 @@ export function WikiLinkPeekPopover() {
           {tags.length > 0 && (
             <div className="flex flex-wrap gap-1">
               {tags.map((t) => (
-                <span key={t} className="rounded bg-sunken px-1.5 py-0.5 text-[12px] text-ink-muted">#{t}</span>
+                <span key={t} className="rounded-[4px] bg-sunken px-1.5 py-0.5 text-[12px] text-ink-muted">#{t}</span>
               ))}
             </div>
           )}
@@ -209,18 +209,18 @@ export function WikiLinkPeekPopover() {
                 setPeek(null);
                 void useVaultStore.getState().jumpToWikiLink(raw);
               }}
-              className="cure-wash inline-flex flex-1 items-center justify-center gap-1 rounded-[var(--radius-xs)] bg-[var(--accent-seal-soft)] px-2 py-1 font-medium text-[var(--accent-seal)]"
+              className="cure-wash inline-flex flex-1 items-center justify-center gap-1 rounded-[4px] bg-[var(--accent-seal-soft)] px-2 py-1 font-medium text-[var(--accent-seal)]"
             >
-              <ArrowUpRight size={12.5} />
+              <ArrowUpRight size={12.5} strokeWidth={1.65} />
               <span>{boardCount > 0 ? '跳至白板' : '查看详情'}</span>
             </button>
             {canPlaceOnDesk && (
               <button
                 type="button"
                 onClick={() => void handlePlaceOnCurrentDesk()}
-                className="cure-wash inline-flex flex-1 items-center justify-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2 py-1 font-medium text-ink"
+                className="cure-wash inline-flex flex-1 items-center justify-center gap-1 rounded-[4px] border border-[var(--hairline-strong)] bg-paper px-2 py-1 font-medium text-ink"
               >
-                <Layers size={12.5} className="text-[var(--accent-indigo)]" />
+                <Layers size={12.5} strokeWidth={1.65} className="text-[var(--accent-indigo)]" />
                 <span>放入当前白板</span>
               </button>
             )}
@@ -243,9 +243,9 @@ export function WikiLinkPeekPopover() {
                 useUiStore.getState().selectSinglePlacement(created.placement.id);
                 useUiStore.getState().requestScrollToPlacement(created.placement.id);
               }}
-              className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] bg-[var(--accent-seal-soft)] px-2 py-1 font-medium text-[var(--accent-seal)]"
+              className="cure-wash inline-flex items-center gap-1 rounded-[4px] bg-[var(--accent-seal-soft)] px-2 py-1 font-medium text-[var(--accent-seal)]"
             >
-              <FilePlus2 size={12.5} />
+              <FilePlus2 size={12.5} strokeWidth={1.65} />
               <span>新建并跳转</span>
             </button>
           )}

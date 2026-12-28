@@ -164,7 +164,7 @@ export function S3SyncPanel({ s3Session, syncState, prefill }: S3SyncPanelProps)
               <span>已连接 S3 存储桶：{s3Session.bucket}</span>
               {isE2eeActive && (
                 <span className="inline-flex items-center gap-1 rounded bg-[var(--accent-seal-soft)] px-1.5 py-0.5 text-[12px] text-[var(--accent-seal)]">
-                  <Lock size={11} />端到端加密（{s3Session.e2ee?.keyId}）
+                  <Lock size={11} strokeWidth={1.65} />端到端加密（{s3Session.e2ee?.keyId}）
                 </span>
               )}
             </div>
@@ -177,20 +177,20 @@ export function S3SyncPanel({ s3Session, syncState, prefill }: S3SyncPanelProps)
               type="button" disabled={syncState.status === 'syncing'} onClick={() => void syncController.syncNow()}
               className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1 text-[12px] font-medium text-ink disabled:opacity-50"
             >
-              <RefreshCw size={12.5} className={syncState.status === 'syncing' ? 'animate-spin' : ''} />立即同步
+              <RefreshCw size={12.5} strokeWidth={1.65} className={syncState.status === 'syncing' ? 'animate-spin' : ''} />立即同步
             </button>
             <button
               type="button" onClick={() => setPairingOpen((v) => !v)}
               className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1 text-[12px] text-ink"
             >
-              <QrCode size={12.5} />手机配对码
+              <QrCode size={12.5} strokeWidth={1.65} />手机配对码
             </button>
             <button
               type="button" title="断开 S3 对象存储"
               onClick={async () => { await syncController.signOut(); toast('已断开 S3 对象存储同步'); }}
               className="cure-wash rounded-[var(--radius-xs)] p-1.5 text-ink-muted hover:text-[var(--sem-danger)]"
             >
-              <LogOut size={13.5} />
+              <LogOut size={13.5} strokeWidth={1.65} />
             </button>
           </div>
         </div>
@@ -323,14 +323,14 @@ export function S3SyncPanel({ s3Session, syncState, prefill }: S3SyncPanelProps)
             onClick={() => void handleTest()}
             className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1.5 text-[12px] font-medium text-ink disabled:opacity-50"
           >
-            <Wifi size={12.5} />{testing ? '检测读写中…' : '测试连接'}
+            <Wifi size={12.5} strokeWidth={1.65} />{testing ? '检测读写中…' : '测试连接'}
           </button>
           {pairingProfile && (
             <button
               type="button" onClick={() => setPairingOpen((v) => !v)}
               className="inline-flex items-center gap-1 text-[12px] text-ink-secondary hover:text-ink"
             >
-              <QrCode size={12} />{pairingOpen ? '收起配对码' : '生成手机配对码'}
+              <QrCode size={12} strokeWidth={1.65} />{pairingOpen ? '收起配对码' : '生成手机配对码'}
             </button>
           )}
         </div>

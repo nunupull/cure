@@ -160,7 +160,7 @@ export function WebDavSyncPanel({ webdavSession, syncState, prefill }: WebDavSyn
               <span>已连接 WebDAV：{webdavSession.username}</span>
               {isE2eeActive && (
                 <span className="inline-flex items-center gap-1 rounded bg-[var(--accent-seal-soft)] px-1.5 py-0.5 text-[12px] text-[var(--accent-seal)]">
-                  <Lock size={11} />
+                  <Lock size={11} strokeWidth={1.65} />
                   端到端加密（{webdavSession.e2ee?.keyId}）
                 </span>
               )}
@@ -178,6 +178,7 @@ export function WebDavSyncPanel({ webdavSession, syncState, prefill }: WebDavSyn
             >
               <RefreshCw
                 size={12.5}
+                strokeWidth={1.65}
                 className={syncState.status === 'syncing' ? 'animate-spin' : ''}
               />
               立即同步
@@ -187,7 +188,7 @@ export function WebDavSyncPanel({ webdavSession, syncState, prefill }: WebDavSyn
               onClick={() => setPairingOpen((v) => !v)}
               className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1 text-[12px] text-ink"
             >
-              <QrCode size={12.5} />
+              <QrCode size={12.5} strokeWidth={1.65} />
               手机配对码
             </button>
             <button
@@ -199,7 +200,7 @@ export function WebDavSyncPanel({ webdavSession, syncState, prefill }: WebDavSyn
               className="cure-wash rounded-[var(--radius-xs)] p-1.5 text-ink-muted hover:text-[var(--sem-danger)]"
               title="断开 WebDAV"
             >
-              <LogOut size={13.5} />
+              <LogOut size={13.5} strokeWidth={1.65} />
             </button>
           </div>
         </div>
@@ -341,7 +342,7 @@ export function WebDavSyncPanel({ webdavSession, syncState, prefill }: WebDavSyn
             onClick={() => void handleTest()}
             className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1.5 text-[12px] font-medium text-ink disabled:opacity-50"
           >
-            <Wifi size={12.5} />
+            <Wifi size={12.5} strokeWidth={1.65} />
             {testing ? '检测读写中…' : '测试连接'}
           </button>
           {pairingProfile && (
@@ -350,7 +351,7 @@ export function WebDavSyncPanel({ webdavSession, syncState, prefill }: WebDavSyn
               onClick={() => setPairingOpen((v) => !v)}
               className="inline-flex items-center gap-1 text-[12px] text-ink-secondary hover:text-ink"
             >
-              <QrCode size={12} />
+              <QrCode size={12} strokeWidth={1.65} />
               {pairingOpen ? '收起配对码' : '生成手机配对码'}
             </button>
           )}

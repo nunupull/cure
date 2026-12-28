@@ -76,7 +76,7 @@ export function ReadingAnnotationRail({
     <aside className="flex w-56 shrink-0 flex-col border-l border-[var(--hairline)] bg-shell/60 text-[12.5px] xl:w-68">
       <div className="flex items-center justify-between border-b border-[var(--hairline)] px-3.5 py-2.5">
         <span className="flex items-center gap-1.5 font-semibold text-ink">
-          <Highlighter size={14} style={{ color: 'var(--accent-seal)' }} />
+          <Highlighter size={14} strokeWidth={1.65} style={{ color: 'var(--accent-seal)' }} />
           高亮与摘录
         </span>
         <div className="flex items-center gap-1.5">
@@ -88,7 +88,7 @@ export function ReadingAnnotationRail({
             onClick={onCloseRail}
             className="cure-wash rounded-[var(--radius-xs)] p-0.5 text-ink-secondary"
           >
-            <PanelRightClose size={14} />
+            <PanelRightClose size={14} strokeWidth={1.65} />
           </button>
         </div>
       </div>
@@ -112,7 +112,7 @@ export function ReadingAnnotationRail({
                 <div
                   key={ann.id}
                   onClick={() => onSelectAnnotation(ann)}
-                  className="cursor-pointer rounded-[var(--radius-sm)] border-l-[3px] bg-paper p-2.5 transition-shadow"
+                  className="cursor-pointer rounded-[var(--radius-md)] border-l-[3px] bg-paper p-2.5 transition-shadow"
                   style={{
                     borderLeftColor: hlColor,
                     boxShadow: isActive ? '0 0 0 1.5px var(--accent-seal)' : 'var(--shadow-leaf)'
@@ -144,7 +144,7 @@ export function ReadingAnnotationRail({
                         onClick={() => handleDeleteWithUndo(ann)}
                         className="ml-1 text-ink-secondary hover:text-[var(--sem-danger)]"
                       >
-                        <Trash2 size={11.5} />
+                        <Trash2 size={11.5} strokeWidth={1.65} />
                       </button>
                     </div>
                   </div>
@@ -189,7 +189,7 @@ export function ReadingAnnotationRail({
                       <span className="min-w-0 flex-1 truncate font-medium">
                         白板卡片：{validLeaf.title || '未命名卡片'}
                       </span>
-                      <ArrowUpRight size={12} className="shrink-0" />
+                      <ArrowUpRight size={12} strokeWidth={1.65} className="shrink-0" />
                     </button>
                   )}
 
@@ -246,7 +246,7 @@ export function ReadingAnnotationRail({
                       onClick={() => onSendToDesk(ann, 'aside')}
                       className="cure-wash inline-flex flex-1 items-center justify-center gap-1 rounded-[var(--radius-xs)] bg-[var(--accent-seal-soft)] px-1.5 py-1 font-medium text-[var(--accent-seal)]"
                     >
-                      <Send size={10.5} />
+                      <Send size={10.5} strokeWidth={1.65} />
                       加为旁注
                     </button>
                     <button
@@ -254,7 +254,7 @@ export function ReadingAnnotationRail({
                       onClick={() => onSendToDesk(ann, 'body')}
                       className="cure-wash inline-flex flex-1 items-center justify-center gap-1 rounded-[var(--radius-xs)] bg-sunken px-1.5 py-1 font-medium text-ink-secondary"
                     >
-                      <Send size={10.5} />
+                      <Send size={10.5} strokeWidth={1.65} />
                       加为正文
                     </button>
                   </div>

@@ -214,7 +214,7 @@ export const PlacementCard = memo(function PlacementCard({
     >
       {/* Subtle top strip: visible on hover, selection, focus, or folded */}
       <div
-        className={`flex h-7 shrink-0 items-center justify-between gap-1 px-2.5 pt-1 text-[12px] text-ink-muted transition-opacity duration-150 ${
+        className={`flex h-7 shrink-0 items-center justify-between gap-1 px-2 pt-1 text-[12px] text-ink-muted transition-opacity duration-150 ${
           placement.isFolded || isSelected || isFocusing
             ? 'opacity-100'
             : 'opacity-0 group-hover/leaf:opacity-100 group-focus-within/leaf:opacity-100'
@@ -233,19 +233,23 @@ export const PlacementCard = memo(function PlacementCard({
             title={placement.isFolded ? '展开' : '折叠'}
             aria-label={placement.isFolded ? `展开卡片 ${leaf.title || '未命名卡片'}` : `折叠卡片 ${leaf.title || '未命名卡片'}`}
             aria-expanded={!placement.isFolded}
-            className="cure-wash flex h-5 w-5 items-center justify-center rounded-[var(--radius-xs)] text-ink-muted"
+            className="cure-wash flex h-5 w-5 items-center justify-center rounded-[4px] text-ink-muted"
             onClick={(e) => {
               e.stopPropagation();
               updatePlacement(placement.id, { isFolded: !placement.isFolded });
               if (!placement.isFolded && isFocusing) setFocusingPlacement(null);
             }}
           >
-            {placement.isFolded ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+            {placement.isFolded ? (
+              <ChevronRight size={13} strokeWidth={1.65} />
+            ) : (
+              <ChevronDown size={13} strokeWidth={1.65} />
+            )}
           </button>
           <button
             type="button"
             title={`当前：${roleMeta.label}（点击切换笔记角色）`}
-            className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-1.5 py-0.5 text-[12px] font-medium"
+            className="cure-wash inline-flex items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-[12px] font-medium"
             style={{
               color:
                 placement.flowRole === 'aside'
@@ -265,15 +269,15 @@ export const PlacementCard = memo(function PlacementCard({
               );
             }}
           >
-            <RoleIcon size={11.5} strokeWidth={1.7} />
+            <RoleIcon size={11.5} strokeWidth={1.65} />
             <span>{roleMeta.label}</span>
           </button>
           {leaf.createdBy === 'ai' && (
             <span
               title="由 AI 助手生成"
-              className="inline-flex shrink-0 items-center gap-0.5 rounded bg-[var(--accent-indigo-soft)] px-1 py-0.5 text-[12px] font-medium text-[var(--accent-indigo)]"
+              className="inline-flex shrink-0 items-center gap-0.5 rounded-[4px] bg-[var(--accent-indigo-soft)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--accent-indigo)]"
             >
-              <Sparkles size={9} />
+              <Sparkles size={11} strokeWidth={1.65} />
               AI
             </span>
           )}
@@ -286,39 +290,39 @@ export const PlacementCard = memo(function PlacementCard({
               title={sourceMode ? '切回富文本' : '切换 Markdown 源码'}
               aria-label={sourceMode ? '切回富文本' : '切换 Markdown 源码'}
               aria-pressed={sourceMode}
-              className="cure-wash flex h-5 w-5 items-center justify-center rounded-[var(--radius-xs)]"
+              className="cure-wash flex h-5 w-5 items-center justify-center rounded-[4px]"
               style={{ color: sourceMode ? 'var(--accent-seal)' : 'var(--ink-muted)' }}
               onClick={(e) => {
                 e.stopPropagation();
                 setSourceMode((v) => !v);
               }}
             >
-              <Code2 size={12.5} strokeWidth={1.7} />
+              <Code2 size={12.5} strokeWidth={1.65} />
             </button>
           )}
           <button
             type="button"
             title="查看反向链接与来源"
             aria-label="查看反向链接与来源"
-            className="cure-wash flex h-5 w-5 items-center justify-center rounded-[var(--radius-xs)] text-ink-muted"
+            className="cure-wash flex h-5 w-5 items-center justify-center rounded-[4px] text-ink-muted"
             onClick={(e) => {
               e.stopPropagation();
               useUiStore.getState().setInspectorLeafId(placement.leafId);
             }}
           >
-            <Link2 size={12} strokeWidth={1.7} />
+            <Link2 size={12} strokeWidth={1.65} />
           </button>
           <button
             type="button"
             title="从白板移除（卡片保留在库中）"
             aria-label="从白板移除卡片"
-            className="cure-wash flex h-5 w-5 items-center justify-center rounded-[var(--radius-xs)] text-ink-muted hover:text-[var(--sem-danger)]"
+            className="cure-wash flex h-5 w-5 items-center justify-center rounded-[4px] text-ink-muted hover:text-[var(--sem-danger)]"
             onClick={(e) => {
               e.stopPropagation();
               removePlacements([placement.id]);
             }}
           >
-            <X size={12.5} strokeWidth={1.7} />
+            <X size={12.5} strokeWidth={1.65} />
           </button>
         </div>
       </div>
@@ -405,9 +409,9 @@ export const PlacementCard = memo(function PlacementCard({
                 annotationId: leaf.sourceAnnotationId ?? undefined
               });
             }}
-            className="inline-flex max-w-full items-center gap-1 rounded-[var(--radius-xs)] bg-[var(--accent-indigo-soft)] px-2 py-0.5 text-[12px] text-[var(--accent-indigo)] hover:underline"
+            className="inline-flex max-w-full items-center gap-1 rounded-[4px] bg-[var(--accent-indigo-soft)] px-2 py-0.5 text-[12px] text-[var(--accent-indigo)] hover:underline"
           >
-            <BookOpen size={10.5} className="shrink-0" />
+            <BookOpen size={11.5} strokeWidth={1.65} className="shrink-0" />
             <span className="truncate">
               {sourceTitle}
               {leaf.sourcePage ? ` · P.${leaf.sourcePage}` : ''}

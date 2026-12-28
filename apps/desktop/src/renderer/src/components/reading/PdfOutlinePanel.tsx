@@ -86,9 +86,9 @@ export function PdfOutlinePanel({ pdfDoc, currentPage, onSelectPage, onClose }: 
               type="button"
               aria-label={isCollapsed ? '展开子章节' : '收起子章节'}
               onClick={() => toggleCollapse(node.id)}
-              className="cure-wash shrink-0 rounded p-0.5 text-ink-secondary"
+              className="cure-wash shrink-0 rounded-[var(--radius-xs)] p-0.5 text-ink-secondary"
             >
-              {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+              {isCollapsed ? <ChevronRight size={12} strokeWidth={1.65} /> : <ChevronDown size={12} strokeWidth={1.65} />}
             </button>
           ) : (
             <span className="w-4 shrink-0" />
@@ -124,16 +124,16 @@ export function PdfOutlinePanel({ pdfDoc, currentPage, onSelectPage, onClose }: 
     >
       <div className="flex items-center justify-between border-b border-[var(--hairline)] px-3 py-2">
         <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
-          <ListTree size={13.5} style={{ color: 'var(--accent-seal)' }} />
+          <ListTree size={13.5} strokeWidth={1.65} style={{ color: 'var(--accent-seal)' }} />
           目录
         </span>
         <button
           type="button"
           aria-label="关闭目录"
           onClick={onClose}
-          className="cure-wash rounded p-0.5 text-ink-secondary"
+          className="cure-wash rounded-[var(--radius-xs)] p-0.5 text-ink-secondary"
         >
-          <X size={13.5} />
+          <X size={13.5} strokeWidth={1.65} />
         </button>
       </div>
       <div className="flex-1 overflow-y-auto p-1.5">

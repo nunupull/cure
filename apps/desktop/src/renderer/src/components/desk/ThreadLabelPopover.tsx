@@ -70,7 +70,7 @@ export function ThreadLabelPopover() {
       <div
         role="dialog"
         aria-label="编辑连线关系标签"
-        className="cure-elevated cure-pop-in fixed w-[284px] rounded-[var(--radius-md)] p-2.5 text-[12.5px] text-ink"
+        className="cure-elevated cure-pop-in fixed w-[284px] rounded-[16px] p-3 text-[12.5px] text-ink"
         style={{ left, top, boxShadow: 'var(--shadow-float)' }}
         onPointerDown={(e) => e.stopPropagation()}
       >
@@ -89,25 +89,25 @@ export function ThreadLabelPopover() {
                 close();
               }
             }}
-            className="h-7 flex-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2 text-[12.5px] text-ink placeholder:text-ink-faint focus-visible:border-[var(--accent-seal)] focus-visible:outline-none"
+            className="h-7 flex-1 rounded-[4px] border border-[var(--hairline-strong)] bg-paper px-2 text-[12.5px] text-ink placeholder:text-ink-faint focus-visible:border-[var(--accent-seal)] focus-visible:outline-none"
           />
           <button
             type="button"
             title="保存标签"
             aria-label="保存标签"
             onClick={() => commit()}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-xs)] bg-[var(--accent-seal)] text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)]"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[4px] bg-[var(--accent-seal)] text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)]"
           >
-            <Check size={13.5} />
+            <Check size={13.5} strokeWidth={1.65} />
           </button>
           <button
             type="button"
             title="关闭"
             aria-label="关闭"
             onClick={close}
-            className="cure-wash flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-xs)] text-ink-muted"
+            className="cure-wash flex h-7 w-7 shrink-0 items-center justify-center rounded-[4px] text-ink-muted"
           >
-            <X size={13.5} />
+            <X size={13.5} strokeWidth={1.65} />
           </button>
         </div>
 
@@ -169,9 +169,9 @@ export function ThreadLabelPopover() {
                 type="button"
                 title="恢复默认弧度"
                 onClick={() => updateThread(thread.id, { controlPoints: [] })}
-                className="cure-wash inline-flex items-center gap-0.5 rounded-[var(--radius-xs)] px-1.5 py-0.5 text-ink-muted"
+                className="cure-wash inline-flex items-center gap-0.5 rounded-[4px] px-1.5 py-0.5 text-ink-muted"
               >
-                <RotateCcw size={12} />
+                <RotateCcw size={12} strokeWidth={1.65} />
                 <span>复位</span>
               </button>
             )}
@@ -184,9 +184,9 @@ export function ThreadLabelPopover() {
                 useUiStore.getState().selectThread(null);
                 close();
               }}
-              className="cure-wash rounded-[var(--radius-xs)] p-1 text-ink-muted hover:text-[var(--sem-danger)]"
+              className="cure-wash rounded-[4px] p-1 text-ink-muted hover:text-[var(--sem-danger)]"
             >
-              <Trash2 size={13} />
+              <Trash2 size={13} strokeWidth={1.65} />
             </button>
           </div>
         </div>

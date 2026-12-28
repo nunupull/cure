@@ -96,12 +96,12 @@ export function EditorAutocompleteMenu({
     <div
       role="listbox"
       aria-label={MENU_HEADER_LABELS[state.kind]}
-      className="cure-elevated cure-pop-in absolute max-h-64 w-72 min-w-[260px] overflow-y-auto rounded-[var(--radius-md)] py-1"
+      className="cure-elevated cure-pop-in absolute max-h-64 w-72 min-w-[260px] overflow-y-auto rounded-[var(--radius-md)] p-1"
       style={{ top: state.top, left: state.left, zIndex: 'var(--z-popover)' }}
       onMouseDown={(e) => e.preventDefault()}
       onPointerDown={(e) => e.stopPropagation()}
     >
-      <div className="border-b border-[var(--hairline)] px-2.5 py-1 text-[12px] font-medium text-ink-muted">
+      <div className="mb-0.5 border-b border-[var(--hairline)] px-2 py-1 text-[12px] font-medium text-ink-muted">
         {MENU_HEADER_LABELS[state.kind]}
       </div>
       {items.map((item, idx) => {
@@ -113,7 +113,7 @@ export function EditorAutocompleteMenu({
             type="button"
             role="option"
             aria-selected={active}
-            className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[13px] text-ink"
+            className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-left text-[13px] text-ink"
             style={{ backgroundColor: active ? 'var(--wash-hover)' : 'transparent' }}
             onClick={() => {
               item.apply(editor, state);

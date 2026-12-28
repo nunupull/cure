@@ -25,7 +25,7 @@ export function ManuscriptAsideCard({
     <div
       data-tint={aside.placement.tint}
       onFocusCapture={onActivate}
-      className="rounded-[var(--radius-sm)] border-l-2 border-[var(--accent-seal)] px-3 py-2 text-[12.5px]"
+      className="rounded-[var(--radius-sm)] border-l-2 border-[var(--accent-seal)] px-3 py-2 text-[length:var(--type-aside,13px)] leading-[var(--leading-aside,1.6)]"
       style={{ backgroundColor: 'var(--leaf-bg)', boxShadow: 'var(--shadow-leaf)' }}
     >
       {aside.relationLabel && (
@@ -51,9 +51,9 @@ export function ManuscriptAsideCard({
               annotationId: aside.leaf.sourceAnnotationId ?? undefined
             })
           }
-          className="cure-no-print mt-1.5 inline-flex max-w-full items-center gap-1 text-[12px] text-[var(--accent-indigo)] hover:underline"
+          className="cure-no-print cure-tabular mt-1.5 inline-flex max-w-full items-center gap-1 text-[12px] text-[var(--accent-indigo)] tabular-nums hover:underline"
         >
-          <BookOpen size={11} className="shrink-0" />
+          <BookOpen size={12} strokeWidth={1.65} className="shrink-0" />
           <span className="truncate">
             {sourceTitle}
             {aside.leaf.sourcePage ? ` · P.${aside.leaf.sourcePage}` : ''}

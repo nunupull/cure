@@ -129,8 +129,11 @@ export function ManuscriptOutlineRail({
       aria-label="笔记大纲"
       className="cure-no-print w-56 shrink-0 overflow-y-auto border-r border-[var(--hairline)] bg-shell/60 px-2.5 py-3 select-none"
     >
-      <div className="mb-2 px-2 text-[12px] font-medium tracking-wider text-ink-muted uppercase">
-        笔记大纲（拖拽可调序）
+      <div className="mb-2 flex items-center justify-between gap-2 px-2 text-[12px] font-medium text-ink-muted">
+        <span className="tracking-wider uppercase">笔记大纲</span>
+        <span className="cure-tabular rounded-[var(--radius-xs)] bg-sunken px-1.5 py-0.5 text-[12px] text-ink-muted tabular-nums">
+          {totalCount} 节
+        </span>
       </div>
       {projection.chapters.map((chap) => (
         <div key={chap.id} className="mb-3">
@@ -199,6 +202,7 @@ export function ManuscriptOutlineRail({
 
                 <GripVertical
                   size={12}
+                  strokeWidth={1.65}
                   aria-hidden="true"
                   className="shrink-0 cursor-grab text-ink-faint opacity-0 transition-opacity group-hover/out:opacity-100 group-focus-within/out:opacity-100"
                 />
@@ -222,7 +226,7 @@ export function ManuscriptOutlineRail({
                     }
                   }}
                 >
-                  <span className="cure-tabular mr-1.5 text-[12px] text-ink-faint">
+                  <span className="cure-tabular mr-1.5 text-[12px] text-ink-faint tabular-nums">
                     {item.index + 1}.
                   </span>
                   {itemTitle}
@@ -238,7 +242,7 @@ export function ManuscriptOutlineRail({
                     className="rounded p-0.5 text-ink-muted hover:text-ink disabled:opacity-25"
                     onClick={() => onReorderPlacement(deskId, item.placement.id, item.index - 1)}
                   >
-                    <ArrowUp size={12} />
+                    <ArrowUp size={12} strokeWidth={1.65} />
                   </button>
                   <button
                     type="button"
@@ -249,7 +253,7 @@ export function ManuscriptOutlineRail({
                     className="rounded p-0.5 text-ink-muted hover:text-ink disabled:opacity-25"
                     onClick={() => onReorderPlacement(deskId, item.placement.id, item.index + 1)}
                   >
-                    <ArrowDown size={12} />
+                    <ArrowDown size={12} strokeWidth={1.65} />
                   </button>
                 </div>
               </div>

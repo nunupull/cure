@@ -139,7 +139,7 @@ export function LeafHistoryPanel({ leaf }: { leaf: Leaf }) {
     <section className="mt-4 border-t border-[var(--hairline)] pt-3.5">
       <div className="mb-2 flex items-center justify-between gap-2">
         <h3 className="cure-tabular flex items-center gap-1 text-[12px] font-semibold tracking-wider text-ink-muted uppercase">
-          <History size={12} />
+          <History size={12} strokeWidth={1.65} />
           <span>版本历史（{revisions.length}）</span>
           {conflictCount > 0 && (
             <span className="rounded-full bg-[var(--accent-seal-soft)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--accent-seal)]">
@@ -151,9 +151,9 @@ export function LeafHistoryPanel({ leaf }: { leaf: Leaf }) {
           type="button"
           disabled={savingSnap}
           onClick={() => void handleManualSnapshot()}
-          className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2 py-0.5 text-[12px] font-medium text-ink disabled:opacity-50"
+          className="cure-wash inline-flex items-center gap-1 rounded-[4px] border border-[var(--hairline-strong)] bg-paper px-2 py-0.5 text-[12px] font-medium text-ink disabled:opacity-50"
         >
-          <BookmarkPlus size={11.5} />
+          <BookmarkPlus size={11.5} strokeWidth={1.65} />
           存快照
         </button>
       </div>
@@ -161,9 +161,7 @@ export function LeafHistoryPanel({ leaf }: { leaf: Leaf }) {
       {loading && revisions.length === 0 ? (
         <p className="text-[12px] text-ink-secondary">正在读取历史版本…</p>
       ) : revisions.length === 0 ? (
-        <p className="text-[12px] text-ink-secondary">
-          编辑或同步覆盖卡片时会自动保留最近 50 个版本，也可点击右上角手动存快照。
-        </p>
+        <p className="text-[12px] text-ink-muted">暂无历史快照</p>
       ) : (
         <div className="flex max-h-72 flex-col gap-1.5 overflow-y-auto pr-0.5">
           {revisions.map((rev) => {
@@ -174,23 +172,23 @@ export function LeafHistoryPanel({ leaf }: { leaf: Leaf }) {
             return (
               <div
                 key={rev.revId}
-                className="rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-paper/85"
+                className="rounded-[8px] border border-[var(--hairline)] bg-paper/85"
               >
-                <div className="flex items-center justify-between gap-1.5 px-2.5 py-1.5">
+                <div className="flex items-center justify-between gap-1.5 p-2">
                   <button
                     type="button"
                     onClick={() => void handleToggleDiff(rev)}
                     className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                   >
                     {isExpanded ? (
-                      <ChevronDown size={12.5} className="shrink-0 text-ink-muted" />
+                      <ChevronDown size={12.5} strokeWidth={1.65} className="shrink-0 text-ink-muted" />
                     ) : (
-                      <ChevronRight size={12.5} className="shrink-0 text-ink-muted" />
+                      <ChevronRight size={12.5} strokeWidth={1.65} className="shrink-0 text-ink-muted" />
                     )}
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span
-                          className="rounded px-1.5 py-0.5 text-[12px] font-medium"
+                          className="rounded-[4px] px-1.5 py-0.5 text-[12px] font-medium"
                           style={{ backgroundColor: badge.bg, color: badge.color }}
                         >
                           {badge.label}
@@ -212,9 +210,9 @@ export function LeafHistoryPanel({ leaf }: { leaf: Leaf }) {
                     type="button"
                     disabled={restoringId !== null}
                     onClick={() => void handleRestore(rev)}
-                    className="cure-wash inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2 py-0.5 text-[12px] font-medium text-[var(--accent-seal)] disabled:opacity-50"
+                    className="cure-wash inline-flex shrink-0 items-center gap-1 rounded-[4px] border border-[var(--hairline-strong)] bg-paper px-2 py-0.5 text-[12px] font-medium text-[var(--accent-seal)] disabled:opacity-50"
                   >
-                    <RotateCcw size={11} />
+                    <RotateCcw size={11.5} strokeWidth={1.65} />
                     {restoringId === rev.revId ? '恢复中…' : '恢复此版本'}
                   </button>
                 </div>

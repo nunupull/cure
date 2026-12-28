@@ -161,7 +161,7 @@ export function VaultBackupPanel({ open, busy, setBusy, onCloseModal }: VaultBac
             onClick={() => void handleExportFullBackup()}
             className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-xs)] border border-[var(--accent-seal)]/45 bg-paper px-3 py-1.5 text-[12.5px] font-medium text-ink disabled:opacity-50"
           >
-            <ShieldCheck size={13.5} className="text-[var(--accent-seal)]" />
+            <ShieldCheck size={13.5} strokeWidth={1.65} className="text-[var(--accent-seal)]" />
             {encryptExport ? '导出加密备份 (.curebak)' : '导出整库备份 (.curebak)'}
           </button>
           <button
@@ -170,7 +170,7 @@ export function VaultBackupPanel({ open, busy, setBusy, onCloseModal }: VaultBac
             onClick={() => void handlePickRestore()}
             className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-3 py-1.5 text-[12.5px] font-medium text-ink disabled:opacity-50"
           >
-            <ArchiveRestore size={13.5} />
+            <ArchiveRestore size={13.5} strokeWidth={1.65} />
             从备份恢复文库
           </button>
         </div>
@@ -182,7 +182,7 @@ export function VaultBackupPanel({ open, busy, setBusy, onCloseModal }: VaultBac
             onChange={(e) => setEncryptExport(e.target.checked)}
             className="accent-[var(--accent-seal)]"
           />
-          <Lock size={12} />
+          <Lock size={12} strokeWidth={1.65} />
           使用口令加密导出
         </label>
       </div>
@@ -209,7 +209,7 @@ export function VaultBackupPanel({ open, busy, setBusy, onCloseModal }: VaultBac
           }}
         >
           <span className="inline-flex items-center gap-1 font-medium text-ink">
-            <Lock size={12} className="text-[var(--accent-seal)]" />
+            <Lock size={12} strokeWidth={1.65} className="text-[var(--accent-seal)]" />
             解密「{pendingRestoreName}」：
           </span>
           <input
@@ -250,7 +250,7 @@ export function VaultBackupPanel({ open, busy, setBusy, onCloseModal }: VaultBac
             onChange={(e) => void handleToggleAutoBackup(e.target.checked)}
             className="accent-[var(--accent-seal)]"
           />
-          <Clock size={12.5} className="text-ink-secondary" />
+          <Clock size={12.5} strokeWidth={1.65} className="text-ink-secondary" />
           自动每日备份（保留最近 {autoStatus?.keepLast ?? 7} 份）
         </label>
 
@@ -274,7 +274,7 @@ export function VaultBackupPanel({ open, busy, setBusy, onCloseModal }: VaultBac
             onClick={() => void handleRunAutoBackupNow()}
             className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2 py-0.5 text-[12px] text-ink disabled:opacity-50"
           >
-            <RefreshCw size={11.5} className={autoBusy ? 'animate-spin' : ''} />
+            <RefreshCw size={11.5} strokeWidth={1.65} className={autoBusy ? 'animate-spin' : ''} />
             立即生成今日备份
           </button>
         </div>

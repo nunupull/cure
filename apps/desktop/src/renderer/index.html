@@ -17,22 +17,52 @@
         background-color: #1d1b19;
         color-scheme: dark;
       }
+      html[data-paper='linen']:not([data-theme='dark']) {
+        background-color: #f2f4ed;
+      }
+      html[data-paper='linen'][data-theme='dark'] {
+        background-color: #161c17;
+      }
+      html[data-paper='porcelain']:not([data-theme='dark']) {
+        background-color: #f3f6f9;
+      }
+      html[data-paper='porcelain'][data-theme='dark'] {
+        background-color: #151a20;
+      }
+      html[data-paper='travertine']:not([data-theme='dark']) {
+        background-color: #f4eee6;
+      }
+      html[data-paper='travertine'][data-theme='dark'] {
+        background-color: #171a21;
+      }
     </style>
     <script>
       (() => {
         try {
           const saved = localStorage.getItem('cure:theme') || 'system';
-          const dark =
-            saved === 'dark' ||
-            (saved === 'system' &&
-              window.matchMedia &&
-              window.matchMedia('(prefers-color-scheme: dark)').matches);
+          const prefersDark =
+            window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          const resolved = saved === 'dark' || (saved === 'system' && prefersDark) ? 'dark' : 'light';
           const r = document.documentElement;
-          r.dataset.theme = dark ? 'dark' : 'light';
-          r.style.colorScheme = dark ? 'dark' : 'light';
-          r.style.backgroundColor = dark ? '#1d1b19' : '#f8f5ef';
+          const paperRaw = localStorage.getItem('cure:paper-stock') || 'xuan';
+          const paper =
+            paperRaw === 'linen' || paperRaw === 'porcelain' || paperRaw === 'travertine'
+              ? paperRaw
+              : 'xuan';
+          const chrome = {
+            xuan: { light: '#F8F5EF', dark: '#1D1B19' },
+            linen: { light: '#F2F4ED', dark: '#161C17' },
+            porcelain: { light: '#F3F6F9', dark: '#151A20' },
+            travertine: { light: '#F4EEE6', dark: '#171A21' }
+          };
+          r.dataset.theme = resolved;
+          r.dataset.paper = paper;
+          r.style.colorScheme = resolved;
+          r.style.backgroundColor = chrome[paper][resolved];
           const voice = localStorage.getItem('cure:reading-voice') || 'sans';
-          r.dataset.readingVoice = voice === 'serif' ? 'serif' : 'sans';
+          r.dataset.readingVoice = voice === 'serif' || voice === 'mixed' ? voice : 'sans';
+          const scale = localStorage.getItem('cure:reading-scale') || 'standard';
+          r.dataset.readingScale = scale === 'compact' || scale === 'relaxed' ? scale : 'standard';
         } catch {}
       })();
     </script>

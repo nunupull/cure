@@ -65,19 +65,19 @@ export function ReadingWebClipModal({
             type="button"
             aria-label="关闭剪藏弹窗"
             onClick={onClose}
-            className="cure-wash rounded p-1 text-ink-muted"
+            className="cure-wash rounded-[var(--radius-xs)] p-1 text-ink-muted"
           >
-            <X size={15} />
+            <X size={15} strokeWidth={1.65} />
           </button>
         </div>
 
         <div className="flex flex-col gap-3 p-5 text-[13px]">
-          <div className="flex items-center gap-1 rounded-[var(--radius-sm)] bg-sunken p-0.5 text-[12px]">
+          <div className="flex items-center gap-0.5 rounded-[var(--radius-sm)] bg-sunken p-[3px] text-[12px]">
             <button
               type="button"
               aria-pressed={clipTab === 'url'}
               onClick={() => setClipTab('url')}
-              className="flex-1 rounded-[4px] py-1 font-medium"
+              className="flex-1 rounded-[5px] py-1 font-medium"
               style={{
                 backgroundColor: clipTab === 'url' ? 'var(--surface-paper)' : 'transparent',
                 color: clipTab === 'url' ? 'var(--ink-primary)' : 'var(--ink-muted)'
@@ -89,7 +89,7 @@ export function ReadingWebClipModal({
               type="button"
               aria-pressed={clipTab === 'html'}
               onClick={() => setClipTab('html')}
-              className="flex-1 rounded-[4px] py-1 font-medium"
+              className="flex-1 rounded-[5px] py-1 font-medium"
               style={{
                 backgroundColor: clipTab === 'html' ? 'var(--surface-paper)' : 'transparent',
                 color: clipTab === 'html' ? 'var(--ink-primary)' : 'var(--ink-muted)'
@@ -140,7 +140,7 @@ export function ReadingWebClipModal({
               onClick={() => void handleSubmit()}
               className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-seal)] px-4 py-1.5 text-[12.5px] font-medium text-[var(--ink-on-seal)] hover:bg-[var(--accent-seal-hover)] disabled:opacity-45"
             >
-              {clipBusy && <Loader2 size={13} className="animate-spin" />}
+              {clipBusy && <Loader2 size={13} strokeWidth={1.65} className="animate-spin" />}
               {clipBusy ? '正在提取…' : '保存到书摘'}
             </button>
           </div>

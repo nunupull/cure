@@ -30,9 +30,9 @@ export function MindmapProsePanel({ leafId, onClose }: MindmapProsePanelProps) {
       onPointerDown={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
     >
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline)] bg-shell/65 px-3.5 py-2 text-[12.5px]">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline)] bg-shell/65 px-3 py-2 text-[12.5px]">
         <div className="flex min-w-0 items-center gap-1.5 font-semibold text-ink">
-          <FileText size={13.5} className="shrink-0 text-[var(--accent-seal)]" />
+          <FileText size={13.5} strokeWidth={1.65} className="shrink-0 text-[var(--accent-seal)]" />
           <span className="truncate">{leaf.title || '未命名卡片'}</span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
@@ -43,13 +43,13 @@ export function MindmapProsePanel({ leafId, onClose }: MindmapProsePanelProps) {
               setAssistantOpen(false);
               setInspectorLeafId(inspectorLeafId === leaf.id ? null : leaf.id);
             }}
-            className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-1.5 py-0.5 text-[12px] text-ink-secondary"
+            className="cure-wash inline-flex items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-[12px] text-ink-secondary"
             style={{
               backgroundColor: inspectorLeafId === leaf.id ? 'var(--wash-hover)' : undefined,
               color: inspectorLeafId === leaf.id ? 'var(--accent-indigo)' : undefined
             }}
           >
-            <Link2 size={12} />
+            <Link2 size={12} strokeWidth={1.65} />
             <span>双链详情</span>
           </button>
           <button
@@ -57,9 +57,9 @@ export function MindmapProsePanel({ leafId, onClose }: MindmapProsePanelProps) {
             aria-label="关闭正文面板"
             title="关闭正文面板"
             onClick={onClose}
-            className="cure-wash rounded-[var(--radius-xs)] p-1 text-ink-muted"
+            className="cure-wash rounded-[4px] p-1 text-ink-muted"
           >
-            <X size={13.5} />
+            <X size={13.5} strokeWidth={1.65} />
           </button>
         </div>
       </div>

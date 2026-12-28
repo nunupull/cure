@@ -101,7 +101,7 @@ export const FolioGroup = memo(function FolioGroup({
       data-folio-collapsed={folio.isCollapsed ? 'true' : 'false'}
       data-tint={folio.tint}
       className={`group/folio absolute select-none ${
-        folio.isCollapsed ? 'rounded-[11px]' : 'rounded-[16px]'
+        folio.isCollapsed ? 'rounded-[12px]' : 'rounded-[16px]'
       }`}
       style={{
         transform: `translate(${folio.x}px, ${folio.y}px)`,
@@ -113,8 +113,8 @@ export const FolioGroup = memo(function FolioGroup({
         boxShadow: isDropTarget
           ? '0 0 0 2px var(--accent-seal), 0 0 0 5px var(--accent-seal-ring)'
           : isSelected
-            ? `0 0 0 1.5px var(--accent-seal), 0 8px 28px oklch(0.05 0.004 72 / 0.16)${collapsedDeckShadow}`
-            : `inset 0 0 0 1px color-mix(in oklch, var(--folio-border) 58%, transparent), inset 0 1px 0 color-mix(in oklch, white 7%, transparent), 0 6px 24px oklch(0.05 0.004 72 / 0.10)${collapsedDeckShadow}`,
+            ? `0 0 0 1.5px var(--accent-seal), 0 8px 28px color-mix(in oklch, var(--shadow-base) 18%, transparent)${collapsedDeckShadow}`
+            : `inset 0 0 0 1px color-mix(in oklch, var(--folio-border) 58%, transparent), inset 0 1px 0 var(--elevated-inner-rim), 0 6px 24px color-mix(in oklch, var(--shadow-base) 11%, transparent)${collapsedDeckShadow}`,
         transition: isMoving
           ? 'none'
           : 'box-shadow 140ms var(--ease-out-silk), width 160ms var(--ease-out-silk), height 160ms var(--ease-out-silk)'
@@ -154,7 +154,11 @@ export const FolioGroup = memo(function FolioGroup({
               toggleCollapsed();
             }}
           >
-            {folio.isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+            {folio.isCollapsed ? (
+              <ChevronRight size={14} strokeWidth={1.65} />
+            ) : (
+              <ChevronDown size={14} strokeWidth={1.65} />
+            )}
           </button>
 
           <span
@@ -186,12 +190,12 @@ export const FolioGroup = memo(function FolioGroup({
                   setEditingTitle(false);
                 }
               }}
-              className="min-w-0 flex-1 rounded-[var(--radius-xs)] bg-paper px-1.5 py-0.5 text-[13px] font-semibold tracking-[-0.01em] text-ink"
+              className="min-w-0 flex-1 rounded-[var(--radius-xs)] bg-paper px-1.5 py-0.5 text-[13px] font-semibold text-ink"
             />
           ) : (
             <span
               data-folio-title="true"
-              className="truncate text-[13px] font-semibold tracking-[-0.01em] text-ink/90"
+              className="truncate text-[13px] font-semibold text-ink/90"
               onDoubleClick={(e) => {
                 e.stopPropagation();
                 setDraft(folio.title);
@@ -219,7 +223,7 @@ export const FolioGroup = memo(function FolioGroup({
                 fitFolioToChildren(folio.id);
               }}
             >
-              <Maximize2 size={12.5} />
+              <Maximize2 size={12.5} strokeWidth={1.65} />
             </button>
           )}
           <button
@@ -232,7 +236,7 @@ export const FolioGroup = memo(function FolioGroup({
               removeFolios([folio.id]);
             }}
           >
-            <X size={13} />
+            <X size={13} strokeWidth={1.65} />
           </button>
         </div>
       </div>

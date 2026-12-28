@@ -13,8 +13,40 @@ interface ScreenBox {
   ownerId?: string;
 }
 
+interface ResolvedGraphPalette {
+  bg: string;
+  ink: string;
+  muted: string;
+  seal: string;
+  indigo: string;
+  bamboo: string;
+  amber: string;
+  fontUi: string;
+}
+
 function boxesOverlap(a: ScreenBox, b: ScreenBox): boolean {
   return a.x1 < b.x2 && a.x2 > b.x1 && a.y1 < b.y2 && a.y2 > b.y1;
+}
+
+export function sampleGraphCanvasPalette(isDark: boolean): ResolvedGraphPalette {
+  const cs =
+    typeof document !== 'undefined' ? getComputedStyle(document.documentElement) : null;
+  const read = (name: string, fallback: string): string =>
+    cs?.getPropertyValue(name).trim() || fallback;
+
+  return {
+    bg: read('--surface-canvas', isDark ? '#191716' : '#F6F3EC'),
+    ink: read('--ink-primary', isDark ? '#EDEAE4' : '#221F1B'),
+    muted: read('--ink-muted', isDark ? '#ACA69E' : '#6F685E'),
+    seal: read('--accent-seal', isDark ? '#E18878' : '#B54434'),
+    indigo: read('--accent-indigo', isDark ? '#7FA2D8' : '#3A5A8C'),
+    bamboo: read('--sem-success', isDark ? '#70B078' : '#3E7546'),
+    amber: read('--sem-warning', isDark ? '#D8AB56' : '#A47118'),
+    fontUi: read(
+      '--font-ui',
+      '"Inter", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif'
+    )
+  };
 }
 
 export function useGraphCanvasRenderer(params: {
@@ -26,8 +58,19 @@ export function useGraphCanvasRenderer(params: {
   selectedNodeId: string | null;
   hoveredNodeId: string | null;
   theme: ThemePreference;
+  paperStock?: string;
 }): void {
-  const { hostRef, canvasRef, graph, nodeById, cam, selectedNodeId, hoveredNodeId, theme } = params;
+  const {
+    hostRef,
+    canvasRef,
+    graph,
+    nodeById,
+    cam,
+    selectedNodeId,
+    hoveredNodeId,
+    theme,
+    paperStock
+  } = params;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -46,32 +89,13 @@ export function useGraphCanvasRenderer(params: {
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
+      const rootTheme = document.documentElement.dataset.theme;
       const isDark =
-        theme === 'dark' ||
-        (theme === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches);
-      const pal = isDark
-        ? {
-            bg: '#1D1B19',
-            ink: '#EFECE6',
-            muted: '#8E867B',
-            edge: 'rgba(190, 182, 172, 0.22)',
-            edgeDim: 'rgba(190, 182, 172, 0.06)',
-            seal: '#D96554',
-            indigo: '#7297CE',
-            bamboo: '#6EA875',
-            amber: '#D4A857'
-          }
-        : {
-            bg: '#F6F3EC',
-            ink: '#221F1B',
-            muted: '#7A7267',
-            edge: 'rgba(84, 78, 70, 0.20)',
-            edgeDim: 'rgba(84, 78, 70, 0.05)',
-            seal: '#B54434',
-            indigo: '#3A5A8C',
-            bamboo: '#487A4E',
-            amber: '#B28228'
-          };
+        rootTheme === 'dark' ||
+        (rootTheme !== 'light' &&
+          (theme === 'dark' ||
+            (theme === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches)));
+      const pal = sampleGraphCanvasPalette(isDark);
 
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -96,15 +120,14 @@ export function useGraphCanvasRenderer(params: {
         else if (edge.kind === 'tag') ctx.setLineDash([2.5 / cam.zoom, 3.5 / cam.zoom]);
         else ctx.setLineDash([]);
         ctx.lineWidth = (highlighted ? 2 : 1.15) / Math.max(0.55, Math.sqrt(cam.zoom));
+        ctx.globalAlpha = highlighted ? 1 : spotlightId ? 0.1 : 0.28;
         ctx.strokeStyle = highlighted
           ? edge.kind === 'citation'
             ? pal.indigo
             : edge.kind === 'tag'
               ? pal.bamboo
               : pal.seal
-          : spotlightId
-            ? pal.edgeDim
-            : pal.edge;
+          : pal.muted;
         ctx.moveTo(a.x, a.y);
         ctx.lineTo(b.x, b.y);
         ctx.stroke();
@@ -184,13 +207,23 @@ export function useGraphCanvasRenderer(params: {
         if (sx < -160 || sx > w + 160 || sy < -24 || sy > h + 24) continue;
 
         const fontSize = isPrimary ? 13 : 12.5;
-        ctx.font = `${isPrimary ? 600 : 500} ${fontSize}px -apple-system, "Segoe UI", "Noto Sans SC", "PingFang SC", sans-serif`;
+        ctx.font = `${isPrimary ? 600 : 500} ${fontSize}px ${pal.fontUi}`;
         const text = node.label.length > 20 ? `${node.label.slice(0, 20)}…` : node.label;
         const tw = Math.ceil(ctx.measureText(text).width);
         const halfH = 8.5;
 
-        const rightBox: ScreenBox = { x1: sx + sr + 6, y1: sy - halfH, x2: sx + sr + 6 + tw + 4, y2: sy + halfH };
-        const leftBox: ScreenBox = { x1: sx - sr - 6 - tw - 4, y1: sy - halfH, x2: sx - sr - 6, y2: sy + halfH };
+        const rightBox: ScreenBox = {
+          x1: sx + sr + 6,
+          y1: sy - halfH,
+          x2: sx + sr + 6 + tw + 4,
+          y2: sy + halfH
+        };
+        const leftBox: ScreenBox = {
+          x1: sx - sr - 6 - tw - 4,
+          y1: sy - halfH,
+          x2: sx - sr - 6,
+          y2: sy + halfH
+        };
 
         const collides = (cand: ScreenBox): boolean =>
           occupiedBoxes.some((b) => b.ownerId !== node.id && boxesOverlap(cand, b));
@@ -225,6 +258,14 @@ export function useGraphCanvasRenderer(params: {
     draw();
     const ro = new ResizeObserver(draw);
     ro.observe(host);
-    return () => ro.disconnect();
-  }, [cam, canvasRef, graph, hostRef, hoveredNodeId, nodeById, selectedNodeId, theme]);
+    const mo = new MutationObserver(draw);
+    mo.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'data-paper']
+    });
+    return () => {
+      ro.disconnect();
+      mo.disconnect();
+    };
+  }, [cam, canvasRef, graph, hostRef, hoveredNodeId, nodeById, paperStock, selectedNodeId, theme]);
 }

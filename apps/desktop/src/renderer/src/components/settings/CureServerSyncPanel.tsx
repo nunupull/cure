@@ -151,7 +151,7 @@ export function CureServerSyncPanel({
                 <span>已登录：{session.username}</span>
                 {isE2eeActive && (
                   <span className="inline-flex items-center gap-1 rounded bg-[var(--accent-seal-soft)] px-1.5 py-0.5 text-[12px] text-[var(--accent-seal)]">
-                    <Lock size={11} />
+                    <Lock size={11} strokeWidth={1.65} />
                     端到端加密（{session.e2ee?.keyId}）
                   </span>
                 )}
@@ -169,6 +169,7 @@ export function CureServerSyncPanel({
               >
                 <RefreshCw
                   size={12.5}
+                  strokeWidth={1.65}
                   className={syncState.status === 'syncing' ? 'animate-spin' : ''}
                 />
                 立即同步
@@ -178,7 +179,7 @@ export function CureServerSyncPanel({
                 onClick={() => setPairingOpen((v) => !v)}
                 className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1 text-[12px] text-ink"
               >
-                <QrCode size={12.5} />
+                <QrCode size={12.5} strokeWidth={1.65} />
                 手机配对码
               </button>
               <button
@@ -192,7 +193,7 @@ export function CureServerSyncPanel({
                 className="cure-wash rounded-[var(--radius-xs)] p-1.5 text-ink-muted hover:text-[var(--sem-danger)]"
                 title="退出登录"
               >
-                <LogOut size={13.5} />
+                <LogOut size={13.5} strokeWidth={1.65} />
               </button>
             </div>
           </div>
@@ -208,10 +209,10 @@ export function CureServerSyncPanel({
               className="flex w-full items-center justify-between px-3 py-1.5 text-[12px] text-ink-secondary hover:text-ink"
             >
               <span className="inline-flex items-center gap-1.5">
-                <KeyRound size={12} />
+                <KeyRound size={12} strokeWidth={1.65} />
                 修改密码
               </span>
-              {pwOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              {pwOpen ? <ChevronDown size={13} strokeWidth={1.65} /> : <ChevronRight size={13} strokeWidth={1.65} />}
             </button>
             {pwOpen && (
               <form
@@ -270,10 +271,10 @@ export function CureServerSyncPanel({
               className="flex w-full items-center justify-between px-3 py-1.5 text-[12px] text-ink-secondary hover:text-ink"
             >
               <span className="inline-flex items-center gap-1.5">
-                <Laptop size={12} />
+                <Laptop size={12} strokeWidth={1.65} />
                 已登录设备管理
               </span>
-              {devicesOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              {devicesOpen ? <ChevronDown size={13} strokeWidth={1.65} /> : <ChevronRight size={13} strokeWidth={1.65} />}
             </button>
             {devicesOpen && (
               <div className="flex flex-col gap-1.5 border-t border-[var(--hairline)] px-3 py-2 text-[12px]">
@@ -322,7 +323,7 @@ export function CureServerSyncPanel({
                             }}
                             className="cure-wash inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] px-2 py-0.5 text-[12px] text-ink-secondary hover:text-[var(--sem-danger)]"
                           >
-                            <Trash2 size={11} />
+                            <Trash2 size={11} strokeWidth={1.65} />
                             踢出
                           </button>
                         )}
@@ -376,7 +377,7 @@ export function CureServerSyncPanel({
               onClick={() => void handleTestConnection()}
               className="cure-wash inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2.5 py-1.5 text-[12px] font-medium text-ink disabled:opacity-50"
             >
-              <Wifi size={12.5} />
+              <Wifi size={12.5} strokeWidth={1.65} />
               {testingConn ? '检测中…' : '测试连接'}
             </button>
           </div>
@@ -436,7 +437,7 @@ export function CureServerSyncPanel({
                 onClick={() => setPairingOpen((v) => !v)}
                 className="inline-flex items-center gap-1 text-[12px] text-ink-secondary hover:text-ink"
               >
-                <QrCode size={12} />
+                <QrCode size={12} strokeWidth={1.65} />
                 {pairingOpen ? '收起配对码' : '生成手机配对码'}
               </button>
             </div>

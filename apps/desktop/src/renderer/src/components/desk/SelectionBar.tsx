@@ -82,13 +82,13 @@ export function SelectionBar({ deskId }: { deskId: string }) {
     };
     return (
       <div
-        className="cure-elevated cure-pop-in cure-no-print absolute top-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-[var(--radius-md)] px-2 py-1 text-[12.5px]"
+        className="cure-elevated cure-pop-in cure-no-print absolute top-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-[12px] p-1 text-[12.5px]"
         style={{ zIndex: 'var(--z-rail)' }}
         onPointerDown={(e) => e.stopPropagation()}
       >
         <button
           type="button"
-          className="cure-wash rounded-[var(--radius-xs)] px-2 py-1 text-ink-secondary"
+          className="cure-wash rounded-[8px] px-2.5 py-1 text-ink-secondary"
           onClick={() =>
             updateThread(activeThread.id, {
               kind: activeThread.kind === 'spine' ? 'reference' : 'spine'
@@ -99,30 +99,30 @@ export function SelectionBar({ deskId }: { deskId: string }) {
         </button>
         <button
           type="button"
-          className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-2 py-1 text-ink-secondary"
+          className="cure-wash inline-flex items-center gap-1 rounded-[8px] px-2.5 py-1 text-ink-secondary"
           onClick={() =>
             updateThread(activeThread.id, { routeStyle: nextRoute[activeThread.routeStyle] })
           }
         >
-          <Spline size={13.5} />
+          <Spline size={13.5} strokeWidth={1.65} />
           {routeLabel[activeThread.routeStyle]}
         </button>
         <input
           value={activeThread.label}
           placeholder="连线标签…"
           onChange={(e) => updateThread(activeThread.id, { label: e.target.value })}
-          className="w-24 rounded-[var(--radius-xs)] bg-sunken px-2 py-1 text-[12px] text-ink"
+          className="w-24 rounded-[8px] bg-sunken px-2 py-1 text-[12px] text-ink"
         />
         <button
           type="button"
           title="删除连线"
-          className="cure-wash flex h-7 w-7 items-center justify-center rounded-[var(--radius-xs)] text-[var(--sem-danger)]"
+          className="cure-wash flex h-7 w-7 items-center justify-center rounded-[8px] text-[var(--sem-danger)]"
           onClick={() => {
             removeThread(activeThread.id);
             clearSelection();
           }}
         >
-          <Trash2 size={14} />
+          <Trash2 size={14} strokeWidth={1.65} />
         </button>
       </div>
     );
@@ -140,12 +140,12 @@ export function SelectionBar({ deskId }: { deskId: string }) {
 
   return (
     <div
-      className="cure-elevated cure-pop-in cure-no-print absolute top-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-[var(--radius-md)] px-2 py-1"
+      className="cure-elevated cure-pop-in cure-no-print absolute top-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-[12px] p-1"
       style={{ zIndex: 'var(--z-rail)' }}
       onPointerDown={(e) => e.stopPropagation()}
     >
       {/* 7 Mineral tint dots */}
-      <div className="flex items-center gap-1 pr-1">
+      <div className="flex items-center gap-1 pl-1.5 pr-1">
         {LEAF_TINT_LIST.map((t) => (
           <button
             key={t.id}
@@ -172,19 +172,19 @@ export function SelectionBar({ deskId }: { deskId: string }) {
             title="左对齐"
             onClick={() => batchMoveObjects({ placements: alignRects(rects, 'left'), folios: [], label: '左对齐' })}
           >
-            <AlignStartVertical size={14} />
+            <AlignStartVertical size={14} strokeWidth={1.65} />
           </BarBtn>
           <BarBtn
             title="水平居中对齐"
             onClick={() => batchMoveObjects({ placements: alignRects(rects, 'center'), folios: [], label: '居中对齐' })}
           >
-            <AlignHorizontalJustifyCenter size={14} />
+            <AlignHorizontalJustifyCenter size={14} strokeWidth={1.65} />
           </BarBtn>
           <BarBtn
             title="顶对齐"
             onClick={() => batchMoveObjects({ placements: alignRects(rects, 'top'), folios: [], label: '顶对齐' })}
           >
-            <AlignStartHorizontal size={14} />
+            <AlignStartHorizontal size={14} strokeWidth={1.65} />
           </BarBtn>
           {pList.length >= 3 && (
             <>
@@ -198,7 +198,7 @@ export function SelectionBar({ deskId }: { deskId: string }) {
                   })
                 }
               >
-                <AlignHorizontalSpaceAround size={14} />
+                <AlignHorizontalSpaceAround size={14} strokeWidth={1.65} />
               </BarBtn>
               <BarBtn
                 title="垂直等距分布"
@@ -210,7 +210,7 @@ export function SelectionBar({ deskId }: { deskId: string }) {
                   })
                 }
               >
-                <AlignVerticalSpaceAround size={14} />
+                <AlignVerticalSpaceAround size={14} strokeWidth={1.65} />
               </BarBtn>
             </>
           )}
@@ -224,7 +224,7 @@ export function SelectionBar({ deskId }: { deskId: string }) {
               })
             }
           >
-            <LayoutGrid size={14} />
+            <LayoutGrid size={14} strokeWidth={1.65} />
           </BarBtn>
           <BarBtn
             title="组合为新分组 (Ctrl+G)"
@@ -232,7 +232,7 @@ export function SelectionBar({ deskId }: { deskId: string }) {
               wrapPlacementsInFolio(deskId, pList.map((p) => p.id), '新分组');
             }}
           >
-            <FolderPlus size={14} />
+            <FolderPlus size={14} strokeWidth={1.65} />
           </BarBtn>
         </>
       )}
@@ -249,7 +249,7 @@ export function SelectionBar({ deskId }: { deskId: string }) {
               );
             }}
           >
-            <Copy size={13.5} />
+            <Copy size={13.5} strokeWidth={1.65} />
           </BarBtn>
         </>
       )}
@@ -277,7 +277,11 @@ export function SelectionBar({ deskId }: { deskId: string }) {
               }
             }}
           >
-            {allFoliosCollapsed ? <ChevronsUpDown size={14} /> : <ChevronsDownUp size={14} />}
+            {allFoliosCollapsed ? (
+              <ChevronsUpDown size={14} strokeWidth={1.65} />
+            ) : (
+              <ChevronsDownUp size={14} strokeWidth={1.65} />
+            )}
           </BarBtn>
         </>
       )}
@@ -285,10 +289,10 @@ export function SelectionBar({ deskId }: { deskId: string }) {
       <div className="mx-0.5 h-4 w-px bg-[var(--hairline-strong)]" />
 
       <BarBtn title="置顶" onClick={() => bringToFront(pList.map((p) => p.id), fIds)}>
-        <ArrowUpToLine size={14} />
+        <ArrowUpToLine size={14} strokeWidth={1.65} />
       </BarBtn>
       <BarBtn title="置底" onClick={() => sendToBack(pList.map((p) => p.id), fIds)}>
-        <ArrowDownToLine size={14} />
+        <ArrowDownToLine size={14} strokeWidth={1.65} />
       </BarBtn>
 
       <div className="mx-0.5 h-4 w-px bg-[var(--hairline-strong)]" />
@@ -302,7 +306,7 @@ export function SelectionBar({ deskId }: { deskId: string }) {
           clearSelection();
         }}
       >
-        <Trash2 size={14} />
+        <Trash2 size={14} strokeWidth={1.65} />
       </BarBtn>
     </div>
   );
@@ -325,7 +329,7 @@ function BarBtn({
       title={title}
       aria-label={title}
       onClick={onClick}
-      className="cure-wash flex h-7 w-7 items-center justify-center rounded-[var(--radius-xs)]"
+      className="cure-wash flex h-7 w-7 items-center justify-center rounded-[8px]"
       style={{ color: danger ? 'var(--sem-danger)' : 'var(--ink-secondary)' }}
     >
       {children}

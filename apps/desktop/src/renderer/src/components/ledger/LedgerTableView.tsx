@@ -15,6 +15,7 @@ import {
   STATUS_META,
   type LedgerRow
 } from './ledgerModel';
+import { SectorStateRing } from '../ui/SectorStateRing';
 
 const columnHelper = createColumnHelper<LedgerRow>();
 
@@ -120,19 +121,22 @@ export function LedgerTableView({
           const row = info.row.original;
           const meta = STATUS_META[row.leaf.status];
           return (
-            <select
-              aria-label={`修改 ${row.leaf.title} 状态`}
-              value={row.leaf.status}
-              onChange={(e) => onUpdateStatus(row.leaf.id, e.target.value as LeafStatus)}
-              className="cursor-pointer rounded-full border-none px-2.5 py-0.5 text-[12px] font-medium whitespace-nowrap"
-              style={{ backgroundColor: meta.bg, color: meta.color }}
-            >
-              {LEAF_STATUS_LIST.map((st) => (
-                <option key={st.id} value={st.id}>
-                  {st.label}
-                </option>
-              ))}
-            </select>
+            <div className="inline-flex items-center gap-1.5">
+              <SectorStateRing status={row.leaf.status} />
+              <select
+                aria-label={`修改 ${row.leaf.title} 状态`}
+                value={row.leaf.status}
+                onChange={(e) => onUpdateStatus(row.leaf.id, e.target.value as LeafStatus)}
+                className="cursor-pointer rounded-full border-none px-2.5 py-0.5 text-[12px] font-medium whitespace-nowrap"
+                style={{ backgroundColor: meta.bg, color: meta.color }}
+              >
+                {LEAF_STATUS_LIST.map((st) => (
+                  <option key={st.id} value={st.id}>
+                    {st.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           );
         }
       }),
@@ -170,7 +174,7 @@ export function LedgerTableView({
                         onClick={() => onRemoveTag(row.leaf, t)}
                         className="text-ink-faint hover:text-ink"
                       >
-                        <X size={10} />
+                        <X size={10} strokeWidth={1.65} />
                       </button>
                     )}
                   </span>
@@ -225,9 +229,9 @@ export function LedgerTableView({
                   type="button"
                   title={`跳转到「${app.deskTitle}」(${app.x}, ${app.y})`}
                   onClick={() => onJumpToAppearance(app)}
-                  className="cure-wash inline-flex max-w-[148px] items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-sunken/70 px-1.5 py-0.5 text-[12px] text-ink-secondary hover:border-[var(--accent-indigo)] hover:text-[var(--accent-indigo)]"
+                  className="cure-wash inline-flex max-w-[148px] items-center gap-1 rounded-[4px] border border-[var(--hairline)] bg-sunken/70 px-1.5 py-0.5 text-[12px] text-ink-secondary hover:border-[var(--accent-indigo)] hover:text-[var(--accent-indigo)]"
                 >
-                  <LayoutDashboard size={11} className="shrink-0" />
+                  <LayoutDashboard size={11} strokeWidth={1.65} className="shrink-0" />
                   <span className="truncate">{app.deskTitle}</span>
                 </button>
               ))}
@@ -247,9 +251,9 @@ export function LedgerTableView({
             <button
               type="button"
               onClick={() => onOpenSource(row.leaf)}
-              className="inline-flex max-w-[150px] items-center gap-1 truncate rounded bg-[var(--accent-indigo-soft)] px-1.5 py-0.5 text-[12px] text-[var(--accent-indigo)] hover:underline"
+              className="inline-flex max-w-[150px] items-center gap-1 truncate rounded-[4px] bg-[var(--accent-indigo-soft)] px-1.5 py-0.5 text-[12px] text-[var(--accent-indigo)] hover:underline"
             >
-              <BookOpen size={11} className="shrink-0" />
+              <BookOpen size={11} strokeWidth={1.65} className="shrink-0" />
               <span className="truncate">{row.sourceLabel}</span>
             </button>
           );
@@ -290,9 +294,9 @@ export function LedgerTableView({
                   type="button"
                   title="打开白板并定位到此卡片"
                   onClick={() => onJumpToAppearance(row.primaryPlacement!)}
-                  className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-2 py-0.5 text-[12px] text-ink-secondary hover:text-ink"
+                  className="cure-wash inline-flex items-center gap-1 rounded-[4px] px-2 py-0.5 text-[12px] text-ink-secondary hover:text-ink"
                 >
-                  <Compass size={12} />
+                  <Compass size={12} strokeWidth={1.65} />
                   <span>打开定位</span>
                 </button>
               )}
@@ -301,9 +305,9 @@ export function LedgerTableView({
                   type="button"
                   title={`放入「${activeDeskTitle ?? '当前白板'}」`}
                   onClick={() => onPlaceOnActiveDesk(row.leaf)}
-                  className="cure-wash inline-flex items-center gap-0.5 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2 py-0.5 text-[12px] font-medium text-ink hover:border-[var(--accent-seal)] hover:text-[var(--accent-seal)]"
+                  className="cure-wash inline-flex items-center gap-0.5 rounded-[4px] border border-[var(--hairline-strong)] bg-paper px-2 py-0.5 text-[12px] font-medium text-ink hover:border-[var(--accent-seal)] hover:text-[var(--accent-seal)]"
                 >
-                  <Plus size={11.5} />
+                  <Plus size={11.5} strokeWidth={1.65} />
                   <span>放入当前白板</span>
                 </button>
               )}
@@ -311,9 +315,9 @@ export function LedgerTableView({
                 type="button"
                 title="查看所在白板、反向链接与潜在提及"
                 onClick={() => onInspectLeaf(row.leaf.id)}
-                className="cure-wash rounded p-1 text-ink-muted hover:text-ink"
+                className="cure-wash rounded-[4px] p-1 text-ink-muted hover:text-ink"
               >
-                <Link2 size={13} />
+                <Link2 size={13} strokeWidth={1.65} />
               </button>
             </div>
           );
@@ -365,7 +369,7 @@ export function LedgerTableView({
                       className="inline-flex items-center gap-1 hover:text-ink"
                     >
                       {flexRender(header.column.columnDef.header, header.getContext())}
-                      <ArrowUpDown size={11.5} className="opacity-60" />
+                      <ArrowUpDown size={11.5} strokeWidth={1.65} className="opacity-60" />
                     </button>
                   ) : (
                     flexRender(header.column.columnDef.header, header.getContext())

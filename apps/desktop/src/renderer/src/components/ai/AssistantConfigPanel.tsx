@@ -96,7 +96,7 @@ export function AssistantConfigPanel({
             onClick={() => void handleTest()}
             className="cure-wash inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2 py-1 text-[12px] font-medium text-ink disabled:opacity-50"
           >
-            {testing ? <Loader2 size={12} className="animate-spin" /> : <Wifi size={12} />}
+            {testing ? <Loader2 size={12} strokeWidth={1.65} className="animate-spin" /> : <Wifi size={12} strokeWidth={1.65} />}
             测试连接
           </button>
         </div>
@@ -104,7 +104,7 @@ export function AssistantConfigPanel({
 
       {testResult && (
         <div
-          className="rounded-[var(--radius-xs)] px-2.5 py-1.5 text-[12px]"
+          className="cure-tabular rounded-[var(--radius-xs)] px-2.5 py-1.5 text-[12px]"
           style={{
             backgroundColor: testResult.ok ? 'var(--sem-success-soft)' : 'var(--sem-danger-soft)',
             color: testResult.ok ? 'var(--sem-success)' : 'var(--sem-danger)'
@@ -182,8 +182,8 @@ export function AssistantConfigPanel({
       </div>
 
       <div className="flex items-center justify-between border-t border-[var(--hairline)] pt-2">
-        <span className="flex items-center gap-1 text-[12px] text-ink-secondary">
-          <Terminal size={12} />
+        <span className="cure-tabular flex items-center gap-1 text-[12px] text-ink-secondary">
+          <Terminal size={12} strokeWidth={1.65} />
           {bridge.running ? `本地桥接 :${bridge.port}` : '桥接仅桌面端启用'}
         </span>
         <div className="flex items-center gap-1.5">
@@ -192,7 +192,7 @@ export function AssistantConfigPanel({
             onClick={() => void handleCopyMcp()}
             className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper px-2 py-0.5 text-[12px] text-ink-secondary"
           >
-            <Copy size={11} />
+            <Copy size={11} strokeWidth={1.65} />
             MCP 配置
           </button>
           <button

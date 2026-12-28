@@ -1,6 +1,17 @@
 import { create } from 'zustand';
-import type { ReadingVoice, ThemePreference, ViewMode } from '@cure/core';
+import type { ThemePreference, ViewMode } from '@cure/core';
+import {
+  DEFAULT_PAPER_STOCK,
+  isPaperStockId,
+  resolvePaperChromeHex,
+  type PaperPolarity,
+  type PaperStockId,
+  type ReadingScale,
+  type ReadingVoice
+} from '@cure/design-tokens/paper-stocks';
 import { desktopApi } from './api';
+
+export type { PaperStockId, ReadingScale, ReadingVoice };
 
 export type DeskTool = 'select' | 'grab' | 'leaf' | 'widget' | 'folio' | 'thread-ref' | 'thread-spine' | 'ink' | 'eraser';
 export type PrimaryPage = 'desk' | 'daybook' | 'library' | 'ledger' | 'reading';
@@ -31,7 +42,9 @@ interface UiState {
   focusingPlacementId: string | null;
   hoveredLeafId: string | null; // bidirectional resonance between Desk & Manuscript
   theme: ThemePreference;
+  paperStock: PaperStockId;
   readingVoice: ReadingVoice;
+  readingScale: ReadingScale;
   commandPaletteOpen: boolean;
   commandPaletteScope: 'global' | 'desk';
   settingsOpen: boolean;
@@ -75,7 +88,10 @@ interface UiState {
   setFocusingPlacement: (id: string | null) => void;
   setHoveredLeaf: (leafId: string | null) => void;
   setTheme: (pref: ThemePreference) => void;
+  setPaperStock: (stock: PaperStockId) => void;
+  setReadingVoice: (voice: ReadingVoice) => void;
   toggleReadingVoice: () => void;
+  setReadingScale: (scale: ReadingScale) => void;
   openCommandPalette: (scope?: 'global' | 'desk') => void;
   closeCommandPalette: () => void;
   setSettingsOpen: (open: boolean) => void;
@@ -101,25 +117,54 @@ function readInitialTheme(): ThemePreference {
   return 'system';
 }
 
-function readInitialVoice(): ReadingVoice {
+function readInitialPaperStock(): PaperStockId {
   try {
-    return localStorage.getItem('cure:reading-voice') === 'serif' ? 'serif' : 'sans';
+    const v = localStorage.getItem('cure:paper-stock');
+    if (isPaperStockId(v)) return v;
   } catch {
-    return 'sans';
+    // ignore
   }
+  return DEFAULT_PAPER_STOCK;
 }
 
-export function applyThemeToDom(pref: ThemePreference): void {
+function readInitialVoice(): ReadingVoice {
+  try {
+    const v = localStorage.getItem('cure:reading-voice');
+    if (v === 'serif' || v === 'mixed' || v === 'sans') return v;
+  } catch {
+    // ignore
+  }
+  return 'sans';
+}
+
+function readInitialScale(): ReadingScale {
+  try {
+    const v = localStorage.getItem('cure:reading-scale');
+    if (v === 'compact' || v === 'standard' || v === 'relaxed') return v;
+  } catch {
+    // ignore
+  }
+  return 'standard';
+}
+
+export function resolveThemePolarity(pref: ThemePreference): PaperPolarity {
   const dark =
     pref === 'dark' ||
     (pref === 'system' &&
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-color-scheme: dark)').matches);
-  const resolved = dark ? 'dark' : 'light';
+  return dark ? 'dark' : 'light';
+}
+
+export function applyThemeToDom(pref: ThemePreference, explicitStock?: PaperStockId): void {
+  if (typeof document === 'undefined') return;
+  const resolved = resolveThemePolarity(pref);
   const root = document.documentElement;
+  const stock = explicitStock ?? (isPaperStockId(root.dataset.paper) ? root.dataset.paper : readInitialPaperStock());
   root.dataset.theme = resolved;
+  root.dataset.paper = stock;
   root.style.colorScheme = resolved;
-  root.style.backgroundColor = dark ? '#1d1b19' : '#f8f5ef';
+  root.style.backgroundColor = resolvePaperChromeHex(stock, resolved);
 }
 
 const DEFAULT_MODULES: OptionalModules = {
@@ -170,7 +215,9 @@ export const useUiStore = create<UiState>((set, get) => ({
   focusingPlacementId: null,
   hoveredLeafId: null,
   theme: readInitialTheme(),
+  paperStock: readInitialPaperStock(),
   readingVoice: readInitialVoice(),
+  readingScale: readInitialScale(),
   commandPaletteOpen: false,
   commandPaletteScope: 'global',
   settingsOpen: false,
@@ -321,20 +368,52 @@ export const useUiStore = create<UiState>((set, get) => ({
     } catch {
       // ignore
     }
-    applyThemeToDom(pref);
+    applyThemeToDom(pref, get().paperStock);
     void desktopApi.setNativeTheme(pref);
     set({ theme: pref });
   },
 
-  toggleReadingVoice: () => {
-    const next: ReadingVoice = get().readingVoice === 'sans' ? 'serif' : 'sans';
+  setPaperStock: (stock) => {
+    const safeStock = isPaperStockId(stock) ? stock : DEFAULT_PAPER_STOCK;
+    try {
+      localStorage.setItem('cure:paper-stock', safeStock);
+    } catch {
+      // ignore
+    }
+    applyThemeToDom(get().theme, safeStock);
+    set({ paperStock: safeStock });
+  },
+
+  setReadingVoice: (voice) => {
+    const next: ReadingVoice = voice === 'serif' || voice === 'mixed' ? voice : 'sans';
     try {
       localStorage.setItem('cure:reading-voice', next);
     } catch {
       // ignore
     }
-    document.documentElement.dataset.readingVoice = next;
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.readingVoice = next;
+    }
     set({ readingVoice: next });
+  },
+
+  toggleReadingVoice: () => {
+    const cur = get().readingVoice;
+    const next: ReadingVoice = cur === 'sans' ? 'serif' : cur === 'serif' ? 'mixed' : 'sans';
+    get().setReadingVoice(next);
+  },
+
+  setReadingScale: (scale) => {
+    const next: ReadingScale = scale === 'compact' || scale === 'relaxed' ? scale : 'standard';
+    try {
+      localStorage.setItem('cure:reading-scale', next);
+    } catch {
+      // ignore
+    }
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.readingScale = next;
+    }
+    set({ readingScale: next });
   },
 
   openCommandPalette: (scope = 'global') => set({ commandPaletteOpen: true, commandPaletteScope: scope }),
