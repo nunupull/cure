@@ -39,7 +39,7 @@ export function AssistantDrawer() {
 
   const [config, setConfig] = useState<AiConfigPayload>({
     baseUrl: 'http://127.0.0.1:11434/v1',
-    model: 'qwen2.5:7b',
+    model: 'qwen3.5:9b',
     apiKey: '',
     maxSteps: 8,
     maxTotalTokens: 32_000,

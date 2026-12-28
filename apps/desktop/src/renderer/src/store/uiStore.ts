@@ -167,30 +167,54 @@ export function applyThemeToDom(pref: ThemePreference, explicitStock?: PaperStoc
   root.style.backgroundColor = resolvePaperChromeHex(stock, resolved);
 }
 
-const DEFAULT_MODULES: OptionalModules = {
+export const MODULES_STORAGE_KEY = 'cure:modules:v2';
+export const LEGACY_MODULES_STORAGE_KEY = 'cure:modules';
+
+export const DEFAULT_MODULES: OptionalModules = {
   reading: true,
   daybook: false,
   ledger: false,
-  mindmap: false,
+  mindmap: true,
   graph: true,
   widget: false,
   ink: false
 };
 
-function readInitialModules(): OptionalModules {
+export function readInitialModules(): OptionalModules {
   try {
-    const raw = localStorage.getItem('cure:modules');
-    if (!raw) return { ...DEFAULT_MODULES };
-    const parsed = JSON.parse(raw) as Partial<OptionalModules>;
-    return {
-      reading: typeof parsed.reading === 'boolean' ? parsed.reading : DEFAULT_MODULES.reading,
-      daybook: parsed.daybook === true,
-      ledger: parsed.ledger === true,
-      mindmap: parsed.mindmap === true,
-      graph: typeof parsed.graph === 'boolean' ? parsed.graph : DEFAULT_MODULES.graph,
-      widget: parsed.widget === true,
-      ink: parsed.ink === true
-    };
+    const rawV2 = localStorage.getItem(MODULES_STORAGE_KEY);
+    if (rawV2) {
+      const parsed = JSON.parse(rawV2) as Partial<OptionalModules>;
+      return {
+        reading: typeof parsed.reading === 'boolean' ? parsed.reading : DEFAULT_MODULES.reading,
+        daybook: parsed.daybook === true,
+        ledger: parsed.ledger === true,
+        mindmap: typeof parsed.mindmap === 'boolean' ? parsed.mindmap : DEFAULT_MODULES.mindmap,
+        graph: typeof parsed.graph === 'boolean' ? parsed.graph : DEFAULT_MODULES.graph,
+        widget: parsed.widget === true,
+        ink: parsed.ink === true
+      };
+    }
+    const legacyRaw = localStorage.getItem(LEGACY_MODULES_STORAGE_KEY);
+    if (legacyRaw) {
+      const legacy = JSON.parse(legacyRaw) as Partial<OptionalModules>;
+      const migrated: OptionalModules = {
+        reading: typeof legacy.reading === 'boolean' ? legacy.reading : DEFAULT_MODULES.reading,
+        daybook: legacy.daybook === true,
+        ledger: legacy.ledger === true,
+        mindmap: true,
+        graph: typeof legacy.graph === 'boolean' ? legacy.graph : DEFAULT_MODULES.graph,
+        widget: legacy.widget === true,
+        ink: legacy.ink === true
+      };
+      try {
+        localStorage.setItem(MODULES_STORAGE_KEY, JSON.stringify(migrated));
+      } catch {
+        // ignore
+      }
+      return migrated;
+    }
+    return { ...DEFAULT_MODULES };
   } catch {
     return { ...DEFAULT_MODULES };
   }
@@ -237,7 +261,7 @@ export const useUiStore = create<UiState>((set, get) => ({
     set((s) => {
       const next: OptionalModules = { ...s.modules, [id]: !s.modules[id] };
       try {
-        localStorage.setItem('cure:modules', JSON.stringify(next));
+        localStorage.setItem(MODULES_STORAGE_KEY, JSON.stringify(next));
       } catch {
         // ignore
       }

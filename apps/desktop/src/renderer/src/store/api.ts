@@ -747,10 +747,21 @@ function createWebFallbackApi(): CureDesktopApi {
     loadAiConfig: async () => {
       try {
         const raw = sessionStorage.getItem('cure:ai-config');
-        if (raw) return JSON.parse(raw);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          const legacyMap: Record<string, string> = {
+            'qwen2.5:7b': 'qwen3.5:9b',
+            'gpt-4o-mini': 'gpt-6-luna',
+            'google/gemini-2.5-flash': 'google/gemini-4-neon'
+          };
+          if (!String(parsed?.apiKey ?? '').trim() && legacyMap[String(parsed?.model ?? '')]) {
+            return { ...parsed, model: legacyMap[String(parsed.model)] };
+          }
+          return parsed;
+        }
       } catch {}
       return {
-        baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b', embeddingModel: '', apiKey: '',
+        baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen3.5:9b', embeddingModel: '', apiKey: '',
         maxSteps: 8, maxTotalTokens: 32000, maxWriteOps: 12, disableThinking: false
       };
     },

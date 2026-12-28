@@ -51,6 +51,7 @@ export interface AiConnectionTestResult {
   ok: boolean;
   latencyMs: number;
   message: string;
+  models?: string[];
 }
 
 export interface AiStreamEventPayload {

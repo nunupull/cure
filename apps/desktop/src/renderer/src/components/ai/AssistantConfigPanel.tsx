@@ -3,13 +3,11 @@ import { Copy, Loader2, Terminal, Wifi } from 'lucide-react';
 import { toast } from 'sonner';
 import type { AiConfigPayload, AiConnectionTestResult, LocalBridgeInfo } from '../../../../shared/ipc';
 import { desktopApi } from '../../store/api';
-
-const PRESETS = [
-  { label: 'Ollama 本地', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
-  { label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
-  { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
-  { label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'google/gemini-2.5-flash' }
-];
+import {
+  AI_PROVIDER_PRESETS,
+  normalizeProviderBaseUrl,
+  resolveActiveAiProviderPreset
+} from './aiPresets';
 
 export interface AssistantConfigPanelProps {
   config: AiConfigPayload;
@@ -17,6 +15,8 @@ export interface AssistantConfigPanelProps {
   onChange: (updater: (prev: AiConfigPayload) => AiConfigPayload) => void;
   onSave: () => Promise<void>;
 }
+
+const MODEL_DATALIST_ID = 'cure-ai-model-options';
 
 export function AssistantConfigPanel({
   config,
@@ -26,12 +26,31 @@ export function AssistantConfigPanel({
 }: AssistantConfigPanelProps) {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<AiConnectionTestResult | null>(null);
+  const [fetchedModels, setFetchedModels] = useState<string[]>([]);
+
+  const activePreset = resolveActiveAiProviderPreset(config.baseUrl);
+  const candidateModels =
+    fetchedModels.length > 0 ? fetchedModels : [...(activePreset?.models ?? [])];
+  const visibleModelChips =
+    fetchedModels.length > 0 ? fetchedModels.slice(0, 6) : [...(activePreset?.models ?? [])];
 
   const handleTest = async (): Promise<void> => {
+    const normalizedUrl = normalizeProviderBaseUrl(config.baseUrl);
+    const nextConfig =
+      normalizedUrl && normalizedUrl !== config.baseUrl
+        ? { ...config, baseUrl: normalizedUrl }
+        : config;
+    if (nextConfig.baseUrl !== config.baseUrl) {
+      onChange((prev) => ({ ...prev, baseUrl: nextConfig.baseUrl }));
+    }
     setTesting(true);
     setTestResult(null);
     try {
-      setTestResult(await desktopApi.testAiConnection(config));
+      const res = await desktopApi.testAiConnection(nextConfig);
+      setTestResult(res);
+      if (res.ok && Array.isArray(res.models) && res.models.length > 0) {
+        setFetchedModels(res.models.slice(0, 150));
+      }
     } catch (err) {
       setTestResult({
         ok: false,
@@ -63,20 +82,31 @@ export function AssistantConfigPanel({
 
   return (
     <div className="flex flex-col gap-2.5 border-b border-[var(--hairline)] bg-sunken/55 px-3.5 py-3 text-[12px]">
-      <div className="flex flex-wrap gap-1">
-        {PRESETS.map((p) => (
-          <button
-            key={p.label}
-            type="button"
-            onClick={() => {
-              onChange((c) => ({ ...c, baseUrl: p.baseUrl, model: p.model }));
-              setTestResult(null);
-            }}
-            className="cure-wash rounded-full border border-[var(--hairline)] bg-paper px-2 py-0.5 text-[12px] text-ink-secondary"
-          >
-            {p.label}
-          </button>
-        ))}
+      <div className="flex flex-wrap gap-1" role="group" aria-label="模型服务商预设">
+        {AI_PROVIDER_PRESETS.map((p) => {
+          const isActive = activePreset?.id === p.id;
+          return (
+            <button
+              key={p.id}
+              type="button"
+              aria-pressed={isActive}
+              onClick={() => {
+                onChange((c) => ({ ...c, baseUrl: p.baseUrl, model: p.defaultModel }));
+                setTestResult(null);
+                setFetchedModels([]);
+              }}
+              className="cure-wash rounded-full border px-2 py-0.5 text-[12px] transition-colors"
+              style={{
+                backgroundColor: isActive ? 'var(--accent-seal-soft)' : 'var(--surface-paper)',
+                borderColor: isActive ? 'var(--accent-seal)' : 'var(--hairline)',
+                color: isActive ? 'var(--accent-seal)' : 'var(--ink-secondary)',
+                fontWeight: isActive ? 600 : 400
+              }}
+            >
+              {p.label}
+            </button>
+          );
+        })}
       </div>
 
       <label className="flex flex-col gap-0.5">
@@ -87,6 +117,7 @@ export function AssistantConfigPanel({
             onChange={(e) => {
               onChange((c) => ({ ...c, baseUrl: e.target.value }));
               setTestResult(null);
+              setFetchedModels([]);
             }}
             className="min-w-0 flex-1 rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper px-2 py-1 text-[12px] text-ink"
           />
@@ -96,8 +127,12 @@ export function AssistantConfigPanel({
             onClick={() => void handleTest()}
             className="cure-wash inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-2 py-1 text-[12px] font-medium text-ink disabled:opacity-50"
           >
-            {testing ? <Loader2 size={12} strokeWidth={1.65} className="animate-spin" /> : <Wifi size={12} strokeWidth={1.65} />}
-            测试连接
+            {testing ? (
+              <Loader2 size={12} strokeWidth={1.65} className="animate-spin" />
+            ) : (
+              <Wifi size={12} strokeWidth={1.65} />
+            )}
+            测试并拉取模型
           </button>
         </div>
       </label>
@@ -118,10 +153,18 @@ export function AssistantConfigPanel({
         <label className="flex flex-col gap-0.5">
           <span className="text-[12px] text-ink-secondary">模型名称</span>
           <input
+            list={candidateModels.length > 0 ? MODEL_DATALIST_ID : undefined}
             value={config.model}
             onChange={(e) => onChange((c) => ({ ...c, model: e.target.value }))}
-            className="rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper px-2 py-1 text-[12px] text-ink"
+            className="rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper px-2 py-1 font-mono text-[12px] text-ink"
           />
+          {candidateModels.length > 0 && (
+            <datalist id={MODEL_DATALIST_ID}>
+              {candidateModels.slice(0, 150).map((modelId) => (
+                <option key={modelId} value={modelId} />
+              ))}
+            </datalist>
+          )}
         </label>
         <label className="flex flex-col gap-0.5">
           <span className="text-[12px] text-ink-secondary">API Key（本地加密）</span>
@@ -129,11 +172,36 @@ export function AssistantConfigPanel({
             type="password"
             value={config.apiKey}
             onChange={(e) => onChange((c) => ({ ...c, apiKey: e.target.value }))}
-            placeholder="本地模型可留空"
+            placeholder={activePreset?.local ? '本地模型可留空' : '填写服务商密钥'}
             className="rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper px-2 py-1 text-[12px] text-ink"
           />
         </label>
       </div>
+
+      {visibleModelChips.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="候选模型">
+          {visibleModelChips.map((modelId) => {
+            const selected = config.model.trim() === modelId;
+            return (
+              <button
+                key={modelId}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => onChange((c) => ({ ...c, model: modelId }))}
+                className="cure-wash max-w-full truncate rounded-[var(--radius-xs)] border px-1.5 py-0.5 font-mono text-[12px] transition-colors"
+                style={{
+                  backgroundColor: selected ? 'var(--accent-seal-soft)' : 'var(--surface-paper)',
+                  borderColor: selected ? 'var(--accent-seal)' : 'var(--hairline)',
+                  color: selected ? 'var(--accent-seal)' : 'var(--ink-secondary)',
+                  fontWeight: selected ? 600 : 400
+                }}
+              >
+                {modelId}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       <label className="inline-flex cursor-pointer items-center gap-2 text-[12px] text-ink">
         <input
@@ -192,7 +260,7 @@ export function AssistantConfigPanel({
             onClick={() => void handleCopyMcp()}
             className="cure-wash inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper px-2 py-0.5 text-[12px] text-ink-secondary"
           >
-            <Copy size={11} strokeWidth={1.65} />
+            <Copy size={12} strokeWidth={1.65} />
             MCP 配置
           </button>
           <button

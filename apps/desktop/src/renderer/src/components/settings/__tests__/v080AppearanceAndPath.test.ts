@@ -7,6 +7,11 @@ import {
   resolvePaperChromeHex
 } from '@cure/design-tokens/paper-stocks';
 import { formatMiddleEllipsisPath } from '../LocalVaultStorageSection';
+import {
+  AI_PROVIDER_PRESETS,
+  normalizeProviderBaseUrl,
+  resolveActiveAiProviderPreset
+} from '../../ai/aiPresets';
 
 describe('v0.8.0 Desktop Appearance Studio, Zero-FOUC Bootstrap, Typography Floors & Middle-Ellipsis Path', () => {
   it('compresses OS user home prefixes and long vault paths via middle ellipsis without mid-word clipping', () => {
@@ -111,10 +116,68 @@ describe('v0.8.0 Desktop Appearance Studio, Zero-FOUC Bootstrap, Typography Floo
       expect(useUiStore.getState().readingScale).toBe('relaxed');
       expect(storage.get('cure:reading-scale')).toBe('relaxed');
       expect(dataset.readingScale).toBe('relaxed');
+
+      const {
+        DEFAULT_MODULES,
+        LEGACY_MODULES_STORAGE_KEY,
+        MODULES_STORAGE_KEY,
+        readInitialModules
+      } = await import('../../../store/uiStore');
+      expect(DEFAULT_MODULES.mindmap).toBe(true);
+      expect(DEFAULT_MODULES.graph).toBe(true);
+
+      // Fresh install defaults both mindmap & graph to true
+      storage.delete(MODULES_STORAGE_KEY);
+      storage.delete(LEGACY_MODULES_STORAGE_KEY);
+      expect(readInitialModules().mindmap).toBe(true);
+      expect(readInitialModules().graph).toBe(true);
+
+      // Legacy v1.0.0 `cure:modules` with `mindmap: false` migrates once to `cure:modules:v2` with `mindmap: true` while preserving user toggles
+      storage.set(
+        LEGACY_MODULES_STORAGE_KEY,
+        JSON.stringify({ reading: true, daybook: true, ledger: false, mindmap: false, graph: true })
+      );
+      const migrated = readInitialModules();
+      expect(migrated.mindmap).toBe(true);
+      expect(migrated.daybook).toBe(true);
+      expect(migrated.graph).toBe(true);
+      expect(storage.get(MODULES_STORAGE_KEY)).toBeTruthy();
+
+      // Explicit v2 user opt-out of mindmap is respected after migration
+      storage.set(
+        MODULES_STORAGE_KEY,
+        JSON.stringify({ ...migrated, mindmap: false })
+      );
+      expect(readInitialModules().mindmap).toBe(false);
     } finally {
       (globalThis as Record<string, unknown>).window = prevWin;
       (globalThis as Record<string, unknown>).document = prevDoc;
       (globalThis as Record<string, unknown>).localStorage = prevLs;
     }
+  });
+
+  it('provides 9 late-2026 AI provider presets and resolves active provider across normalized endpoints', () => {
+    expect(AI_PROVIDER_PRESETS).toHaveLength(9);
+    expect(AI_PROVIDER_PRESETS.map((p) => p.label)).toEqual([
+      'Ollama 本地',
+      'DeepSeek',
+      'OpenAI',
+      'Google Gemini',
+      'Anthropic',
+      '硅基流动',
+      '阿里云百炼',
+      'OpenRouter',
+      'Groq'
+    ]);
+    expect(normalizeProviderBaseUrl('https://generativelanguage.googleapis.com/v1beta')).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/openai'
+    );
+    expect(
+      resolveActiveAiProviderPreset('https://generativelanguage.googleapis.com/v1beta')?.id
+    ).toBe('gemini');
+    expect(resolveActiveAiProviderPreset('http://localhost:11434/v1')?.id).toBe('ollama');
+    expect(resolveActiveAiProviderPreset('https://api.anthropic.com/v1/')?.defaultModel).toBe(
+      'claude-haiku-5-5'
+    );
   });
 });

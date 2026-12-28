@@ -283,13 +283,14 @@ export function AppearanceSettingsSection({ open }: { open: boolean }) {
 
         <div className="mt-3 rounded-[var(--radius-md)] bg-sunken/70 p-3">
           <div className="mb-1.5 text-[12px] font-medium text-ink-secondary">
-            侧栏功能入口（关闭后仍可通过 Ctrl+K 唤起）
+            顶栏与侧栏功能入口（关闭后仍可通过 Ctrl+K 唤起）
           </div>
           <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-[12px] text-ink-secondary">
             {(
               [
                 { id: 'reading', label: '书摘（PDF / 文档 / 网页）' },
                 { id: 'mindmap', label: '脑图视图' },
+                { id: 'graph', label: '知识图谱' },
                 { id: 'daybook', label: '日记' },
                 { id: 'ledger', label: '表格与看板' },
                 { id: 'widget', label: '交互卡片' },
@@ -320,7 +321,7 @@ export function AppearanceSettingsSection({ open }: { open: boolean }) {
             <input
               value={embeddingModel}
               onChange={(e) => setEmbeddingModel(e.target.value)}
-              placeholder="如 nomic-embed-text 或 bge-m3，留空仅关键词搜索"
+              placeholder="如 qwen3-embedding:0.6b、bge-m3 或 text-embedding-3-small，留空仅关键词搜索"
               disabled={!isElectronEnv || embedBusy}
               className="min-w-0 flex-1 rounded-[var(--radius-xs)] border border-[var(--hairline)] bg-paper px-2.5 py-1.5 text-[12px] text-ink disabled:opacity-60"
             />

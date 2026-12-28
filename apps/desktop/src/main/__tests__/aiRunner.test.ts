@@ -5,7 +5,12 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_AI_CONFIG,
   STATIC_CURE_AI_SYSTEM_PROMPT,
+  buildAiRequestHeaders,
+  buildThinkingDisableFields,
+  loadAiConfigFile,
+  normalizeAiEndpointBase,
   runAiAgent,
+  saveAiConfigFile,
   testAiConnection
 } from '../aiRunner';
 import {
@@ -258,17 +263,109 @@ describe('v0.6.0 aiRunner Static Prefix Cache, SSE Tool Streaming, Abort & Offsc
     expect(midStreamRes.reply).not.toContain('不应出现的第二段');
     expect(streamCanceled).toBe(true);
 
-    // 4. testAiConnection diagnostic
+    // 4. testAiConnection diagnostic + /models stripping of leading "models/" prefix
     const diag = await testAiConnection(
-      { ...DEFAULT_AI_CONFIG, baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
-      async () =>
-        new Response(JSON.stringify({ data: [{ id: 'qwen2.5:7b' }] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' }
-        })
+      {
+        ...DEFAULT_AI_CONFIG,
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        apiKey: 'AIza-test-key',
+        model: 'gemini-helium'
+      },
+      async (url) => {
+        expect(String(url)).toBe('https://generativelanguage.googleapis.com/v1beta/openai/models');
+        return new Response(
+          JSON.stringify({
+            data: [
+              { id: 'models/gemini-helium' },
+              { id: 'models/gemini-4-neon' },
+              { id: 'gemini-4-carbon' }
+            ]
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' }
+          }
+        );
+      }
     );
     expect(diag.ok).toBe(true);
-    expect(diag.message).toContain('qwen2.5:7b');
+    expect(diag.models).toEqual(['gemini-helium', 'gemini-4-neon', 'gemini-4-carbon']);
+    expect(diag.message).toContain('gemini-helium');
+  });
+
+  it('normalizes Gemini/Anthropic endpoints, upgrades legacy unconfigured models, and covers late-2026 disableThinking families', () => {
+    expect(DEFAULT_AI_CONFIG.model).toBe('qwen3.5:9b');
+    expect(normalizeAiEndpointBase('https://generativelanguage.googleapis.com/v1beta/')).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/openai'
+    );
+    expect(normalizeAiEndpointBase('https://generativelanguage.googleapis.com/v1alpha')).toBe(
+      'https://generativelanguage.googleapis.com/v1alpha/openai'
+    );
+    expect(normalizeAiEndpointBase('https://api.deepseek.com/v1/chat/completions')).toBe(
+      'https://api.deepseek.com/v1'
+    );
+
+    const anthropicHeaders = buildAiRequestHeaders('https://api.anthropic.com/v1', 'ant-test-key', true);
+    expect(anthropicHeaders['anthropic-version']).toBe('2023-06-01');
+    expect(anthropicHeaders['x-api-key']).toBe('ant-test-key');
+    expect(anthropicHeaders.Authorization).toBe('Bearer ant-test-key');
+    expect(anthropicHeaders['Content-Type']).toBe('application/json');
+
+    expect(buildThinkingDisableFields('http://127.0.0.1:11434/v1', 'qwen4:35b-a3b')).toEqual({
+      think: false,
+      chat_template_kwargs: { enable_thinking: false }
+    });
+    expect(buildThinkingDisableFields('https://api.openai.com/v1', 'gpt-6-luna')).toEqual({
+      reasoning_effort: 'low'
+    });
+    expect(
+      buildThinkingDisableFields(
+        'https://generativelanguage.googleapis.com/v1beta/openai',
+        'gemini-helium'
+      )
+    ).toEqual({
+      reasoning_effort: 'low'
+    });
+    expect(
+      buildThinkingDisableFields('https://api.siliconflow.cn/v1', 'zai-org/GLM-5.3-Flash')
+    ).toEqual({
+      enable_thinking: false
+    });
+    expect(
+      buildThinkingDisableFields('https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen3.8-plus')
+    ).toEqual({
+      enable_thinking: false
+    });
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cure-ai-cfg-upgrade-'));
+    try {
+      saveAiConfigFile(tmpDir, {
+        ...DEFAULT_AI_CONFIG,
+        baseUrl: 'http://127.0.0.1:11434/v1',
+        model: 'qwen2.5:7b',
+        apiKey: ''
+      });
+      expect(loadAiConfigFile(tmpDir).model).toBe('qwen3.5:9b');
+
+      saveAiConfigFile(tmpDir, {
+        ...DEFAULT_AI_CONFIG,
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'gpt-4o-mini',
+        apiKey: ''
+      });
+      expect(loadAiConfigFile(tmpDir).model).toBe('gpt-6-luna');
+
+      // Configured user key preserves explicit user-selected model
+      saveAiConfigFile(tmpDir, {
+        ...DEFAULT_AI_CONFIG,
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'gpt-4o-mini',
+        apiKey: 'user-configured-secret'
+      });
+      expect(loadAiConfigFile(tmpDir).model).toBe('gpt-4o-mini');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it('enforces javascript:false, strict CSP, script stripping, and guaranteed window/file cleanup in offscreen PDF renderer', async () => {

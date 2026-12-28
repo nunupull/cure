@@ -24,7 +24,7 @@ import type {
 
 export const DEFAULT_AI_CONFIG: AiConfigPayload = {
   baseUrl: 'http://127.0.0.1:11434/v1',
-  model: 'qwen2.5:7b',
+  model: 'qwen3.5:9b',
   embeddingModel: '',
   apiKey: '',
   maxSteps: 8,
@@ -32,6 +32,45 @@ export const DEFAULT_AI_CONFIG: AiConfigPayload = {
   maxWriteOps: 12,
   disableThinking: false
 };
+
+const LEGACY_UNCONFIGURED_MODEL_UPGRADES: Record<string, string> = {
+  'qwen2.5:7b': 'qwen3.5:9b',
+  'gpt-4o-mini': 'gpt-6-luna',
+  'google/gemini-2.5-flash': 'google/gemini-4-neon'
+};
+
+export function normalizeAiEndpointBase(rawBaseUrl: string): string {
+  const trimmed = String(rawBaseUrl ?? '')
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/chat\/completions$/i, '');
+  if (/^https?:\/\/generativelanguage\.googleapis\.com\/v1(?:beta|alpha)$/i.test(trimmed)) {
+    return `${trimmed}/openai`;
+  }
+  return trimmed;
+}
+
+export function buildAiRequestHeaders(
+  baseUrl: string,
+  apiKey: string,
+  jsonContentType = false
+): Record<string, string> {
+  const key = String(apiKey ?? '').trim();
+  const headers: Record<string, string> = {};
+  if (jsonContentType) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (key) {
+    headers.Authorization = `Bearer ${key}`;
+  }
+  if (baseUrl.toLowerCase().includes('api.anthropic.com')) {
+    headers['anthropic-version'] = '2023-06-01';
+    if (key) {
+      headers['x-api-key'] = key;
+    }
+  }
+  return headers;
+}
 
 /**
  * 100% static, byte-stable system prompt across all desks, turns, and sessions
@@ -49,14 +88,23 @@ export function loadAiConfigFile(userDataPath: string): AiConfigPayload {
   if (!fs.existsSync(file)) return { ...DEFAULT_AI_CONFIG };
   try {
     const buf = fs.readFileSync(file);
-    const raw = safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(buf) : buf.toString('utf8');
+    const canEncrypt = Boolean(
+      safeStorage && typeof safeStorage.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable()
+    );
+    const raw = canEncrypt ? safeStorage.decryptString(buf) : buf.toString('utf8');
     const parsed = JSON.parse(raw) as Partial<AiConfigPayload>;
     const rawMaxWriteOps = parsed.maxWriteOps === undefined ? 12 : Number(parsed.maxWriteOps);
+    const apiKey = String(parsed.apiKey ?? '');
+    const rawModel = String(parsed.model || DEFAULT_AI_CONFIG.model).trim();
+    const model =
+      !apiKey.trim() && LEGACY_UNCONFIGURED_MODEL_UPGRADES[rawModel]
+        ? LEGACY_UNCONFIGURED_MODEL_UPGRADES[rawModel]!
+        : rawModel || DEFAULT_AI_CONFIG.model;
     return {
-      baseUrl: String(parsed.baseUrl || DEFAULT_AI_CONFIG.baseUrl),
-      model: String(parsed.model || DEFAULT_AI_CONFIG.model),
+      baseUrl: normalizeAiEndpointBase(String(parsed.baseUrl || DEFAULT_AI_CONFIG.baseUrl)) || DEFAULT_AI_CONFIG.baseUrl,
+      model,
       embeddingModel: String(parsed.embeddingModel ?? '').trim(),
-      apiKey: String(parsed.apiKey ?? ''),
+      apiKey,
       maxSteps: Math.max(1, Math.min(30, Number(parsed.maxSteps) || 8)),
       maxTotalTokens: Math.max(500, Math.min(500_000, Number(parsed.maxTotalTokens) || 32_000)),
       maxWriteOps: Math.max(0, Math.min(100, Number.isFinite(rawMaxWriteOps) ? rawMaxWriteOps : 12)),
@@ -71,7 +119,7 @@ export function saveAiConfigFile(userDataPath: string, cfg: AiConfigPayload): vo
   const file = path.join(userDataPath, 'cure-ai-config.bin');
   const rawMaxWriteOps = cfg.maxWriteOps === undefined ? 12 : Number(cfg.maxWriteOps);
   const raw = JSON.stringify({
-    baseUrl: cfg.baseUrl.trim() || DEFAULT_AI_CONFIG.baseUrl,
+    baseUrl: normalizeAiEndpointBase(cfg.baseUrl) || DEFAULT_AI_CONFIG.baseUrl,
     model: cfg.model.trim() || DEFAULT_AI_CONFIG.model,
     embeddingModel: String(cfg.embeddingModel ?? '').trim(),
     apiKey: cfg.apiKey ?? '',
@@ -80,7 +128,10 @@ export function saveAiConfigFile(userDataPath: string, cfg: AiConfigPayload): vo
     maxWriteOps: Math.max(0, Math.min(100, Number.isFinite(rawMaxWriteOps) ? rawMaxWriteOps : 12)),
     disableThinking: Boolean(cfg.disableThinking)
   });
-  const payload = safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(raw) : Buffer.from(raw, 'utf8');
+  const canEncrypt = Boolean(
+    safeStorage && typeof safeStorage.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable()
+  );
+  const payload = canEncrypt ? safeStorage.encryptString(raw) : Buffer.from(raw, 'utf8');
   fs.writeFileSync(file, payload, { mode: 0o600 });
 }
 
@@ -112,11 +163,17 @@ export function buildThinkingDisableFields(baseUrl: string, model: string): Reco
   if (lowerUrl.includes('openrouter.ai')) {
     return { reasoning: { effort: 'none', exclude: true } };
   }
-  if (isLocalAiEndpoint(baseUrl) || /qwen3|qwq|deepseek-r1/i.test(lowerModel)) {
+  if (isLocalAiEndpoint(baseUrl)) {
     return { think: false, chat_template_kwargs: { enable_thinking: false } };
   }
-  if (/^(?:o[134]|gpt-5)/i.test(lowerModel) || lowerUrl.includes('generativelanguage.googleapis.com')) {
+  if (
+    /(?:^|\/)(?:o[134]\b|gpt-[56]|gemini-[34]|gemini-helium)/i.test(lowerModel) ||
+    lowerUrl.includes('generativelanguage.googleapis.com')
+  ) {
     return { reasoning_effort: 'low' };
+  }
+  if (/(?:^|\/)(?:qwen[34]|qwq|deepseek-r1|deepseek-v4|deepseek-reasoner|glm-5)/i.test(lowerModel)) {
+    return { enable_thinking: false };
   }
   return { enable_thinking: false };
 }
@@ -312,31 +369,51 @@ export async function testAiConnection(
   fetchImpl: typeof fetch = fetch
 ): Promise<AiConnectionTestResult> {
   const started = Date.now();
-  const base = config.baseUrl.trim().replace(/\/+$/, '');
+  const base = normalizeAiEndpointBase(config.baseUrl);
   if (!base || !/^https?:\/\//i.test(base)) {
     return { ok: false, latencyMs: 0, message: '请输入以 http:// 或 https:// 开头的模型接口地址' };
   }
   if (!config.apiKey.trim() && !isLocalAiEndpoint(base)) {
     return { ok: false, latencyMs: 0, message: '远端模型服务需要先填写 API Key' };
   }
-  const headers: Record<string, string> = {
-    ...(config.apiKey.trim() ? { Authorization: `Bearer ${config.apiKey.trim()}` } : {})
-  };
+  const headers = buildAiRequestHeaders(base, config.apiKey, false);
   const { signal, cleanup } = linkAbortSignals(undefined, 12_000);
   try {
     const modelsRes = await fetchImpl(`${base}/models`, { method: 'GET', headers, signal });
     const latencyMs = Math.max(1, Date.now() - started);
     if (modelsRes.ok) {
-      const json = (await modelsRes.json().catch(() => ({}))) as { data?: Array<{ id?: string }> };
-      const ids = (json.data ?? []).map((m) => String(m.id ?? '')).filter(Boolean);
-      const wanted = config.model.trim();
-      const hit = !wanted || ids.length === 0 || ids.some((id) => id === wanted || id.includes(wanted));
+      const json = (await modelsRes.json().catch(() => ({}))) as {
+        data?: Array<{ id?: string; name?: string }>;
+        models?: Array<{ id?: string; name?: string }>;
+      };
+      const rawEntries = Array.isArray(json.data)
+        ? json.data
+        : Array.isArray(json.models)
+          ? json.models
+          : [];
+      const seen = new Set<string>();
+      const normalizedIds: string[] = [];
+      for (const entry of rawEntries) {
+        const cleaned = String(entry?.id ?? entry?.name ?? '')
+          .trim()
+          .replace(/^models\//i, '');
+        if (!cleaned || seen.has(cleaned)) continue;
+        seen.add(cleaned);
+        normalizedIds.push(cleaned);
+      }
+      const discovered = normalizedIds.slice(0, 150);
+      const wanted = config.model.trim().replace(/^models\//i, '');
+      const hit =
+        !wanted ||
+        discovered.length === 0 ||
+        discovered.some((id) => id === wanted || id.includes(wanted));
       return {
         ok: true,
         latencyMs,
+        models: discovered,
         message: hit
-          ? `连接正常（${latencyMs} ms，模型 ${wanted || '默认'} 就绪）`
-          : `接口连通（${latencyMs} ms），但服务端模型列表中未见「${wanted}」，请核对模型名称`
+          ? `连接正常（${latencyMs} ms${discovered.length > 0 ? `，已拉取 ${discovered.length} 个模型` : ''}，${wanted || '默认'} 就绪）`
+          : `接口连通（${latencyMs} ms，已拉取 ${discovered.length} 个模型），列表中未见「${wanted}」，可从下方候选模型直接选用`
       };
     }
     if (modelsRes.status === 401 || modelsRes.status === 403) {
@@ -344,9 +421,9 @@ export async function testAiConnection(
     }
     const probeRes = await fetchImpl(`${base}/chat/completions`, {
       method: 'POST',
-      headers: { ...headers, 'Content-Type': 'application/json' },
+      headers: buildAiRequestHeaders(base, config.apiKey, true),
       body: JSON.stringify({
-        model: config.model.trim() || DEFAULT_AI_CONFIG.model,
+        model: config.model.trim().replace(/^models\//i, '') || DEFAULT_AI_CONFIG.model,
         messages: [{ role: 'user', content: 'ping' }],
         max_tokens: 1
       }),
@@ -401,7 +478,8 @@ export async function runAiAgent(params: {
   const steps: AiToolStepLog[] = [];
   let latestPartialReply = '';
 
-  if (!config.apiKey.trim() && !isLocalAiEndpoint(config.baseUrl)) {
+  const normalizedBase = normalizeAiEndpointBase(config.baseUrl);
+  if (!config.apiKey.trim() && !isLocalAiEndpoint(normalizedBase)) {
     return {
       ok: false,
       reply: '',
@@ -411,7 +489,7 @@ export async function runAiAgent(params: {
     };
   }
 
-  const endpoint = `${config.baseUrl.replace(/\/+$/, '')}/chat/completions`;
+  const endpoint = `${normalizedBase}/chat/completions`;
   const tools = getExtendedOpenAiTools();
   const deskContextTail = activeDeskId
     ? `[当前上下文：活动白板 ID = ${activeDeskId}]`
@@ -422,10 +500,7 @@ export async function runAiAgent(params: {
     { role: 'user', content: `${prompt}\n\n${deskContextTail}` }
   ];
 
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(config.apiKey.trim() ? { Authorization: `Bearer ${config.apiKey.trim()}` } : {})
-  };
+  const headers = buildAiRequestHeaders(normalizedBase, config.apiKey, true);
   let allowVendorThinkingFields = Boolean(config.disableThinking);
 
   const runShutdownCtrl = new AbortController();
@@ -454,12 +529,12 @@ export async function runAiAgent(params: {
       let parsedTurn: Awaited<ReturnType<typeof consumeChatCompletionResponse>>;
       try {
         const sendCompletionRequest = async (includeThinkingFields: boolean): Promise<Response> => {
-          const extra = includeThinkingFields ? buildThinkingDisableFields(config.baseUrl, config.model) : {};
+          const extra = includeThinkingFields ? buildThinkingDisableFields(normalizedBase, config.model) : {};
           return fetchImpl(endpoint, {
             method: 'POST',
             headers,
             body: JSON.stringify({
-              model: config.model,
+              model: config.model.trim().replace(/^models\//i, '') || DEFAULT_AI_CONFIG.model,
               messages,
               tools,
               tool_choice: 'auto',
