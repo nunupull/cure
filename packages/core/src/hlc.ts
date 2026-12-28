@@ -13,7 +13,8 @@ export interface HlcTimestamp {
 }
 
 const MAX_COUNTER = 0xffff;
-const MAX_DRIFT_MS = 60_000 * 60; // 1 hour sanity guard
+export const HLC_MAX_DRIFT_MS = 120_000; // 2 minutes sanity guard against skewed peer clocks
+const MAX_DRIFT_MS = HLC_MAX_DRIFT_MS;
 
 export function packHlc(ts: HlcTimestamp): string {
   const wall = Math.max(0, Math.floor(ts.wallMs)).toString(10).padStart(13, '0');
@@ -34,6 +35,33 @@ export function unpackHlc(raw: string): HlcTimestamp {
     throw new Error(`Malformed HLC string: ${raw}`);
   }
   return { wallMs, counter, nodeId };
+}
+
+export function clampRemoteHlc(
+  remoteRaw: string,
+  nowMs: number = Date.now(),
+  maxDriftMs: number = HLC_MAX_DRIFT_MS
+): { hlc: string; clamped: boolean; driftMs: number } {
+  let parsed: HlcTimestamp;
+  try {
+    parsed = unpackHlc(remoteRaw);
+  } catch {
+    return { hlc: remoteRaw, clamped: false, driftMs: 0 };
+  }
+  const limitMs = Math.max(0, Math.floor(nowMs + Math.max(0, maxDriftMs)));
+  const driftMs = parsed.wallMs - nowMs;
+  if (parsed.wallMs <= limitMs) {
+    return { hlc: remoteRaw, clamped: false, driftMs };
+  }
+  return {
+    hlc: packHlc({
+      wallMs: limitMs,
+      counter: Math.min(MAX_COUNTER, Math.max(0, parsed.counter)),
+      nodeId: parsed.nodeId
+    }),
+    clamped: true,
+    driftMs
+  };
 }
 
 export function compareHlc(a: string, b: string): -1 | 0 | 1 {

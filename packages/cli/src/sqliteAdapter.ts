@@ -16,7 +16,6 @@ import {
   normalizeTag,
   projectDeskToManuscript,
   restoreFtsText,
-  tokenizeForFts,
   type Desk,
   type Folio,
   type Leaf,
@@ -24,6 +23,7 @@ import {
   type Placement,
   type Thread
 } from '@cure/core';
+import { upsertSearchFtsRow } from '../../../apps/desktop/src/main/db/searchFtsHelper.ts';
 
 const academicYjs = createAcademicYjsCodec(Y);
 
@@ -127,6 +127,17 @@ export function resolveDbPath(explicit?: string): string {
     if (fs.existsSync(candidate)) return candidate;
   }
   throw new Error('未找到运行中的 Cure 桌面端或本地 cure.db（请先启动 Cure，或通过 --db <路径> 指定数据库）');
+}
+
+export function resolveWritableDbPath(explicit?: string): string {
+  if (explicit) return path.resolve(explicit);
+  for (const dir of candidateUserDataDirs()) {
+    const candidate = path.join(dir, 'vault', 'cure.db');
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  const primaryDir = candidateUserDataDirs()[0];
+  if (!primaryDir) throw new Error('无法解析默认文库目录，请通过 --db <路径> 指定目标数据库');
+  return path.join(primaryDir, 'vault', 'cure.db');
 }
 
 function safeJson<T>(raw: unknown, fallback: T): T {
@@ -347,7 +358,7 @@ export function createHeadlessSqliteAdapter(dbPath: string): { adapter: Operatio
           `INSERT INTO leaves(id, title, plain_text, content_md, tags_json, status, source_id, source_page, source_annotation_id, daybook_date, created_by, kind, widget_code, widget_data_json, created_at, updated_at, deleted_at_hlc)
            VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, NULL)`
         ).run(leafId, title, plainText, input.contentMd, JSON.stringify(tags), status, input.createdBy, kind, widgetCode, JSON.stringify(widgetData), now, now);
-        db.prepare('INSERT INTO search_fts(leaf_id, title, body) VALUES (?, ?, ?)').run(leafId, tokenizeForFts(title), tokenizeForFts(plainText));
+        upsertSearchFtsRow(db, leafId, title, plainText);
         emitFieldOps('leaf', leafId, { title, plainText, contentMd: input.contentMd, tags, status, createdBy: input.createdBy, kind, widgetCode, widgetData, createdAt: now, updatedAt: now });
         appendCausalYjsUpdate(leafId, input.contentMd, now);
 
@@ -384,8 +395,7 @@ export function createHeadlessSqliteAdapter(dbPath: string): { adapter: Operatio
         const updatedAt = Date.now();
         db.prepare('UPDATE leaves SET title = ?, plain_text = ?, content_md = ?, tags_json = ?, status = ?, updated_at = ? WHERE id = ?')
           .run(title, plainText, contentMd, JSON.stringify(tags), status, updatedAt, input.leafId);
-        db.prepare('DELETE FROM search_fts WHERE leaf_id = ?').run(input.leafId);
-        db.prepare('INSERT INTO search_fts(leaf_id, title, body) VALUES (?, ?, ?)').run(input.leafId, tokenizeForFts(title), tokenizeForFts(plainText));
+        upsertSearchFtsRow(db, input.leafId, title, plainText);
         emitFieldOps('leaf', input.leafId, { title, plainText, contentMd, tags, status, updatedAt });
         if (input.contentMd !== undefined) {
           appendCausalYjsUpdate(input.leafId, contentMd, updatedAt);

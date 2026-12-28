@@ -59,6 +59,7 @@ export function openServerDb(dataDir: string): ServerDb {
       device_id TEXT NOT NULL,
       expires_at INTEGER NOT NULL,
       consumed_at INTEGER,
+      consumed_attempt_id TEXT,
       revoked_at INTEGER,
       created_at INTEGER NOT NULL,
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -93,6 +94,12 @@ export function openServerDb(dataDir: string): ServerDb {
       FOREIGN KEY (vault_id) REFERENCES vaults(id) ON DELETE CASCADE
     ) STRICT;
   `);
+
+  // Upgrade legacy `refresh_tokens` table to include `consumed_attempt_id` for idempotent retry grace
+  const rtCols = db.prepare('PRAGMA table_info(refresh_tokens)').all() as Array<{ name: string }>;
+  if (!rtCols.some((c) => c.name === 'consumed_attempt_id')) {
+    db.exec('ALTER TABLE refresh_tokens ADD COLUMN consumed_attempt_id TEXT;');
+  }
 
   // Upgrade legacy `devices` table (single PRIMARY KEY (id)) to composite PRIMARY KEY (user_id, id)
   const devCols = db.prepare('PRAGMA table_info(devices)').all() as Array<{ name: string; pk: number }>;

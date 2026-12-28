@@ -6,8 +6,17 @@
  */
 
 import * as Y from 'yjs';
-import { createAcademicYjsCodec, HlcClock, markdownToPlainText, tokenizeForFts } from '@cure/core';
+import {
+  HLC_MAX_DRIFT_MS,
+  HlcClock,
+  clampRemoteHlc,
+  createAcademicYjsCodec,
+  markdownToPlainText,
+  packHlc,
+  tokenizeForFts
+} from '@cure/core';
 import type { SqlitePool } from './db/pool';
+import { buildDeleteSearchFtsStmts, buildUpsertSearchFtsStmts } from './db/searchFtsHelper';
 
 const academicYjs = createAcademicYjsCodec(Y);
 export const YJS_SNAPSHOT_COMPACT_THRESHOLD = 64;
@@ -93,139 +102,76 @@ const FIELD_COLUMN_MAP: Record<
   leaf: {
     table: 'leaves',
     cols: {
-      title: { col: 'title' },
-      plainText: { col: 'plain_text' },
-      contentMd: { col: 'content_md' },
-      tags: { col: 'tags_json', encode: 'json' },
-      status: { col: 'status' },
-      sourceId: { col: 'source_id' },
-      sourcePage: { col: 'source_page' },
-      sourceAnnotationId: { col: 'source_annotation_id' },
-      daybookDate: { col: 'daybook_date' },
-      createdBy: { col: 'created_by' },
-      kind: { col: 'kind' },
-      widgetCode: { col: 'widget_code' },
-      widgetData: { col: 'widget_data_json', encode: 'json' },
-      createdAt: { col: 'created_at' },
-      updatedAt: { col: 'updated_at' },
-      deletedAtHlc: { col: 'deleted_at_hlc' }
+      title: { col: 'title' }, plainText: { col: 'plain_text' }, contentMd: { col: 'content_md' },
+      tags: { col: 'tags_json', encode: 'json' }, status: { col: 'status' }, sourceId: { col: 'source_id' },
+      sourcePage: { col: 'source_page' }, sourceAnnotationId: { col: 'source_annotation_id' },
+      daybookDate: { col: 'daybook_date' }, createdBy: { col: 'created_by' }, kind: { col: 'kind' },
+      widgetCode: { col: 'widget_code' }, widgetData: { col: 'widget_data_json', encode: 'json' },
+      createdAt: { col: 'created_at' }, updatedAt: { col: 'updated_at' }, deletedAtHlc: { col: 'deleted_at_hlc' }
     }
   },
   desk: {
     table: 'desks',
     cols: {
-      title: { col: 'title' },
-      flowMode: { col: 'flow_mode' },
-      parentDeskId: { col: 'parent_desk_id' },
-      viewport: { col: 'viewport_json', encode: 'json' },
-      createdAt: { col: 'created_at' },
-      updatedAt: { col: 'updated_at' },
-      deletedAtHlc: { col: 'deleted_at_hlc' }
+      title: { col: 'title' }, flowMode: { col: 'flow_mode' }, parentDeskId: { col: 'parent_desk_id' },
+      viewport: { col: 'viewport_json', encode: 'json' }, createdAt: { col: 'created_at' },
+      updatedAt: { col: 'updated_at' }, deletedAtHlc: { col: 'deleted_at_hlc' }
     }
   },
   folio: {
     table: 'folios',
     cols: {
-      deskId: { col: 'desk_id' },
-      parentFolioId: { col: 'parent_folio_id' },
-      title: { col: 'title' },
-      tint: { col: 'tint' },
-      x: { col: 'x' },
-      y: { col: 'y' },
-      width: { col: 'width' },
-      height: { col: 'height' },
-      isCollapsed: { col: 'is_collapsed', encode: 'bool' },
-      orderKey: { col: 'order_key' },
-      zIndex: { col: 'z_index' },
-      deletedAtHlc: { col: 'deleted_at_hlc' }
+      deskId: { col: 'desk_id' }, parentFolioId: { col: 'parent_folio_id' }, title: { col: 'title' },
+      tint: { col: 'tint' }, x: { col: 'x' }, y: { col: 'y' }, width: { col: 'width' }, height: { col: 'height' },
+      isCollapsed: { col: 'is_collapsed', encode: 'bool' }, orderKey: { col: 'order_key' },
+      zIndex: { col: 'z_index' }, deletedAtHlc: { col: 'deleted_at_hlc' }
     }
   },
   placement: {
     table: 'placements',
     cols: {
-      deskId: { col: 'desk_id' },
-      leafId: { col: 'leaf_id' },
-      folioId: { col: 'folio_id' },
-      x: { col: 'x' },
-      y: { col: 'y' },
-      width: { col: 'width' },
-      height: { col: 'height' },
-      isAutoHeight: { col: 'is_auto_height', encode: 'bool' },
-      isFolded: { col: 'is_folded', encode: 'bool' },
-      tint: { col: 'tint' },
-      flowRole: { col: 'flow_role' },
-      orderKey: { col: 'order_key' },
-      bridgeNote: { col: 'bridge_note' },
-      headingShift: { col: 'heading_shift' },
-      zIndex: { col: 'z_index' },
-      deletedAtHlc: { col: 'deleted_at_hlc' }
+      deskId: { col: 'desk_id' }, leafId: { col: 'leaf_id' }, folioId: { col: 'folio_id' },
+      x: { col: 'x' }, y: { col: 'y' }, width: { col: 'width' }, height: { col: 'height' },
+      isAutoHeight: { col: 'is_auto_height', encode: 'bool' }, isFolded: { col: 'is_folded', encode: 'bool' },
+      tint: { col: 'tint' }, flowRole: { col: 'flow_role' }, orderKey: { col: 'order_key' },
+      bridgeNote: { col: 'bridge_note' }, headingShift: { col: 'heading_shift' },
+      zIndex: { col: 'z_index' }, deletedAtHlc: { col: 'deleted_at_hlc' }
     }
   },
   thread: {
     table: 'threads',
     cols: {
-      deskId: { col: 'desk_id' },
-      kind: { col: 'kind' },
-      fromType: { col: 'from_type' },
-      fromId: { col: 'from_id' },
-      fromSide: { col: 'from_side' },
-      toType: { col: 'to_type' },
-      toId: { col: 'to_id' },
-      toSide: { col: 'to_side' },
-      routeStyle: { col: 'route_style' },
-      label: { col: 'label' },
-      tint: { col: 'tint' },
-      controlPoints: { col: 'control_points_json', encode: 'json' },
-      deletedAtHlc: { col: 'deleted_at_hlc' }
+      deskId: { col: 'desk_id' }, kind: { col: 'kind' }, fromType: { col: 'from_type' },
+      fromId: { col: 'from_id' }, fromSide: { col: 'from_side' }, toType: { col: 'to_type' },
+      toId: { col: 'to_id' }, toSide: { col: 'to_side' }, routeStyle: { col: 'route_style' },
+      label: { col: 'label' }, tint: { col: 'tint' },
+      controlPoints: { col: 'control_points_json', encode: 'json' }, deletedAtHlc: { col: 'deleted_at_hlc' }
     }
   },
   source: {
     table: 'sources',
     cols: {
-      kind: { col: 'kind' },
-      title: { col: 'title' },
-      url: { col: 'url' },
-      blobId: { col: 'blob_id' },
-      contentMd: { col: 'content_md' },
-      contentHtml: { col: 'content_html' },
-      excerpt: { col: 'excerpt' },
-      pageCount: { col: 'page_count' },
-      author: { col: 'author' },
-      siteName: { col: 'site_name' },
-      createdAt: { col: 'created_at' },
-      updatedAt: { col: 'updated_at' },
-      deletedAtHlc: { col: 'deleted_at_hlc' }
+      kind: { col: 'kind' }, title: { col: 'title' }, url: { col: 'url' }, blobId: { col: 'blob_id' },
+      contentMd: { col: 'content_md' }, contentHtml: { col: 'content_html' }, excerpt: { col: 'excerpt' },
+      pageCount: { col: 'page_count' }, author: { col: 'author' }, siteName: { col: 'site_name' },
+      createdAt: { col: 'created_at' }, updatedAt: { col: 'updated_at' }, deletedAtHlc: { col: 'deleted_at_hlc' }
     }
   },
   annotation: {
     table: 'annotations',
     cols: {
-      sourceId: { col: 'source_id' },
-      kind: { col: 'kind' },
-      page: { col: 'page' },
-      rotation: { col: 'rotation' },
-      rects: { col: 'rects_json', encode: 'json' },
-      quote: { col: 'quote' },
-      note: { col: 'note' },
-      color: { col: 'color' },
-      anchorPrefix: { col: 'anchor_prefix' },
-      anchorSuffix: { col: 'anchor_suffix' },
-      sortKey: { col: 'sort_key' },
-      leafId: { col: 'leaf_id' },
-      createdAt: { col: 'created_at' },
-      updatedAt: { col: 'updated_at' },
-      deletedAtHlc: { col: 'deleted_at_hlc' }
+      sourceId: { col: 'source_id' }, kind: { col: 'kind' }, page: { col: 'page' }, rotation: { col: 'rotation' },
+      rects: { col: 'rects_json', encode: 'json' }, quote: { col: 'quote' }, note: { col: 'note' },
+      color: { col: 'color' }, anchorPrefix: { col: 'anchor_prefix' }, anchorSuffix: { col: 'anchor_suffix' },
+      sortKey: { col: 'sort_key' }, leafId: { col: 'leaf_id' }, createdAt: { col: 'created_at' },
+      updatedAt: { col: 'updated_at' }, deletedAtHlc: { col: 'deleted_at_hlc' }
     }
   },
   ink_stroke: {
     table: 'ink_strokes',
     cols: {
-      deskId: { col: 'desk_id' },
-      points: { col: 'points_json', encode: 'json' },
-      color: { col: 'color' },
-      size: { col: 'size' },
-      opacity: { col: 'opacity' },
-      createdAt: { col: 'created_at' },
+      deskId: { col: 'desk_id' }, points: { col: 'points_json', encode: 'json' }, color: { col: 'color' },
+      size: { col: 'size' }, opacity: { col: 'opacity' }, createdAt: { col: 'created_at' },
       deletedAtHlc: { col: 'deleted_at_hlc' }
     }
   }
@@ -296,6 +242,7 @@ export async function bindSyncTargetInDb(
         sql: "INSERT INTO vault_meta(key, value) VALUES ('last_pulled_seq', '0') ON CONFLICT(key) DO UPDATE SET value = '0'",
         params: []
       },
+      { sql: "DELETE FROM vault_meta WHERE key = 'daybook_claims_json'", params: [] },
       { sql: 'DELETE FROM sync_outbox', params: [] },
       { sql: 'DELETE FROM staged_remote_fields', params: [] }
     );
@@ -309,48 +256,38 @@ export async function applyRemoteOpsInDb(
   mainClock: HlcClock,
   ops: IncomingRemoteOp[]
 ): Promise<{ applied: number }> {
+  const now = Date.now();
+  const maxAllowedHlc = packHlc({ wallMs: now + HLC_MAX_DRIFT_MS, counter: 0xffff, nodeId: '\uffff' });
+
   const stagedRows = await db.queryOnWriter<{
-    entity_type: string;
-    entity_id: string;
-    field: string;
-    hlc: string;
-    value_json: string;
+    entity_type: string; entity_id: string; field: string; hlc: string; value_json: string;
   }>('SELECT entity_type, entity_id, field, hlc, value_json FROM staged_remote_fields');
 
   const idsByType = new Map<string, Set<string>>();
   const trackEntity = (entityType: string, entityId: string): void => {
     if (!entityType || !entityId) return;
     let set = idsByType.get(entityType);
-    if (!set) {
-      set = new Set();
-      idsByType.set(entityType, set);
-    }
+    if (!set) { set = new Set(); idsByType.set(entityType, set); }
     set.add(entityId);
   };
   for (const sr of stagedRows) trackEntity(sr.entity_type, sr.entity_id);
-  for (const op of ops) {
-    if (op.kind === 'field') trackEntity(op.entityType, op.entityId);
-  }
+  for (const op of ops) if (op.kind === 'field') trackEntity(op.entityType, op.entityId);
 
   const clockRows: Array<{ entity_type: string; entity_id: string; field: string; hlc: string }> = [];
   for (const [entityType, idSet] of idsByType) {
     const ids = [...idSet];
     for (let offset = 0; offset < ids.length; offset += CLOCK_QUERY_CHUNK_SIZE) {
       const slice = ids.slice(offset, offset + CLOCK_QUERY_CHUNK_SIZE);
-      const placeholders = slice.map(() => '?').join(',');
-      const batchRows = await db.queryOnWriter<{
-        entity_type: string;
-        entity_id: string;
-        field: string;
-        hlc: string;
-      }>(
-        `SELECT entity_type, entity_id, field, hlc FROM field_clocks WHERE entity_type = ? AND entity_id IN (${placeholders})`,
+      const batchRows = await db.queryOnWriter<{ entity_type: string; entity_id: string; field: string; hlc: string }>(
+        `SELECT entity_type, entity_id, field, hlc FROM field_clocks WHERE entity_type = ? AND entity_id IN (${slice.map(() => '?').join(',')})`,
         [entityType, ...slice]
       );
       for (const r of batchRows) clockRows.push(r);
     }
   }
-  const clocks = new Map(clockRows.map((r) => [`${r.entity_type}:${r.entity_id}:${r.field}`, r.hlc]));
+  const clocks = new Map(
+    clockRows.map((r) => [`${r.entity_type}:${r.entity_id}:${r.field}`, r.hlc > maxAllowedHlc ? '' : r.hlc])
+  );
 
   const pendingByEntity = new Map<
     string,
@@ -358,21 +295,22 @@ export async function applyRemoteOpsInDb(
       type: string;
       id: string;
       hadStaged: boolean;
-      fields: Map<string, { value: unknown; hlc: string }>;
+      fields: Map<string, { value: unknown; hlc: string; clientOpId?: string }>;
     }
   >();
   for (const sr of stagedRows) {
     try {
+      const srHlc = clampRemoteHlc(sr.hlc, now).hlc;
       const ck = `${sr.entity_type}:${sr.entity_id}:${sr.field}`;
       const prevHlc = clocks.get(ck);
-      if (prevHlc && prevHlc >= sr.hlc) continue;
+      if (prevHlc && prevHlc >= srHlc) continue;
       const ek = `${sr.entity_type}:${sr.entity_id}`;
       let bucket = pendingByEntity.get(ek);
       if (!bucket) {
         bucket = { type: sr.entity_type, id: sr.entity_id, hadStaged: true, fields: new Map() };
         pendingByEntity.set(ek, bucket);
       }
-      bucket.fields.set(sr.field, { value: JSON.parse(sr.value_json), hlc: sr.hlc });
+      bucket.fields.set(sr.field, { value: JSON.parse(sr.value_json), hlc: srHlc });
     } catch {
       // ignore malformed staged row
     }
@@ -380,23 +318,54 @@ export async function applyRemoteOpsInDb(
 
   const stmts: Array<{ sql: string; params: unknown[] }> = [];
   const yjsTouchedLeafIds = new Set<string>();
-  const fieldContentLeafIds = new Set<string>();
+  const winningFieldContentByLeaf = new Map<string, { contentMd: string; clientOpId: string; hlc: string }>();
+  let daybookClaims: Record<string, { id: string; hlc: string }> | null = null;
+  let daybookClaimsDirty = false;
+  const ensureDaybookClaims = async (): Promise<Record<string, { id: string; hlc: string }>> => {
+    if (daybookClaims) return daybookClaims;
+    const rows = await db.queryOnWriter<{ value: string }>(
+      "SELECT value FROM vault_meta WHERE key = 'daybook_claims_json' LIMIT 1"
+    );
+    try {
+      daybookClaims = rows[0]?.value ? (JSON.parse(rows[0].value) as Record<string, { id: string; hlc: string }>) : {};
+    } catch {
+      daybookClaims = {};
+    }
+    return daybookClaims;
+  };
+  const recordDaybookClaim = (
+    claims: Record<string, { id: string; hlc: string }>,
+    dateStr: string,
+    leafId: string,
+    hlc: string
+  ): boolean => {
+    const cur = claims[dateStr];
+    if (!cur || hlc > cur.hlc || (hlc === cur.hlc && leafId > cur.id)) {
+      claims[dateStr] = { id: leafId, hlc };
+      daybookClaimsDirty = true;
+      return true;
+    }
+    return false;
+  };
   let applied = 0;
 
   for (const op of ops) {
-    if (op.hlc) mainClock.receive(op.hlc);
+    const opHlc = op.hlc ? clampRemoteHlc(op.hlc, now).hlc : op.hlc;
+    if (opHlc) {
+      try { mainClock.receive(opHlc); } catch { /* tolerate non-colon synthetic test HLC */ }
+    }
     if (op.kind === 'yjs_update' || op.kind === 'yjs_snapshot') {
       const buf = Buffer.from(op.payload, 'base64');
       yjsTouchedLeafIds.add(op.entityId);
       stmts.push({
         sql: `INSERT OR IGNORE INTO leaves(id, title, plain_text, content_md, created_at, updated_at, deleted_at_hlc)
               VALUES (?, '未命名卡片', '', '', ?, ?, NULL)`,
-        params: [op.entityId, Date.now(), Date.now()]
+        params: [op.entityId, now, now]
       });
       stmts.push({
         sql: `INSERT OR IGNORE INTO yjs_updates(leaf_id, update_blob, client_op_id, created_at)
               VALUES (?, ?, ?, ?)`,
-        params: [op.entityId, buf, op.clientOpId, Date.now()]
+        params: [op.entityId, buf, op.clientOpId, now]
       });
       applied += 1;
       continue;
@@ -408,12 +377,23 @@ export async function applyRemoteOpsInDb(
           value?: unknown;
         };
         if (!delta.field) continue;
-        if (op.entityType === 'leaf' && (delta.field === 'contentMd' || delta.field === 'plainText')) {
-          fieldContentLeafIds.add(op.entityId);
+        if (
+          op.entityType === 'leaf' &&
+          delta.field === 'daybookDate' &&
+          typeof delta.value === 'string' &&
+          delta.value.length > 0
+        ) {
+          const claims = await ensureDaybookClaims();
+          if (recordDaybookClaim(claims, delta.value, op.entityId, opHlc)) {
+            stmts.push({
+              sql: 'UPDATE leaves SET daybook_date = NULL WHERE daybook_date = ? AND id != ?',
+              params: [delta.value, op.entityId]
+            });
+          }
         }
         const ck = `${op.entityType}:${op.entityId}:${delta.field}`;
         const prevHlc = clocks.get(ck);
-        if (prevHlc && prevHlc >= op.hlc) continue;
+        if (prevHlc && prevHlc >= opHlc) continue;
         const ek = `${op.entityType}:${op.entityId}`;
         let bucket = pendingByEntity.get(ek);
         if (!bucket) {
@@ -421,8 +401,15 @@ export async function applyRemoteOpsInDb(
           pendingByEntity.set(ek, bucket);
         }
         const existing = bucket.fields.get(delta.field);
-        if (!existing || op.hlc > existing.hlc) {
-          bucket.fields.set(delta.field, { value: delta.value, hlc: op.hlc });
+        if (!existing || opHlc > existing.hlc) {
+          bucket.fields.set(delta.field, { value: delta.value, hlc: opHlc, clientOpId: op.clientOpId });
+          if (op.entityType === 'leaf' && delta.field === 'contentMd' && typeof delta.value === 'string') {
+            winningFieldContentByLeaf.set(op.entityId, {
+              contentMd: delta.value,
+              clientOpId: op.clientOpId,
+              hlc: opHlc
+            });
+          }
         }
         applied += 1;
       } catch {
@@ -431,14 +418,27 @@ export async function applyRemoteOpsInDb(
     }
   }
 
-  const now = Date.now();
   const appliedLeafIds: string[] = [];
   const appliedSourceIds: string[] = [];
-  const claimedDaybookDates = new Map<string, { id: string; hlc: string }>();
+  const ensuredSourceIds = new Set<string>();
 
-  for (const bucket of pendingByEntity.values()) {
+  const ROOT_ENTITY_TYPES = new Set(['desk', 'leaf', 'source']);
+  const orderedBuckets = [...pendingByEntity.values()].sort(
+    (a, b) => (ROOT_ENTITY_TYPES.has(a.type) ? 0 : 1) - (ROOT_ENTITY_TYPES.has(b.type) ? 0 : 1)
+  );
+
+  const isBucketTombstoned = (bucket: (typeof orderedBuckets)[number]): boolean => {
+    const delEntry = bucket.fields.get('deletedAtHlc');
+    if (delEntry !== undefined) {
+      return typeof delEntry.value === 'string' && delEntry.value.length > 0;
+    }
+    return Boolean(clocks.get(`${bucket.type}:${bucket.id}:deletedAtHlc`));
+  };
+
+  for (const bucket of orderedBuckets) {
     const spec = FIELD_COLUMN_MAP[bucket.type];
     if (!spec) continue;
+    const tombstoned = isBucketTombstoned(bucket);
 
     let canInsertOrUpdate = true;
     if (bucket.type === 'leaf') {
@@ -459,6 +459,7 @@ export async function applyRemoteOpsInDb(
               VALUES (?, 'web', '未命名资料', NULL, NULL, '', '', '', 0, '', '', ?, ?, NULL)`,
         params: [bucket.id, now, now]
       });
+      ensuredSourceIds.add(bucket.id);
     } else {
       const deskId = String(bucket.fields.get('deskId')?.value ?? '');
       const leafId = String(bucket.fields.get('leafId')?.value ?? '');
@@ -466,7 +467,13 @@ export async function applyRemoteOpsInDb(
       const toId = String(bucket.fields.get('toId')?.value ?? '');
       const sourceId = String(bucket.fields.get('sourceId')?.value ?? '');
 
-      if (bucket.type === 'folio' && deskId) {
+      if (tombstoned) {
+        const existsRows = await db.queryOnWriter<{ id: string }>(
+          `SELECT id FROM ${spec.table} WHERE id = ? LIMIT 1`,
+          [bucket.id]
+        );
+        canInsertOrUpdate = existsRows.length > 0;
+      } else if (bucket.type === 'folio' && deskId) {
         stmts.push({
           sql: `INSERT OR IGNORE INTO folios(id, desk_id, parent_folio_id, title, tint, x, y, width, height, is_collapsed, order_key, z_index, deleted_at_hlc)
                 VALUES (?, ?, NULL, '新分组', 'default', 0, 0, 480, 300, 0, 'a0', 1, NULL)`,
@@ -485,16 +492,30 @@ export async function applyRemoteOpsInDb(
           params: [bucket.id, deskId, fromId, toId]
         });
       } else if (bucket.type === 'annotation' && sourceId) {
-        stmts.push({
-          sql: `INSERT OR IGNORE INTO sources(id, kind, title, url, blob_id, content_md, content_html, excerpt, page_count, author, site_name, created_at, updated_at, deleted_at_hlc)
-                VALUES (?, 'web', '未命名资料', NULL, NULL, '', '', '', 0, '', '', ?, ?, NULL)`,
-          params: [sourceId, now, now]
-        });
-        stmts.push({
-          sql: `INSERT OR IGNORE INTO annotations(id, source_id, kind, page, rotation, rects_json, quote, note, color, anchor_prefix, anchor_suffix, sort_key, leaf_id, created_at, updated_at, deleted_at_hlc)
-                VALUES (?, ?, 'web_text', 0, 0, '[]', '', '', 'amber', '', '', '000000:00000:00000', NULL, ?, ?, NULL)`,
-          params: [bucket.id, sourceId, now, now]
-        });
+        let parentSourceReady = ensuredSourceIds.has(sourceId);
+        if (!parentSourceReady) {
+          const srcRows = await db.queryOnWriter<{ id: string }>(
+            'SELECT id FROM sources WHERE id = ? LIMIT 1',
+            [sourceId]
+          );
+          if (srcRows.length > 0) {
+            parentSourceReady = true;
+            ensuredSourceIds.add(sourceId);
+          }
+        }
+        if (parentSourceReady) {
+          stmts.push({
+            sql: `INSERT OR IGNORE INTO annotations(id, source_id, kind, page, rotation, rects_json, quote, note, color, anchor_prefix, anchor_suffix, sort_key, leaf_id, created_at, updated_at, deleted_at_hlc)
+                  VALUES (?, ?, 'web_text', 0, 0, '[]', '', '', 'amber', '', '', '000000:00000:00000', NULL, ?, ?, NULL)`,
+            params: [bucket.id, sourceId, now, now]
+          });
+        } else {
+          const existingAnn = await db.queryOnWriter<{ id: string }>(
+            'SELECT id FROM annotations WHERE id = ? LIMIT 1',
+            [bucket.id]
+          );
+          canInsertOrUpdate = existingAnn.length > 0;
+        }
       } else if (bucket.type === 'ink_stroke' && deskId) {
         stmts.push({
           sql: `INSERT OR IGNORE INTO ink_strokes(id, desk_id, points_json, color, size, opacity, created_at, deleted_at_hlc)
@@ -511,6 +532,25 @@ export async function applyRemoteOpsInDb(
     }
 
     if (!canInsertOrUpdate) {
+      if (tombstoned) {
+        if (bucket.hadStaged) {
+          stmts.push({
+            sql: 'DELETE FROM staged_remote_fields WHERE entity_type = ? AND entity_id = ?',
+            params: [bucket.type, bucket.id]
+          });
+        }
+        for (const [field, entry] of bucket.fields) {
+          clocks.set(`${bucket.type}:${bucket.id}:${field}`, entry.hlc);
+          stmts.push({
+            sql: `INSERT INTO field_clocks(entity_type, entity_id, field, hlc) VALUES (?, ?, ?, ?)
+                  ON CONFLICT(entity_type, entity_id, field) DO UPDATE SET hlc = CASE
+                    WHEN field_clocks.hlc > ? THEN excluded.hlc
+                    WHEN excluded.hlc > field_clocks.hlc THEN excluded.hlc ELSE field_clocks.hlc END`,
+            params: [bucket.type, bucket.id, field, entry.hlc, maxAllowedHlc]
+          });
+        }
+        continue;
+      }
       for (const [field, entry] of bucket.fields) {
         stmts.push({
           sql: `INSERT INTO staged_remote_fields(entity_type, entity_id, field, hlc, value_json)
@@ -518,8 +558,8 @@ export async function applyRemoteOpsInDb(
                 ON CONFLICT(entity_type, entity_id, field) DO UPDATE SET
                   hlc = excluded.hlc,
                   value_json = excluded.value_json
-                WHERE excluded.hlc > staged_remote_fields.hlc`,
-          params: [bucket.type, bucket.id, field, entry.hlc, JSON.stringify(entry.value ?? null)]
+                WHERE staged_remote_fields.hlc > ? OR excluded.hlc > staged_remote_fields.hlc`,
+          params: [bucket.type, bucket.id, field, entry.hlc, JSON.stringify(entry.value ?? null), maxAllowedHlc]
         });
       }
       continue;
@@ -548,44 +588,36 @@ export async function applyRemoteOpsInDb(
 
       let skipColumnUpdate = false;
       if (bucket.type === 'leaf' && field === 'daybookDate' && typeof val === 'string' && val.length > 0) {
-        const batchWinner = claimedDaybookDates.get(val);
-        if (
-          batchWinner &&
-          batchWinner.id !== bucket.id &&
-          (batchWinner.hlc > entry.hlc || (batchWinner.hlc === entry.hlc && batchWinner.id > bucket.id))
-        ) {
+        const claims = await ensureDaybookClaims();
+        recordDaybookClaim(claims, val, bucket.id, entry.hlc);
+        const conflictRows = await db.queryOnWriter<{ id: string }>(
+          'SELECT id FROM leaves WHERE daybook_date = ? AND id != ?',
+          [val, bucket.id]
+        );
+        for (const c of conflictRows) {
+          const pendingPeerDate = pendingByEntity.get(`leaf:${c.id}`)?.fields.get('daybookDate');
+          if (pendingPeerDate !== undefined && pendingPeerDate.value !== val) continue;
+          const cKey = `leaf:${c.id}:daybookDate`;
+          let cHlc = pendingPeerDate?.hlc ?? clocks.get(cKey);
+          if (cHlc === undefined) {
+            const cRows = await db.queryOnWriter<{ hlc: string }>(
+              "SELECT hlc FROM field_clocks WHERE entity_type = 'leaf' AND entity_id = ? AND field = 'daybookDate' LIMIT 1",
+              [c.id]
+            );
+            cHlc = cRows[0]?.hlc ?? '';
+            if (cHlc > maxAllowedHlc) cHlc = '';
+            clocks.set(cKey, cHlc);
+          }
+          recordDaybookClaim(claims, val, c.id, cHlc);
+        }
+        const winner = claims[val];
+        if (winner && (winner.hlc > entry.hlc || (winner.hlc === entry.hlc && winner.id > bucket.id))) {
           skipColumnUpdate = true;
         } else {
-          const conflictRows = await db.queryOnWriter<{ id: string }>(
-            'SELECT id FROM leaves WHERE daybook_date = ? AND id != ? AND deleted_at_hlc IS NULL',
-            [val, bucket.id]
-          );
-          let existingWins = false;
-          for (const c of conflictRows) {
-            const cKey = `leaf:${c.id}:daybookDate`;
-            let cHlc = clocks.get(cKey);
-            if (cHlc === undefined) {
-              const cRows = await db.queryOnWriter<{ hlc: string }>(
-                "SELECT hlc FROM field_clocks WHERE entity_type = 'leaf' AND entity_id = ? AND field = 'daybookDate' LIMIT 1",
-                [c.id]
-              );
-              cHlc = cRows[0]?.hlc ?? '';
-              clocks.set(cKey, cHlc);
-            }
-            if (cHlc > entry.hlc || (cHlc === entry.hlc && c.id > bucket.id)) {
-              existingWins = true;
-              break;
-            }
-          }
-          if (existingWins) {
-            skipColumnUpdate = true;
-          } else {
-            claimedDaybookDates.set(val, { id: bucket.id, hlc: entry.hlc });
-            stmts.push({
-              sql: 'UPDATE leaves SET daybook_date = NULL WHERE daybook_date = ? AND id != ? AND deleted_at_hlc IS NULL',
-              params: [val, bucket.id]
-            });
-          }
+          stmts.push({
+            sql: 'UPDATE leaves SET daybook_date = NULL WHERE daybook_date = ? AND id != ?',
+            params: [val, bucket.id]
+          });
         }
       }
 
@@ -594,23 +626,71 @@ export async function applyRemoteOpsInDb(
           sql: `UPDATE ${spec.table}
                    SET ${colSpec.col} = ?
                  WHERE id = ?
-                   AND COALESCE((SELECT hlc FROM field_clocks WHERE entity_type = ? AND entity_id = ? AND field = ?), '') < ?`,
-          params: [val ?? null, bucket.id, bucket.type, bucket.id, field, entry.hlc]
+                   AND COALESCE((SELECT CASE WHEN hlc > ? THEN '' ELSE hlc END FROM field_clocks WHERE entity_type = ? AND entity_id = ? AND field = ?), '') < ?`,
+          params: [val ?? null, bucket.id, maxAllowedHlc, bucket.type, bucket.id, field, entry.hlc]
         });
       }
+      clocks.set(`${bucket.type}:${bucket.id}:${field}`, entry.hlc);
       stmts.push({
         sql: `INSERT INTO field_clocks(entity_type, entity_id, field, hlc) VALUES (?, ?, ?, ?)
               ON CONFLICT(entity_type, entity_id, field) DO UPDATE SET hlc = CASE
+                WHEN field_clocks.hlc > ? THEN excluded.hlc
                 WHEN excluded.hlc > field_clocks.hlc THEN excluded.hlc ELSE field_clocks.hlc END`,
-        params: [bucket.type, bucket.id, field, entry.hlc]
+        params: [bucket.type, bucket.id, field, entry.hlc, maxAllowedHlc]
       });
     }
   }
 
+  if (daybookClaimsDirty && daybookClaims) {
+    stmts.push({
+      sql: `INSERT INTO vault_meta(key, value) VALUES ('daybook_claims_json', ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      params: [JSON.stringify(daybookClaims)]
+    });
+  }
   if (stmts.length > 0) await db.execute(stmts);
 
-  const reconcileCandidates = new Set<string>([...yjsTouchedLeafIds, ...fieldContentLeafIds]);
+  const reconcileCandidates = new Set<string>(yjsTouchedLeafIds);
   const appliedLeafSet = new Set<string>(appliedLeafIds);
+  const synthFieldYjsStmts: Array<{ sql: string; params: unknown[] }> = [];
+
+  for (const [lid, win] of winningFieldContentByLeaf) {
+    if (yjsTouchedLeafIds.has(lid)) continue;
+    if (win.clientOpId.endsWith(':contentMd')) {
+      const baseOpId = win.clientOpId.slice(0, -':contentMd'.length);
+      if (baseOpId) {
+        const companion = await db.queryOnWriter<{ id: number }>(
+          'SELECT id FROM yjs_updates WHERE leaf_id = ? AND client_op_id = ? LIMIT 1',
+          [lid, baseOpId]
+        );
+        if (companion.length > 0) {
+          reconcileCandidates.add(lid);
+          continue;
+        }
+      }
+    }
+    const { snapshot, updates } = await loadLeafYjsChunksInDb(db, lid);
+    if (snapshot || updates.length > 0) {
+      const synthDelta = academicYjs.buildMarkdownYjsUpdate(updates, win.contentMd, {
+        snapshot,
+        origin: 'remote-field-lww'
+      });
+      const synthOpId = `field-lww:${win.clientOpId}`.slice(0, 128);
+      synthFieldYjsStmts.push(
+        {
+          sql: 'INSERT OR IGNORE INTO yjs_updates(leaf_id, update_blob, client_op_id, created_at) VALUES (?, ?, ?, ?)',
+          params: [lid, Buffer.from(synthDelta), synthOpId, now]
+        },
+        {
+          sql: 'UPDATE leaves SET content_md = ?, plain_text = ? WHERE id = ?',
+          params: [win.contentMd, markdownToPlainText(win.contentMd), lid]
+        }
+      );
+      appliedLeafSet.add(lid);
+    }
+  }
+  if (synthFieldYjsStmts.length > 0) await db.execute(synthFieldYjsStmts);
+
   if (reconcileCandidates.size > 0) {
     const yjsStmts: Array<{ sql: string; params: unknown[] }> = [];
     const compactTargets: Array<{
@@ -663,13 +743,11 @@ export async function applyRemoteOpsInDb(
         plain_text: string;
         deleted_at_hlc: string | null;
       }>('SELECT title, plain_text, deleted_at_hlc FROM leaves WHERE id = ?', [lid]);
-      ftsStmts.push({ sql: 'DELETE FROM search_fts WHERE leaf_id = ?', params: [lid] });
       const row = rows[0];
       if (row && row.deleted_at_hlc === null) {
-        ftsStmts.push({
-          sql: 'INSERT INTO search_fts(leaf_id, title, body) VALUES (?, ?, ?)',
-          params: [lid, tokenizeForFts(row.title), tokenizeForFts(row.plain_text)]
-        });
+        ftsStmts.push(...buildUpsertSearchFtsStmts(lid, row.title, row.plain_text));
+      } else {
+        ftsStmts.push(...buildDeleteSearchFtsStmts(lid));
       }
     }
     await db.execute(ftsStmts);

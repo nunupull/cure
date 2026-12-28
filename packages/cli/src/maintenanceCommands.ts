@@ -8,6 +8,7 @@
  * Reuses Desktop's verified `vaultBackup`, `manuscriptExport`, and `vaultFolderImporter` engines.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -46,7 +47,7 @@ import {
   type ImportMarkdownFolderResult
 } from '../../../apps/desktop/src/main/vaultFolderImporter.ts';
 import { readCliPackageVersion } from './mcp.ts';
-import { loadDeskBundleFromSqlite } from './sqliteAdapter.ts';
+import { candidateUserDataDirs, discoverLiveBridge, loadDeskBundleFromSqlite } from './sqliteAdapter.ts';
 
 export type CliExportFormat = 'md' | 'html' | 'docx' | 'canvas' | 'zip';
 
@@ -146,29 +147,79 @@ export async function runCliVerifyBackup(params: { archivePath: string; passphra
   };
 }
 
+function normalizePathForCompare(p: string): string {
+  return process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
+}
+
 export async function runCliRestoreBackup(params: {
   archivePath: string;
   dbPath: string;
   passphrase?: string;
+  skipLiveBridgeCheck?: boolean;
 }) {
   const archivePath = path.resolve(params.archivePath);
   const resolvedDbPath = path.resolve(params.dbPath);
   const vaultDir = path.dirname(resolvedDbPath);
+  const targetDbFileName = path.basename(resolvedDbPath) || 'cure.db';
+
+  if (targetDbFileName.toLowerCase() !== 'cure.db' && fs.existsSync(path.join(vaultDir, 'cure.db'))) {
+    throw new Error(
+      `目标目录 ${vaultDir} 已存在独立的 cure.db 文库；为防止附件与历史目录互相覆盖，请为 --db 指定独立的空文库目录（例如 <新目录>/cure.db）`
+    );
+  }
+
+  const matchedUserDataDir = candidateUserDataDirs().find(
+    (uDir) => normalizePathForCompare(path.join(uDir, 'vault', 'cure.db')) === normalizePathForCompare(resolvedDbPath)
+  );
+  if (matchedUserDataDir && !params.skipLiveBridgeCheck) {
+    const liveBridge = await discoverLiveBridge();
+    if (liveBridge) {
+      throw new Error('检测到 Cure 桌面端正在运行，请先退出桌面端再恢复当前活动文库');
+    }
+  }
+
+  if (fs.existsSync(resolvedDbPath)) {
+    const lockProbe = new DatabaseSync(resolvedDbPath);
+    try {
+      lockProbe.exec('PRAGMA busy_timeout = 250; BEGIN EXCLUSIVE; ROLLBACK;');
+    } catch {
+      throw new Error(`目标数据库正在被其他进程占用，请先关闭占用程序后再恢复：${resolvedDbPath}`);
+    } finally {
+      try { lockProbe.close(); } catch {}
+    }
+  }
+
   const encrypted = isEncryptedVaultBackupFile(archivePath);
   const manifest = await restoreVaultBackupFile({
     archivePath,
     vaultDir,
+    targetDbFileName,
     passphrase: params.passphrase,
-    stopLiveServices: async () => {},
+    stopLiveServices: async () => {
+      const parentDir = matchedUserDataDir ?? (path.basename(vaultDir).toLowerCase() === 'vault' ? path.dirname(vaultDir) : null);
+      if (parentDir && targetDbFileName.toLowerCase() === 'cure.db') {
+        const sessionFile = path.join(parentDir, 'cure-sync-session.bin');
+        if (fs.existsSync(sessionFile)) fs.rmSync(sessionFile, { force: true });
+      }
+    },
     reopenLiveServices: async () => {
-      const checkDb = ensureCliSqliteSchema(path.join(vaultDir, 'cure.db'));
-      checkDb.close();
+      const checkDb = ensureCliSqliteSchema(resolvedDbPath);
+      try {
+        checkDb.prepare("INSERT OR IGNORE INTO vault_meta(key, value) VALUES ('vault_id', ?)").run(crypto.randomUUID());
+        checkDb.prepare("INSERT OR IGNORE INTO vault_meta(key, value) VALUES ('device_id', ?)").run(crypto.randomUUID());
+        checkDb.prepare("INSERT OR IGNORE INTO vault_meta(key, value) VALUES ('encryption_mode', 'none')").run();
+        checkDb.prepare("INSERT OR IGNORE INTO vault_meta(key, value) VALUES ('last_pulled_seq', '0')").run();
+        checkDb.prepare("INSERT OR IGNORE INTO vault_meta(key, value) VALUES ('sync_enabled', '0')").run();
+        try { checkDb.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch {}
+      } finally {
+        checkDb.close();
+      }
     }
   });
   return {
     ok: true as const,
     archivePath,
-    dbPath: path.join(vaultDir, 'cure.db'),
+    dbPath: resolvedDbPath,
     vaultDir,
     encrypted,
     appVersion: manifest.appVersion,

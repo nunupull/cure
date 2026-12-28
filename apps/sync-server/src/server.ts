@@ -17,7 +17,13 @@ import {
 } from '@cure/sync-protocol';
 import { hashPassword, openServerDb, safeBlobPath, sha256Hex, verifyPassword } from './db.ts';
 import { presignS3Url, type S3Config } from './s3.ts';
-import { getVaultServerStats } from './serverOps.ts';
+import {
+  SERVER_MAX_FUTURE_HLC_DRIFT_MS,
+  commitVerifiedServerBlobFile,
+  getVaultServerStats,
+  rotateRefreshTokenAtomically,
+  validatePushBatchClockSkew
+} from './serverOps.ts';
 
 export function redactSensitiveUrl(rawUrl: string): string {
   if (!rawUrl) return '';
@@ -305,48 +311,40 @@ export async function createSyncServer(cfg: ServerConfig) {
 
   app.post('/v1/auth/refresh', async (req, reply) => {
     pruneStaleRefreshTokens();
-    const parsed = z.object({ refreshToken: z.string().min(16) }).safeParse(req.body);
+    const parsed = z
+      .object({
+        refreshToken: z.string().min(16),
+        attemptId: z.string().min(8).max(128).optional()
+      })
+      .safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
-    const hash = sha256Hex(parsed.data.refreshToken);
-    const row = db
-      .prepare('SELECT * FROM refresh_tokens WHERE token_hash = ?')
-      .get(hash) as
-      | {
-          token_hash: string;
-          family_id: string;
-          user_id: string;
-          device_id: string;
-          expires_at: number;
-          consumed_at: number | null;
-          revoked_at: number | null;
-        }
-      | undefined;
-    const now = Date.now();
-    if (!row || row.revoked_at !== null || row.expires_at <= now) {
-      return reply.code(401).send({ error: 'invalid_refresh_token' });
+
+    const headerAttempt =
+      typeof req.headers['x-cure-refresh-attempt'] === 'string'
+        ? req.headers['x-cure-refresh-attempt'].trim()
+        : undefined;
+    const nextRefreshToken = crypto.randomBytes(40).toString('base64url');
+    const outcome = rotateRefreshTokenAtomically(db, transaction, {
+      refreshTokenHash: sha256Hex(parsed.data.refreshToken),
+      nextRefreshTokenHash: sha256Hex(nextRefreshToken),
+      attemptId: parsed.data.attemptId ?? headerAttempt
+    });
+    if (!outcome.ok) {
+      return reply.code(401).send({ error: outcome.error });
     }
-    // Replay detection: revoke entire token family if a rotated token is reused
-    if (row.consumed_at !== null) {
-      db.prepare('UPDATE refresh_tokens SET revoked_at = ? WHERE family_id = ?').run(now, row.family_id);
-      return reply.code(401).send({ error: 'refresh_token_reused' });
-    }
-    const dev = db
-      .prepare('SELECT revoked_at FROM devices WHERE id = ? AND user_id = ?')
-      .get(row.device_id, row.user_id) as { revoked_at: number | null } | undefined;
-    if (!dev || dev.revoked_at !== null) {
-      db.prepare('UPDATE refresh_tokens SET revoked_at = ? WHERE family_id = ?').run(now, row.family_id);
-      return reply.code(401).send({ error: 'device_revoked' });
-    }
-    db.prepare('UPDATE refresh_tokens SET consumed_at = ? WHERE token_hash = ?').run(now, hash);
-    const user = db.prepare('SELECT id, username FROM users WHERE id = ?').get(row.user_id) as
-      | { id: string; username: string }
-      | undefined;
-    if (!user) return reply.code(401).send({ error: 'user_missing' });
-    const vault = db
-      .prepare('SELECT id FROM vaults WHERE owner_user_id = ? ORDER BY created_at ASC LIMIT 1')
-      .get(user.id) as { id: string };
-    const tokens = await issueTokens(user.id, user.username, row.device_id, row.family_id);
-    return { ...tokens, user, defaultVaultId: vault.id };
+    const accessToken = await new SignJWT({ username: outcome.user.username, did: outcome.deviceId })
+      .setProtectedHeader({ alg: 'HS256' })
+      .setSubject(outcome.user.id)
+      .setIssuedAt()
+      .setExpirationTime(`${ACCESS_TTL_SEC}s`)
+      .sign(secretKey);
+    return {
+      accessToken,
+      refreshToken: nextRefreshToken,
+      expiresInSec: ACCESS_TTL_SEC,
+      user: outcome.user,
+      defaultVaultId: outcome.defaultVaultId
+    };
   });
 
   app.post('/v1/auth/logout', async (req, reply) => {
@@ -451,6 +449,17 @@ export async function createSyncServer(cfg: ServerConfig) {
     if (!parsed.success) return reply.code(400).send({ error: 'invalid_payload' });
 
     const now = Date.now();
+    const skewCheck = validatePushBatchClockSkew(parsed.data.ops, now, SERVER_MAX_FUTURE_HLC_DRIFT_MS);
+    if (!skewCheck.ok) {
+      return reply.code(422).send({
+        error: 'clock_skew_exceeded',
+        message: '设备系统时间超前服务器超过 5 分钟，请校准系统时钟后重试',
+        serverTime: now,
+        maxAllowedDriftMs: SERVER_MAX_FUTURE_HLC_DRIFT_MS,
+        clientOpId: skewCheck.clientOpId,
+        opHlc: skewCheck.opHlc
+      });
+    }
     let acceptedCount = 0;
     let duplicateCount = 0;
 
@@ -608,7 +617,7 @@ export async function createSyncServer(cfg: ServerConfig) {
           if (fs.existsSync(tmp)) fs.rmSync(tmp, { force: true });
           return reply.code(400).send({ error: 'blob_hash_mismatch' });
         }
-        fs.renameSync(tmp, filePath);
+        await commitVerifiedServerBlobFile(tmp, filePath, written, digestHex);
 
         const mime = String(req.headers['x-cure-mime'] ?? 'application/octet-stream').slice(0, 128);
         db.prepare(

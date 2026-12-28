@@ -271,5 +271,22 @@ export const DB_MIGRATIONS: Migration[] = [
         PRIMARY KEY (entity_type, entity_id, field)
       ) STRICT;`
     ]
+  },
+  {
+    version: 6,
+    statements: [
+      `CREATE TABLE IF NOT EXISTS search_fts_map (
+        leaf_id TEXT PRIMARY KEY,
+        fts_rowid INTEGER NOT NULL
+      ) WITHOUT ROWID, STRICT;`,
+      `DELETE FROM search_fts
+        WHERE rowid NOT IN (
+          SELECT MAX(rowid) FROM search_fts GROUP BY leaf_id
+        );`,
+      `INSERT OR REPLACE INTO search_fts_map(leaf_id, fts_rowid)
+       SELECT CAST(leaf_id AS TEXT), rowid
+         FROM search_fts
+        WHERE leaf_id IS NOT NULL AND CAST(leaf_id AS TEXT) != '';`
+    ]
   }
 ];

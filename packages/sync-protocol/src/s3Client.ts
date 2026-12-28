@@ -11,9 +11,9 @@ import type { SequencedOp, SyncPushOp } from './contracts';
 import { normalizeVaultKeyring, type DerivedVaultKeys, type VaultKeyringInput } from './e2ee';
 import {
   VAULT_CHECKPOINT_REL_PATH,
+  mergeAndSerializeCheckpoint,
   mergeCheckpointWatermarks,
   parseAndDecryptCheckpoint,
-  serializeEncryptedCheckpoint,
   type CompactCheckpointOptions,
   type VaultCheckpointFile
 } from './vaultCheckpoints';
@@ -386,7 +386,10 @@ export class S3VaultClient {
     return { vaultId: manifest.vaultId, sanitizedDeviceId, batchKey, acceptedCount: ops.length };
   }
 
-  async readCheckpoint(): Promise<{ checkpoint: VaultCheckpointFile; plaintextOps: SyncPushOp[] } | null> {
+  private async fetchRawCheckpointWithEtag(): Promise<{
+    parsed: { checkpoint: VaultCheckpointFile; plaintextOps: SyncPushOp[] };
+    etag: string | null;
+  } | null> {
     const res = await this.sendS3({
       method: 'GET',
       objectKey: `${this.endpoint.vaultPrefix}/${VAULT_CHECKPOINT_REL_PATH}`,
@@ -396,7 +399,15 @@ export class S3VaultClient {
     if (res.status < 200 || res.status >= 300) {
       throw new WebDavSyncError('WEBDAV_HTTP_ERROR', `读取 S3 检查点失败（HTTP ${res.status}）`, res.status);
     }
-    return parseAndDecryptCheckpoint(res.body, this.keys, 'S3 对象存储');
+    const rawEtag = res.headers['etag']?.trim() ?? '';
+    const strongEtag = rawEtag && !/^W\//i.test(rawEtag) ? rawEtag : null;
+    const parsed = await parseAndDecryptCheckpoint(res.body, this.keys, 'S3 对象存储');
+    return { parsed, etag: strongEtag };
+  }
+
+  async readCheckpoint(): Promise<{ checkpoint: VaultCheckpointFile; plaintextOps: SyncPushOp[] } | null> {
+    const fetched = await this.fetchRawCheckpointWithEtag();
+    return fetched ? fetched.parsed : null;
   }
 
   async writeCheckpoint(params: {
@@ -406,29 +417,41 @@ export class S3VaultClient {
     compactOptions?: CompactCheckpointOptions;
   }): Promise<VaultCheckpointFile> {
     const manifest = await this.ensureVaultInitialized(params.preferredVaultId);
-    const { checkpoint, json } = await serializeEncryptedCheckpoint({
-      vaultId: manifest.vaultId,
-      coveredThroughByDevice: params.coveredThroughByDevice,
-      plaintextOps: params.ops,
-      keys: this.keys,
-      nowMs: this.nowFn(),
-      compactOptions: params.compactOptions
-    });
-    const bodyBytes = new TextEncoder().encode(json);
-    const bodySha256 = await computeSha256Hex(bodyBytes);
-    const putRes = await this.sendS3({
-      method: 'PUT',
-      objectKey: `${this.endpoint.vaultPrefix}/${VAULT_CHECKPOINT_REL_PATH}`,
-      headers: {
+    const objectKey = `${this.endpoint.vaultPrefix}/${VAULT_CHECKPOINT_REL_PATH}`;
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const existing = await this.fetchRawCheckpointWithEtag().catch(() => null);
+      const { checkpoint, json } = await mergeAndSerializeCheckpoint({
+        vaultId: manifest.vaultId,
+        coveredThroughByDevice: params.coveredThroughByDevice,
+        plaintextOps: params.ops,
+        existingCheckpoint: existing?.parsed ?? null,
+        keys: this.keys,
+        nowMs: this.nowFn(),
+        compactOptions: params.compactOptions
+      });
+      const bodyBytes = new TextEncoder().encode(json);
+      const bodySha256 = await computeSha256Hex(bodyBytes);
+      const baseHeaders: Record<string, string> = {
         'Content-Type': 'application/json; charset=utf-8',
         'x-amz-meta-sha256': bodySha256
-      },
-      body: bodyBytes
-    });
-    if (putRes.status < 200 || putRes.status >= 300) {
-      throw new WebDavSyncError('WEBDAV_HTTP_ERROR', `写入 S3 检查点失败（HTTP ${putRes.status}）`, putRes.status);
+      };
+      let putRes = await this.sendS3({
+        method: 'PUT',
+        objectKey,
+        headers: existing?.etag ? { ...baseHeaders, 'If-Match': existing.etag } : baseHeaders,
+        body: bodyBytes
+      });
+      if ((putRes.status === 400 || putRes.status === 501) && existing?.etag) {
+        putRes = await this.sendS3({ method: 'PUT', objectKey, headers: baseHeaders, body: bodyBytes });
+      }
+      if (putRes.status === 412 && attempt === 0) continue;
+      if (putRes.status < 200 || putRes.status >= 300) {
+        throw new WebDavSyncError('WEBDAV_HTTP_ERROR', `写入 S3 检查点失败（HTTP ${putRes.status}）`, putRes.status);
+      }
+      return checkpoint;
     }
-    return checkpoint;
+    throw new WebDavSyncError('WEBDAV_HTTP_ERROR', '写入 S3 检查点失败（并发冲突重试耗尽）', 412);
   }
 
   async pullOps(

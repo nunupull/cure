@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseS3ConfigFromEnv } from './s3.ts';
 import { createSyncServer } from './server.ts';
-import { runServerHotBackup, runServerOrphanBlobGc } from './serverOps.ts';
+import { runServerCompactOps, runServerHotBackup, runServerOrphanBlobGc } from './serverOps.ts';
 
 function resolveFlagValue(argv: string[], flagName: string): string | undefined {
   const idx = argv.indexOf(`--${flagName}`);
@@ -33,6 +33,22 @@ if (subcmd === 'gc-blobs') {
   const gracePeriodMs = rawGrace !== undefined ? Math.max(0, Number.parseInt(rawGrace, 10) || 0) : undefined;
   console.log(
     JSON.stringify(runServerOrphanBlobGc({ dataDir: resolvedCliDataDir, apply, gracePeriodMs }), null, 2)
+  );
+  process.exit(0);
+}
+
+if (subcmd === 'compact-ops') {
+  const apply = cliArgs.includes('--apply');
+  const rawKeep = resolveFlagValue(cliArgs, 'keep-last');
+  const keepLast = rawKeep !== undefined ? Math.max(0, Number.parseInt(rawKeep, 10) || 0) : undefined;
+  const rawPrune = resolveFlagValue(cliArgs, 'prune-before-seq');
+  const pruneBeforeSeq = rawPrune !== undefined ? Math.max(0, Number.parseInt(rawPrune, 10) || 0) : undefined;
+  console.log(
+    JSON.stringify(
+      runServerCompactOps({ dataDir: resolvedCliDataDir, apply, keepLast, pruneBeforeSeq }),
+      null,
+      2
+    )
   );
   process.exit(0);
 }

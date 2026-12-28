@@ -89,7 +89,10 @@ describe('CJK FTS5 tokenizer', () => {
     const tok = tokenizeForFts(src);
     expect(tok).toContain('React 19');
     expect(restoreFtsText(tok)).toBe(src);
-    expect(buildFtsMatchQuery('空间 引擎')).toBe('"空"* AND "间"* AND "引"* AND "擎"*');
+    expect(buildFtsMatchQuery('空间 引擎')).toBe(
+      '("空 间" OR ("空" AND "间")) AND ("引 擎" OR ("引" AND "擎"))'
+    );
+    expect(buildFtsMatchQuery('量 React 19')).toBe('"量" AND "React"* AND "19"*');
   });
 });
 

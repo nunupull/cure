@@ -10,7 +10,7 @@
 
 import type { SequencedOp, SyncPushOp } from './contracts';
 import { normalizeVaultKeyring, type DerivedVaultKeys, type VaultKeyringInput } from './e2ee';
-import { VAULT_CHECKPOINT_REL_PATH, mergeCheckpointWatermarks, parseAndDecryptCheckpoint, serializeEncryptedCheckpoint, type CompactCheckpointOptions, type VaultCheckpointFile } from './vaultCheckpoints';
+import { VAULT_CHECKPOINT_REL_PATH, mergeAndSerializeCheckpoint, mergeCheckpointWatermarks, parseAndDecryptCheckpoint, type CompactCheckpointOptions, type VaultCheckpointFile } from './vaultCheckpoints';
 import { dedupeAndSequenceInboundOps, decryptVaultInboundOps, encryptVaultOutboundOps, extractMaxHlcWallMs, isBatchKeySkipped, packCasBlobForUpload, resolveCasBlobLookupNames, unpackAndVerifyCasBlobDownload, type BatchSkipSetInput } from './vaultCryptoHelpers';
 import { computeWebDavBackoffMs, isNutstoreWebDavUrl, probeWebDavHeadChanges, serializeWebDavDeviceHead, sleepMs, type WebDavHeadCacheEntry, type WebDavRetryPolicy } from './webdavHeadsAndRetry';
 import { WebDavBatchFileSchema, WebDavSyncError, WebDavVaultManifestSchema, buildBasicAuthHeader, type WebDavBatchFile, type WebDavConnectionConfig, type WebDavHttpResponse, type WebDavHttpTransport, type WebDavMethod, type WebDavVaultManifest } from './webdavTypes';
@@ -409,13 +409,26 @@ export class WebDavVaultClient {
     return { vaultId: manifest.vaultId, sanitizedDeviceId, batchKey, acceptedCount: ops.length };
   }
 
-  async readCheckpoint(): Promise<{ checkpoint: VaultCheckpointFile; plaintextOps: SyncPushOp[] } | null> {
-    const res = await this.send('GET', `${this.endpoint.vaultRootUrl}/${VAULT_CHECKPOINT_REL_PATH}`, { Accept: 'application/json' });
+  private async fetchRawCheckpointWithEtag(): Promise<{
+    parsed: { checkpoint: VaultCheckpointFile; plaintextOps: SyncPushOp[] };
+    etag: string | null;
+  } | null> {
+    const res = await this.send('GET', `${this.endpoint.vaultRootUrl}/${VAULT_CHECKPOINT_REL_PATH}`, {
+      Accept: 'application/json'
+    });
     if (res.status === 404) return null;
     if (res.status < 200 || res.status >= 300) {
       throw new WebDavSyncError('WEBDAV_HTTP_ERROR', `读取 WebDAV 检查点失败（HTTP ${res.status}）`, res.status);
     }
-    return parseAndDecryptCheckpoint(res.body, this.keys, 'WebDAV');
+    const rawEtag = res.headers['etag']?.trim() ?? '';
+    const strongEtag = rawEtag && !/^W\//i.test(rawEtag) ? rawEtag : null;
+    const parsed = await parseAndDecryptCheckpoint(res.body, this.keys, 'WebDAV');
+    return { parsed, etag: strongEtag };
+  }
+
+  async readCheckpoint(): Promise<{ checkpoint: VaultCheckpointFile; plaintextOps: SyncPushOp[] } | null> {
+    const fetched = await this.fetchRawCheckpointWithEtag();
+    return fetched ? fetched.parsed : null;
   }
 
   async writeCheckpoint(params: {
@@ -426,24 +439,28 @@ export class WebDavVaultClient {
   }): Promise<VaultCheckpointFile> {
     const manifest = await this.ensureVaultInitialized(params.preferredVaultId);
     await this.ensureCollection(`${this.endpoint.vaultRootUrl}/checkpoints`);
-    const { checkpoint, json } = await serializeEncryptedCheckpoint({
-      vaultId: manifest.vaultId,
-      coveredThroughByDevice: params.coveredThroughByDevice,
-      plaintextOps: params.ops,
-      keys: this.keys,
-      nowMs: this.nowFn(),
-      compactOptions: params.compactOptions
-    });
-    const putRes = await this.send(
-      'PUT',
-      `${this.endpoint.vaultRootUrl}/${VAULT_CHECKPOINT_REL_PATH}`,
-      { 'Content-Type': 'application/json; charset=utf-8' },
-      json
-    );
-    if (putRes.status < 200 || putRes.status >= 300) {
-      throw new WebDavSyncError('WEBDAV_HTTP_ERROR', `写入 WebDAV 检查点失败（HTTP ${putRes.status}）`, putRes.status);
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const existing = await this.fetchRawCheckpointWithEtag().catch(() => null);
+      const { checkpoint, json } = await mergeAndSerializeCheckpoint({
+        vaultId: manifest.vaultId,
+        coveredThroughByDevice: params.coveredThroughByDevice,
+        plaintextOps: params.ops,
+        existingCheckpoint: existing?.parsed ?? null,
+        keys: this.keys,
+        nowMs: this.nowFn(),
+        compactOptions: params.compactOptions
+      });
+      const putHeaders: Record<string, string> = { 'Content-Type': 'application/json; charset=utf-8' };
+      if (existing?.etag) putHeaders['If-Match'] = existing.etag;
+      const putRes = await this.send('PUT', `${this.endpoint.vaultRootUrl}/${VAULT_CHECKPOINT_REL_PATH}`, putHeaders, json);
+      if (putRes.status === 412 && attempt === 0) continue;
+      if (putRes.status < 200 || putRes.status >= 300) {
+        throw new WebDavSyncError('WEBDAV_HTTP_ERROR', `写入 WebDAV 检查点失败（HTTP ${putRes.status}）`, putRes.status);
+      }
+      return checkpoint;
     }
-    return checkpoint;
+    throw new WebDavSyncError('WEBDAV_HTTP_ERROR', '写入 WebDAV 检查点失败（并发冲突重试耗尽）', 412);
   }
 
   async pullOps(
@@ -489,11 +506,12 @@ export class WebDavVaultClient {
       cachedHeadByDevice: this.cachedHeadByDevice,
       send: (method, url, headers, body) => this.send(method, url, headers, body)
     });
+    const forceFullDeviceScan = this.idleFastPollsSinceFullScan >= 8;
     if (
       checkpointCollected.length === 0 &&
       headProbe.supported &&
       !this.legacyHeadlessDevicesKnown &&
-      this.idleFastPollsSinceFullScan < 8 &&
+      !forceFullDeviceScan &&
       headProbe.candidateDevices.size === 0
     ) {
       this.idleFastPollsSinceFullScan += 1;
@@ -540,7 +558,9 @@ export class WebDavVaultClient {
       .filter((e) => e.isCollection)
       .sort((a, b) => a.name.localeCompare(b.name));
 
-    this.idleFastPollsSinceFullScan = 0;
+    if (forceFullDeviceScan) {
+      this.idleFastPollsSinceFullScan = 0;
+    }
 
     interface PendingBatchRef {
       sanitizedDeviceId: string;
@@ -550,14 +570,17 @@ export class WebDavVaultClient {
     }
     const unseenBatches: PendingBatchRef[] = [];
     const maxSkippedByDevice = new Map<string, string>();
+    let skippedAnyDeviceViaHeadCache = false;
 
     for (const devDir of deviceDirs) {
       const devId = devDir.name;
       if (
+        !forceFullDeviceScan &&
         headProbe.supported &&
         this.cachedHeadByDevice.has(devId) &&
         !headProbe.candidateDevices.has(devId)
       ) {
+        skippedAnyDeviceViaHeadCache = true;
         continue;
       }
       const devUrl = `${this.endpoint.vaultRootUrl}/ops/${encodeURIComponent(devId)}/`;
@@ -608,6 +631,12 @@ export class WebDavVaultClient {
           url: `${this.endpoint.vaultRootUrl}/ops/${encodeURIComponent(devId)}/${encodeURIComponent(batchKey)}`
         });
       }
+    }
+
+    if (skippedAnyDeviceViaHeadCache) {
+      this.idleFastPollsSinceFullScan += 1;
+    } else if (!forceFullDeviceScan) {
+      this.idleFastPollsSinceFullScan = 0;
     }
 
     this.legacyHeadlessDevicesKnown =

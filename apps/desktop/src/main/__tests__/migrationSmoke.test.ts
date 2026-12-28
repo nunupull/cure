@@ -45,6 +45,16 @@ function seedV1Database(dbPath: string): void {
       `INSERT INTO placements(id, desk_id, leaf_id, folio_id, x, y, width, height, is_auto_height, is_folded, tint, flow_role, order_key, bridge_note, heading_shift, z_index, deleted_at_hlc)
        VALUES (?, ?, ?, NULL, 10, 20, 320, 220, 1, 0, 'paper', 'body', 'a0', '', 0, 1, NULL)`
     ).run('pl-v1', 'desk-v1-ok', 'leaf-v1');
+    db.prepare('INSERT INTO search_fts(leaf_id, title, body) VALUES (?, ?, ?)').run(
+      'leaf-v1',
+      '旧版卡片 过时索引',
+      '过时内容'
+    );
+    db.prepare('INSERT INTO search_fts(leaf_id, title, body) VALUES (?, ?, ?)').run(
+      'leaf-v1',
+      '旧版卡片',
+      '来自 v1 数据库的正文内容'
+    );
   } finally {
     db.close();
   }
@@ -58,18 +68,18 @@ afterEach(() => {
 });
 
 describe('SQLite binary migration smoke & downgrade guard', () => {
-  it('upgrades a real binary v1 SQLite database on disk to v5 while preserving all v1 rows and cleaning backups', async () => {
+  it('upgrades a real binary v1 SQLite database on disk to v6 while preserving all v1 rows, deduplicating search_fts_map, and cleaning backups', async () => {
     const dir = createTempDir();
     const dbPath = path.join(dir, 'vault-v1.db');
     seedV1Database(dbPath);
 
     const latestVersion = DB_MIGRATIONS[DB_MIGRATIONS.length - 1]!.version;
-    expect(latestVersion).toBe(5);
+    expect(latestVersion).toBe(6);
 
     const upgraded = await openAndMigrateDatabase(dbPath, 'writer');
     try {
       const verRow = upgraded.prepare('PRAGMA user_version').get() as { user_version: number };
-      expect(verRow.user_version).toBe(5);
+      expect(verRow.user_version).toBe(6);
 
       const leaf = upgraded
         .prepare('SELECT id, title, plain_text, tags_json, status, kind, created_by FROM leaves WHERE id = ?')
@@ -98,10 +108,20 @@ describe('SQLite binary migration smoke & downgrade guard', () => {
         'ink_strokes',
         'source_page_ocr',
         'leaf_embeddings',
-        'staged_remote_fields'
+        'staged_remote_fields',
+        'search_fts_map'
       ]) {
         expect(tables).toContain(expected);
       }
+      const ftsMapRows = upgraded
+        .prepare('SELECT leaf_id, fts_rowid FROM search_fts_map')
+        .all() as Array<{ leaf_id: string; fts_rowid: number }>;
+      expect(ftsMapRows).toHaveLength(1);
+      expect(ftsMapRows[0]?.leaf_id).toBe('leaf-v1');
+      const ftsCount = (
+        upgraded.prepare('SELECT COUNT(*) AS cnt FROM search_fts').get() as { cnt: number }
+      ).cnt;
+      expect(ftsCount).toBe(1);
     } finally {
       upgraded.close();
     }
@@ -142,7 +162,7 @@ describe('SQLite binary migration smoke & downgrade guard', () => {
     try {
       await pool.open();
       const ver = await pool.query<{ user_version: number }>('PRAGMA user_version');
-      expect(ver[0]?.user_version).toBe(5);
+      expect(ver[0]?.user_version).toBe(6);
       const leaves = await pool.query<{ id: string; title: string }>('SELECT id, title FROM leaves');
       expect(leaves).toEqual([{ id: 'leaf-v1', title: '旧版卡片' }]);
     } finally {

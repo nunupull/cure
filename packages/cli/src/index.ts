@@ -16,7 +16,8 @@ import {
   createBridgeAdapter,
   createHeadlessSqliteAdapter,
   discoverLiveBridge,
-  resolveDbPath
+  resolveDbPath,
+  resolveWritableDbPath
 } from './sqliteAdapter.ts';
 
 function parseArgs(argv: string[]) {
@@ -119,7 +120,7 @@ async function main(): Promise<void> {
     }
     const res = await runCliRestoreBackup({
       archivePath,
-      dbPath: explicitDb ? path.resolve(explicitDb) : resolveDbPath(undefined),
+      dbPath: resolveWritableDbPath(explicitDb),
       passphrase
     });
     console.log(JSON.stringify(res, null, 2));
@@ -165,7 +166,7 @@ async function main(): Promise<void> {
     const title = typeof flags.get('title') === 'string' ? (flags.get('title') as string) : undefined;
     const rawSub = typeof flags.get('subfolders') === 'string' ? (flags.get('subfolders') as string) : undefined;
     const subfolderMode = rawSub === 'subdesks' ? 'subdesks' : 'folios';
-    const dbPath = explicitDb ? path.resolve(explicitDb) : resolveDbPath(undefined);
+    const dbPath = resolveWritableDbPath(explicitDb);
     const res = await runCliImportFolder({ folderPath, dbPath, title, subfolderMode });
     console.log(JSON.stringify(res, null, 2));
     return;

@@ -162,6 +162,28 @@ export async function serializeEncryptedCheckpoint(params: {
   return { checkpoint, json: JSON.stringify(checkpoint) };
 }
 
+export async function mergeAndSerializeCheckpoint(params: {
+  vaultId: string;
+  coveredThroughByDevice: WebDavDeviceCursorMap;
+  plaintextOps: readonly SyncPushOp[];
+  existingCheckpoint?: { checkpoint: VaultCheckpointFile; plaintextOps: SyncPushOp[] } | null;
+  keys: VaultKeyringInput;
+  nowMs?: number;
+  compactOptions?: CompactCheckpointOptions;
+}): Promise<{ checkpoint: VaultCheckpointFile; json: string }> {
+  const prev = params.existingCheckpoint;
+  return serializeEncryptedCheckpoint({
+    vaultId: params.vaultId,
+    coveredThroughByDevice: prev
+      ? mergeCheckpointWatermarks(prev.checkpoint.coveredThroughByDevice, params.coveredThroughByDevice)
+      : params.coveredThroughByDevice,
+    plaintextOps: prev ? [...prev.plaintextOps, ...params.plaintextOps] : params.plaintextOps,
+    keys: params.keys,
+    nowMs: params.nowMs,
+    compactOptions: params.compactOptions
+  });
+}
+
 export async function parseAndDecryptCheckpoint(
   rawBytes: Uint8Array,
   keys: VaultKeyringInput,

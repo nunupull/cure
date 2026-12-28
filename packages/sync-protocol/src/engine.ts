@@ -20,6 +20,13 @@ export interface SyncTransport {
   pull(vaultId: string, sinceSeq: number, limit: number): Promise<PullResponse>;
 }
 
+export interface SyncSequenceGapInfo {
+  localCursor: number;
+  minRetainedSeq: number;
+  latestSeq: number;
+  reason: 'history_pruned' | 'server_rollback';
+}
+
 export interface LocalSyncStore {
   getLastPulledSeq(): Promise<number>;
   setLastPulledSeq(seq: number): Promise<void>;
@@ -27,6 +34,7 @@ export interface LocalSyncStore {
   countOutbox(): Promise<number>;
   removeOutbox(clientOpIds: string[]): Promise<void>;
   applyRemoteOps(ops: SequencedOp[]): Promise<void>;
+  onSequenceGapDetected?(info: SyncSequenceGapInfo): Promise<number | void>;
 }
 
 export class SyncEngine {
@@ -129,12 +137,47 @@ export class SyncEngine {
 
       if (this.cancelled) return;
 
-      // 2. Pull incremental remote deltas until caught up
+      // 2. Pull incremental remote deltas until caught up (with sequence gap & rollback guard)
       let cursor = await this.store.getLastPulledSeq();
       if (this.cancelled) return;
+      let gapWarning: string | null = null;
+      let handledSequenceGap = false;
+
       while (!this.cancelled) {
         const res = await this.transport.pull(this.vaultId, cursor, 400);
         if (this.cancelled) return;
+
+        if (!handledSequenceGap) {
+          const isPrunedGap = cursor > 0 && res.minRetainedSeq > cursor;
+          const isRollbackGap = cursor > res.latestSeq;
+          if (isPrunedGap || isRollbackGap) {
+            handledSequenceGap = true;
+            const prevCursor = cursor;
+            const reason = isRollbackGap ? 'server_rollback' : 'history_pruned';
+            const customNext = await this.store.onSequenceGapDetected?.({
+              localCursor: prevCursor,
+              minRetainedSeq: res.minRetainedSeq,
+              latestSeq: res.latestSeq,
+              reason
+            });
+            if (this.cancelled) return;
+            cursor =
+              typeof customNext === 'number' && Number.isFinite(customNext) && customNext >= 0
+                ? Math.floor(customNext)
+                : isRollbackGap
+                  ? 0
+                  : res.minRetainedSeq;
+            await this.store.setLastPulledSeq(cursor);
+            if (this.cancelled) return;
+            gapWarning = isRollbackGap
+              ? `检测到同步服务端历史序号发生回退（本机 #${prevCursor} > 服务端 #${res.latestSeq}），已自动重置游标重新拉取`
+              : `远端已清理早期历史记录（本机 #${prevCursor} < 最早保留 #${res.minRetainedSeq}），已对齐至保留起点`;
+            if (isRollbackGap || cursor !== prevCursor) {
+              continue;
+            }
+          }
+        }
+
         if (res.ops.length > 0) {
           await this.store.applyRemoteOps(res.ops);
           if (this.cancelled) return;
@@ -152,6 +195,16 @@ export class SyncEngine {
       if (this.cancelled) return;
       const finalPending = await this.store.countOutbox();
       if (this.cancelled) return;
+
+      if (gapWarning) {
+        this.setState({
+          status: 'warning',
+          pendingCount: finalPending,
+          lastSyncedAt: Date.now(),
+          lastError: gapWarning
+        });
+        return;
+      }
 
       this.setState({
         status: 'synced',

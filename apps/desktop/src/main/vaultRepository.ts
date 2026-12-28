@@ -30,6 +30,7 @@ import type {
   VaultCoreSnapshot
 } from '../shared/ipc';
 import type { SqlitePool } from './db/pool';
+import { buildDeleteSearchFtsStmts, buildUpsertSearchFtsStmts } from './db/searchFtsHelper';
 
 export function normalizeLeafKind(raw: unknown): Leaf['kind'] {
   return raw === 'widget' || raw === 'asset' ? raw : 'note';
@@ -448,12 +449,10 @@ export function buildEntityUpserts(
           l.createdAt, l.updatedAt, l.deletedAtHlc
         ]
       });
-      stmts.push({ sql: 'DELETE FROM search_fts WHERE leaf_id = ?', params: [l.id] });
       if (l.deletedAtHlc === null) {
-        stmts.push({
-          sql: 'INSERT INTO search_fts(leaf_id, title, body) VALUES (?, ?, ?)',
-          params: [l.id, tokenizeForFts(l.title), tokenizeForFts(l.plainText)]
-        });
+        stmts.push(...buildUpsertSearchFtsStmts(l.id, l.title, l.plainText));
+      } else {
+        stmts.push(...buildDeleteSearchFtsStmts(l.id));
       }
     }
     if (item.desk) {

@@ -110,6 +110,9 @@ export async function computeVaultAutoBackupWatermark(db: AutoBackupDbSource): P
     safeScalar('SELECT COUNT(*) AS c, COALESCE(MAX(updated_at), 0) AS m FROM yjs_snapshots'),
     safeScalar('SELECT COUNT(*) AS c, COALESCE(MAX(updated_at), 0) AS m FROM leaves'),
     safeScalar('SELECT COUNT(*) AS c, COALESCE(MAX(updated_at), 0) AS m FROM desks'),
+    safeScalar('SELECT COUNT(*) AS c, COALESCE(MAX(updated_at), 0) AS m FROM sources'),
+    safeScalar('SELECT COUNT(*) AS c, COALESCE(MAX(updated_at), 0) AS m FROM annotations'),
+    safeScalar('SELECT COUNT(*) AS c, COALESCE(MAX(updated_at), 0) AS m FROM source_page_ocr'),
     safeScalar('SELECT COUNT(*) AS c, COALESCE(MAX(created_at), 0) AS m FROM blobs WHERE local_present = 1')
   ]);
   return crypto.createHash('sha256').update(parts.join('|'), 'utf8').digest('hex').slice(0, 32);

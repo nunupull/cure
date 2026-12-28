@@ -36,6 +36,7 @@ import {
   type CureBackupHistoryEntry
 } from './vaultBackupHistory';
 import {
+  BACKUP_CRYPTO_CHUNK_BYTES,
   DEFAULT_BACKUP_PBKDF2_ITERATIONS,
   ENCRYPTED_BACKUP_MAGIC,
   EncryptedBackupError,
@@ -442,12 +443,43 @@ function parseAndValidateManifest(rawJson: string): CureBackupManifest {
   return { ...(m as CureBackupManifest), ...(m.histories !== undefined ? { histories: validatedHistories } : {}) };
 }
 
+function verifyCurebak2HeaderIntegrity(archivePath: string): void {
+  const st = fs.statSync(archivePath);
+  if (!st.isFile() || st.size < 69) {
+    throw new EncryptedBackupError('CORRUPT_ENCRYPTED_ARCHIVE', '加密备份归档不完整或文件头已损坏');
+  }
+  const fd = fs.openSync(archivePath, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(41);
+    const got = fs.readSync(fd, buf, 0, 41, 0);
+    if (got !== 41) {
+      throw new EncryptedBackupError('CORRUPT_ENCRYPTED_ARCHIVE', '加密备份文件头读取失败');
+    }
+    if (buf[9] !== 0 || buf[10] !== 0 || buf[11] !== 0) {
+      throw new EncryptedBackupError('CORRUPT_ENCRYPTED_ARCHIVE', '加密备份文件头保留字段已损坏或被篡改');
+    }
+    const chunkMax = buf.readUInt32BE(16);
+    const firstPlainLen = buf.readUInt32BE(36);
+    const firstIsFinal = buf.readUInt8(40);
+    if (
+      chunkMax !== BACKUP_CRYPTO_CHUNK_BYTES ||
+      (firstIsFinal === 0 && firstPlainLen !== chunkMax) ||
+      (firstIsFinal === 1 && firstPlainLen > chunkMax)
+    ) {
+      throw new EncryptedBackupError('CORRUPT_ENCRYPTED_ARCHIVE', '加密备份分块大小参数与首块长度不一致');
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export async function extractAndVerifyVaultBackup(
   archivePath: string,
   extractDir: string,
   options?: { passphrase?: string }
 ): Promise<CureBackupManifest> {
   if (isEncryptedVaultBackupFile(archivePath)) {
+    verifyCurebak2HeaderIntegrity(archivePath);
     const decDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cure-dec-bak-'));
     const decZip = path.join(decDir, 'decrypted.curebak.zip');
     try {
@@ -630,6 +662,7 @@ export async function inspectVaultBackupFile(
 export async function restoreVaultBackupFile(params: {
   archivePath: string;
   vaultDir: string;
+  targetDbFileName?: string;
   stopLiveServices: () => Promise<void>;
   reopenLiveServices: () => Promise<void>;
   passphrase?: string;
@@ -665,7 +698,11 @@ export async function restoreVaultBackupFile(params: {
   await params.stopLiveServices();
 
   fs.mkdirSync(backupHoldDir, { recursive: true });
-  const liveDbFiles = ['cure.db', 'cure.db-wal', 'cure.db-shm'];
+  const dbFileName = params.targetDbFileName?.trim() || 'cure.db';
+  if (dbFileName.includes('/') || dbFileName.includes('\\') || dbFileName === '.' || dbFileName === '..') {
+    throw new Error(`非法的目标数据库文件名：${dbFileName}`);
+  }
+  const liveDbFiles = [dbFileName, `${dbFileName}-wal`, `${dbFileName}-shm`];
   const liveBlobsDir = path.join(vaultDir, 'blobs');
   const liveHistoryDir = path.join(vaultDir, 'history');
   const stagedHistoryDir = path.join(stagingDir, 'vault', 'history');
@@ -695,7 +732,7 @@ export async function restoreVaultBackupFile(params: {
     if (fs.existsSync(liveBlobsDir)) await doRename(liveBlobsDir, path.join(backupHoldDir, 'blobs'));
     if (fs.existsSync(liveHistoryDir)) await doRename(liveHistoryDir, path.join(backupHoldDir, 'history'));
 
-    await doRename(path.join(stagingDir, 'vault', 'cure.db'), path.join(vaultDir, 'cure.db'));
+    await doRename(path.join(stagingDir, 'vault', 'cure.db'), path.join(vaultDir, dbFileName));
     await doRename(path.join(stagingDir, 'vault', 'blobs'), liveBlobsDir);
     if (fs.existsSync(stagedHistoryDir)) {
       await doRename(stagedHistoryDir, liveHistoryDir);
