@@ -34,7 +34,10 @@ export default defineConfig({
       'potpack',
       'd3-hierarchy',
       'd3-path',
-      'sucrase'
+      'sucrase',
+      'yjs',
+      'lib0',
+      'fflate'
     ]
   }
 });

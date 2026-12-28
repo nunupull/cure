@@ -16,6 +16,10 @@ import {
   removeSyncOutbox,
   type IncomingRemoteOp
 } from '../syncRepository';
+import {
+  extractAffectedSourceIdsFromRemoteOps,
+  syncSourceAndAnnotationFtsInDb
+} from './searchOcrIpc';
 import { executeNodeWebDavRequest } from '../webdavProxy';
 import type {
   AiConfigPayload,
@@ -116,7 +120,11 @@ export function registerSyncAiBridgeIpc(deps: RegisterSyncAiBridgeIpcDeps): void
     const res = await applyRemoteWithHistoryGuard(db, vaultDir, ops, () =>
       applyRemoteOpsInDb(db, mainClock, ops)
     );
-    if (res.applied > 0) onRemoteApplied();
+    if (res.applied > 0) {
+      const srcIds = await extractAffectedSourceIdsFromRemoteOps(db, ops);
+      if (srcIds.size > 0) await syncSourceAndAnnotationFtsInDb(db, srcIds);
+      onRemoteApplied();
+    }
     return res;
   });
 

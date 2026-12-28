@@ -8,11 +8,31 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import {
   invokeOperation,
   operationsToMcpTools,
   type OperationAdapter
 } from '@cure/core';
+
+export function readCliPackageVersion(): string {
+  try {
+    const candidates = [
+      path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../package.json'),
+      path.resolve(process.cwd(), 'package.json')
+    ];
+    for (const p of candidates) {
+      if (!fs.existsSync(p)) continue;
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf8')) as { name?: string; version?: string };
+      if (typeof parsed.version === 'string' && /^\d+\.\d+\.\d+/.test(parsed.version.trim())) {
+        return parsed.version.trim();
+      }
+    }
+  } catch {
+    // fallback when bundled outside workspace tree
+  }
+  return '0.5.0';
+}
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -28,8 +48,12 @@ interface JsonRpcResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
-const SERVER_INFO = { name: 'cure-mcp', version: '0.1.0' };
+const SERVER_INFO = { name: 'cure-mcp', version: readCliPackageVersion() };
 const PROTOCOL_VERSION = '2024-11-05';
+
+export function getMcpServerInfo(): { name: string; version: string } {
+  return { ...SERVER_INFO, version: readCliPackageVersion() };
+}
 
 function safeTokenEqual(expected: string, actual: string): boolean {
   const a = Buffer.from(expected, 'utf8');

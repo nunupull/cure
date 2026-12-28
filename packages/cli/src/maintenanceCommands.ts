@@ -1,0 +1,281 @@
+/**
+ * Headless `@cure/cli` maintenance & knowledge migration commands:
+ * - `cure backup <out.curebak> [--db path]`
+ * - `cure verify <file.curebak>`
+ * - `cure export <deskIdOrTitle> --format md|html|docx|canvas|zip [--out file] [--db path]`
+ * - `cure import <folder> [--title name] [--subfolders folios|subdesks] [--db path]`
+ *
+ * Reuses Desktop's verified `vaultBackup`, `manuscriptExport`, and `vaultFolderImporter` engines.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  assembleManuscriptMarkdown,
+  exportDeskToJsonCanvas,
+  projectDeskToManuscript,
+  sanitizeFilename,
+  type Annotation,
+  type BlobMeta,
+  type Source
+} from '@cure/core';
+import { DB_MIGRATIONS } from '../../../apps/desktop/src/main/db/migrations.ts';
+import {
+  exportManuscriptDocx,
+  exportManuscriptHtml,
+  exportManuscriptMarkdownBundle
+} from '../../../apps/desktop/src/main/manuscriptExport.ts';
+import {
+  exportVaultBackupFile,
+  inspectVaultBackupFile
+} from '../../../apps/desktop/src/main/vaultBackup.ts';
+import {
+  createDirectSqliteImportExecutor,
+  importMarkdownFolderToVault,
+  type ImportMarkdownFolderResult
+} from '../../../apps/desktop/src/main/vaultFolderImporter.ts';
+import { readCliPackageVersion } from './mcp.ts';
+import { loadDeskBundleFromSqlite } from './sqliteAdapter.ts';
+
+export type CliExportFormat = 'md' | 'html' | 'docx' | 'canvas' | 'zip';
+
+export function ensureCliSqliteSchema(dbPath: string): DatabaseSync {
+  const resolved = path.resolve(dbPath);
+  fs.mkdirSync(path.dirname(resolved), { recursive: true });
+  const db = new DatabaseSync(resolved);
+  db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+  const verRow = db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
+  const currentVer = Number(verRow?.user_version ?? 0);
+  const maxSupported = DB_MIGRATIONS.reduce((mx, m) => Math.max(mx, m.version), 0);
+  if (currentVer > maxSupported) {
+    db.close();
+    throw new Error(`数据库版本 (v${currentVer}) 高于当前 CLI 支持版本 (v${maxSupported})`);
+  }
+  for (const mig of DB_MIGRATIONS) {
+    if (mig.version <= currentVer) continue;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const stmt of mig.statements) db.exec(stmt);
+      db.exec(`PRAGMA user_version = ${mig.version}`);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      db.close();
+      throw err;
+    }
+  }
+  return db;
+}
+
+export async function runCliBackup(params: {
+  outPath: string;
+  dbPath: string;
+  appVersion?: string;
+}) {
+  const dbPath = path.resolve(params.dbPath);
+  if (!fs.existsSync(dbPath)) {
+    throw new Error(`未找到数据库文件：${dbPath}`);
+  }
+  const vaultDir = path.dirname(dbPath);
+  const blobsDir = path.join(vaultDir, 'blobs');
+  const historyDir = path.join(vaultDir, 'history');
+  const outPath = path.resolve(params.outPath);
+
+  const db = new DatabaseSync(dbPath);
+  db.exec('PRAGMA busy_timeout = 5000;');
+  try {
+    const { archiveBytes, manifest } = await exportVaultBackupFile({
+      db: {
+        backupTo: async (destPath: string) => {
+          fs.mkdirSync(path.dirname(destPath), { recursive: true });
+          if (fs.existsSync(destPath)) fs.rmSync(destPath, { force: true });
+          db.prepare('VACUUM INTO ?').run(destPath);
+        }
+      },
+      blobsDir,
+      historyDir,
+      destPath: outPath,
+      appVersion: params.appVersion ?? readCliPackageVersion()
+    });
+    return {
+      ok: true as const,
+      archivePath: outPath,
+      archiveBytes,
+      appVersion: manifest.appVersion,
+      schemaVersion: manifest.schemaVersion,
+      counts: manifest.counts,
+      blobsCount: manifest.blobs.length,
+      historiesCount: manifest.histories?.length ?? 0
+    };
+  } finally {
+    db.close();
+  }
+}
+
+export async function runCliVerifyBackup(params: { archivePath: string }) {
+  const archivePath = path.resolve(params.archivePath);
+  const manifest = await inspectVaultBackupFile(archivePath);
+  return {
+    ok: true as const,
+    archivePath,
+    format: manifest.format,
+    formatVersion: manifest.formatVersion,
+    appVersion: manifest.appVersion,
+    schemaVersion: manifest.schemaVersion,
+    counts: manifest.counts,
+    blobsCount: manifest.blobs.length,
+    historiesCount: manifest.histories?.length ?? 0
+  };
+}
+
+export async function runCliExportDesk(params: {
+  deskIdOrTitle: string;
+  format: CliExportFormat;
+  outPath?: string;
+  dbPath: string;
+}) {
+  const dbPath = path.resolve(params.dbPath);
+  if (!fs.existsSync(dbPath)) throw new Error(`未找到数据库文件：${dbPath}`);
+  const vaultDir = path.dirname(dbPath);
+  const blobsDir = path.join(vaultDir, 'blobs');
+
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  db.exec('PRAGMA busy_timeout = 5000;');
+  try {
+    const bundle = loadDeskBundleFromSqlite(db, params.deskIdOrTitle);
+    const proj = projectDeskToManuscript(bundle);
+
+    const sources: Source[] = (
+      db.prepare('SELECT * FROM sources WHERE deleted_at_hlc IS NULL').all() as Record<string, unknown>[]
+    ).map((r) => ({
+      id: String(r.id),
+      kind: (r.kind === 'pdf' || r.kind === 'web' || r.kind === 'markdown' ? r.kind : 'markdown') as Source['kind'],
+      title: String(r.title),
+      url: r.url ? String(r.url) : null,
+      blobId: r.blob_id ? String(r.blob_id) : null,
+      contentMd: String(r.content_md ?? ''),
+      contentHtml: String(r.content_html ?? ''),
+      excerpt: String(r.excerpt ?? ''),
+      pageCount: Number(r.page_count ?? 0),
+      author: String(r.author ?? ''),
+      siteName: String(r.site_name ?? ''),
+      createdAt: Number(r.created_at ?? 0),
+      updatedAt: Number(r.updated_at ?? 0),
+      deletedAtHlc: null
+    }));
+
+    const annotations: Annotation[] = (
+      db.prepare('SELECT * FROM annotations WHERE deleted_at_hlc IS NULL').all() as Record<string, unknown>[]
+    ).map((r) => {
+      const rot = Number(r.rotation ?? 0);
+      return {
+        id: String(r.id),
+        sourceId: String(r.source_id),
+        kind: (r.kind === 'pdf_area' || r.kind === 'pdf_text' || r.kind === 'web_text' ? r.kind : 'pdf_text') as Annotation['kind'],
+        page: Number(r.page ?? 0),
+        rotation: (rot === 90 || rot === 180 || rot === 270 ? rot : 0) as Annotation['rotation'],
+        rects: (() => { try { return JSON.parse(String(r.rects_json ?? '[]')); } catch { return []; } })(),
+        quote: String(r.quote ?? ''),
+        note: String(r.note ?? ''),
+        color: (r.color ?? 'amber') as Annotation['color'],
+        anchorPrefix: String(r.anchor_prefix ?? ''),
+        anchorSuffix: String(r.anchor_suffix ?? ''),
+        sortKey: String(r.sort_key ?? 'a0'),
+        leafId: r.leaf_id ? String(r.leaf_id) : null,
+        createdAt: Number(r.created_at ?? 0),
+        updatedAt: Number(r.updated_at ?? 0),
+        deletedAtHlc: null
+      };
+    });
+
+    const blobs: BlobMeta[] = (
+      db.prepare('SELECT * FROM blobs').all() as Record<string, unknown>[]
+    ).map((r) => ({
+      blobId: String(r.blob_id),
+      mime: String(r.mime ?? 'application/octet-stream'),
+      size: Number(r.size ?? 0),
+      filename: String(r.filename ?? r.blob_id),
+      isUploaded: Number(r.is_uploaded) === 1,
+      localPresent: Number(r.local_present) === 1,
+      createdAt: Number(r.created_at ?? 0)
+    }));
+
+    const defaultName = sanitizeFilename(bundle.desk.title || 'manuscript', params.format, 100);
+    const outPath = path.resolve(params.outPath ?? defaultName);
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+
+    let bytes: Uint8Array;
+    if (params.format === 'md') {
+      const md = assembleManuscriptMarkdown(proj, { asideStyle: 'footnotes' });
+      bytes = Buffer.from(md, 'utf8');
+    } else if (params.format === 'canvas') {
+      const canvas = exportDeskToJsonCanvas(bundle);
+      bytes = Buffer.from(`${JSON.stringify(canvas, null, 2)}\n`, 'utf8');
+    } else if (params.format === 'html') {
+      const html = exportManuscriptHtml({
+        title: bundle.desk.title,
+        projection: proj,
+        sources,
+        annotations,
+        blobs,
+        blobsDir
+      });
+      bytes = Buffer.from(html, 'utf8');
+    } else if (params.format === 'docx') {
+      bytes = exportManuscriptDocx({
+        title: bundle.desk.title,
+        projection: proj,
+        sources,
+        annotations,
+        blobs,
+        blobsDir
+      });
+    } else {
+      bytes = exportManuscriptMarkdownBundle({
+        title: bundle.desk.title,
+        projection: proj,
+        sources,
+        annotations,
+        blobs,
+        blobsDir
+      });
+    }
+
+    fs.writeFileSync(outPath, bytes);
+    return {
+      ok: true as const,
+      deskId: bundle.desk.id,
+      title: bundle.desk.title,
+      format: params.format,
+      outPath,
+      bytes: bytes.byteLength
+    };
+  } finally {
+    db.close();
+  }
+}
+
+export async function runCliImportFolder(params: {
+  folderPath: string;
+  dbPath: string;
+  title?: string;
+  subfolderMode?: 'folios' | 'subdesks';
+}): Promise<{ ok: true; dbPath: string } & ImportMarkdownFolderResult> {
+  const dbPath = path.resolve(params.dbPath);
+  const vaultDir = path.dirname(dbPath);
+  const blobsDir = path.join(vaultDir, 'blobs');
+  const db = ensureCliSqliteSchema(dbPath);
+  try {
+    const res = await importMarkdownFolderToVault({
+      folderPath: params.folderPath,
+      db: createDirectSqliteImportExecutor(db),
+      blobsDir,
+      rootDeskTitle: params.title,
+      subfolderMode: params.subfolderMode
+    });
+    return { ok: true, dbPath, ...res };
+  } finally {
+    db.close();
+  }
+}

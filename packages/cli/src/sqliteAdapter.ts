@@ -22,6 +22,7 @@ import {
   type Placement,
   type Thread
 } from '@cure/core';
+import { buildMarkdownYjsUpdate } from '../../../apps/desktop/src/main/yjsReconcile.ts';
 
 export function candidateUserDataDirs(): string[] {
   const dirs: string[] = [];
@@ -134,10 +135,83 @@ function safeJson<T>(raw: unknown, fallback: T): T {
   }
 }
 
+export function mapSqliteRowToLeaf(r: Record<string, unknown>): Leaf {
+  return {
+    id: String(r.id),
+    title: String(r.title),
+    plainText: String(r.plain_text),
+    contentMd: String(r.content_md),
+    tags: safeJson<string[]>(r.tags_json, []),
+    status: (['inbox', 'note', 'draft', 'done'].includes(String(r.status)) ? String(r.status) : 'note') as Leaf['status'],
+    sourceId: r.source_id ? String(r.source_id) : null,
+    sourcePage: r.source_page !== null && r.source_page !== undefined ? Number(r.source_page) : null,
+    sourceAnnotationId: r.source_annotation_id ? String(r.source_annotation_id) : null,
+    daybookDate: r.daybook_date ? String(r.daybook_date) : null,
+    createdBy: r.created_by === 'ai' ? 'ai' : 'user',
+    kind: r.kind === 'widget' ? 'widget' : r.kind === 'asset' ? 'asset' : 'note',
+    widgetCode: String(r.widget_code ?? ''),
+    widgetData: safeJson<Record<string, unknown>>(r.widget_data_json, {}),
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+    deletedAtHlc: r.deleted_at_hlc ? String(r.deleted_at_hlc) : null
+  };
+}
+
+export function loadDeskBundleFromSqlite(db: DatabaseSync, deskIdOrTitle: string) {
+  const dr = (db
+    .prepare('SELECT * FROM desks WHERE id = ? AND deleted_at_hlc IS NULL')
+    .get(deskIdOrTitle) ??
+    db
+      .prepare('SELECT * FROM desks WHERE lower(title) = lower(?) AND deleted_at_hlc IS NULL ORDER BY created_at ASC LIMIT 1')
+      .get(deskIdOrTitle)) as Record<string, unknown> | undefined;
+  if (!dr) throw new Error(`未找到白板：${deskIdOrTitle}`);
+  const deskId = String(dr.id);
+  const desk: Desk = {
+    id: deskId,
+    title: String(dr.title),
+    flowMode: dr.flow_mode === 'curated' ? 'curated' : 'spatial',
+    parentDeskId: dr.parent_desk_id ? String(dr.parent_desk_id) : null,
+    viewport: safeJson(dr.viewport_json, { x: 40, y: 20, zoom: 0.9 }),
+    createdAt: Number(dr.created_at),
+    updatedAt: Number(dr.updated_at),
+    deletedAtHlc: null
+  };
+  const folios: Folio[] = (db.prepare('SELECT * FROM folios WHERE desk_id = ? AND deleted_at_hlc IS NULL').all(deskId) as Record<string, unknown>[]).map((r) => ({
+    id: String(r.id), deskId: String(r.desk_id), parentFolioId: r.parent_folio_id ? String(r.parent_folio_id) : null,
+    title: String(r.title), tint: String(r.tint) as Folio['tint'], x: Number(r.x), y: Number(r.y),
+    width: Number(r.width), height: Number(r.height), isCollapsed: Number(r.is_collapsed) === 1,
+    orderKey: String(r.order_key), zIndex: Number(r.z_index), deletedAtHlc: null
+  }));
+  const placements: Placement[] = (db.prepare('SELECT * FROM placements WHERE desk_id = ? AND deleted_at_hlc IS NULL').all(deskId) as Record<string, unknown>[]).map((r) => ({
+    id: String(r.id), deskId: String(r.desk_id), leafId: String(r.leaf_id), folioId: r.folio_id ? String(r.folio_id) : null,
+    x: Number(r.x), y: Number(r.y), width: Number(r.width), height: Number(r.height),
+    isAutoHeight: Number(r.is_auto_height) === 1, isFolded: Number(r.is_folded) === 1,
+    tint: String(r.tint) as Placement['tint'], flowRole: String(r.flow_role) as Placement['flowRole'],
+    orderKey: String(r.order_key), bridgeNote: String(r.bridge_note), headingShift: Number(r.heading_shift),
+    zIndex: Number(r.z_index), deletedAtHlc: null
+  }));
+  const threads: Thread[] = (db.prepare('SELECT * FROM threads WHERE desk_id = ? AND deleted_at_hlc IS NULL').all(deskId) as Record<string, unknown>[]).map((r) => ({
+    id: String(r.id), deskId: String(r.desk_id), kind: r.kind === 'spine' ? 'spine' : 'reference',
+    fromType: r.from_type === 'folio' ? 'folio' : 'placement', fromId: String(r.from_id), fromSide: String(r.from_side) as Thread['fromSide'],
+    toType: r.to_type === 'folio' ? 'folio' : 'placement', toId: String(r.to_id), toSide: String(r.to_side) as Thread['toSide'],
+    routeStyle: String(r.route_style) as Thread['routeStyle'], label: String(r.label), tint: String(r.tint) as Thread['tint'],
+    controlPoints: safeJson(r.control_points_json, []), deletedAtHlc: null
+  }));
+  const leavesById = new Map(
+    (db.prepare('SELECT * FROM leaves WHERE deleted_at_hlc IS NULL').all() as Record<string, unknown>[])
+      .map(mapSqliteRowToLeaf)
+      .map((l) => [l.id, l])
+  );
+  return { desk, folios, placements, threads, leavesById };
+}
+
 export function createHeadlessSqliteAdapter(dbPath: string): { adapter: OperationAdapter; close: () => void } {
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
-  const clock = new HlcClock('cure-cli');
+  const devRow = db
+    .prepare("SELECT value FROM vault_meta WHERE key = 'device_id' LIMIT 1")
+    .get() as { value?: string } | undefined;
+  const clock = new HlcClock(devRow?.value?.trim() || 'cure-cli');
 
   const emitFieldOps = (entityType: string, entityId: string, fields: Record<string, unknown>): void => {
     const now = Date.now();
@@ -157,58 +231,30 @@ export function createHeadlessSqliteAdapter(dbPath: string): { adapter: Operatio
     }
   };
 
-  const mapLeaf = (r: Record<string, unknown>): Leaf => ({
-    id: String(r.id),
-    title: String(r.title),
-    plainText: String(r.plain_text),
-    contentMd: String(r.content_md),
-    tags: safeJson<string[]>(r.tags_json, []),
-    status: (['inbox', 'note', 'draft', 'done'].includes(String(r.status)) ? String(r.status) : 'note') as Leaf['status'],
-    sourceId: r.source_id ? String(r.source_id) : null,
-    sourcePage: r.source_page !== null && r.source_page !== undefined ? Number(r.source_page) : null,
-    sourceAnnotationId: r.source_annotation_id ? String(r.source_annotation_id) : null,
-    daybookDate: r.daybook_date ? String(r.daybook_date) : null,
-    createdBy: r.created_by === 'ai' ? 'ai' : 'user',
-    kind: r.kind === 'widget' ? 'widget' : 'note',
-    widgetCode: String(r.widget_code ?? ''),
-    widgetData: safeJson<Record<string, unknown>>(r.widget_data_json, {}),
-    createdAt: Number(r.created_at),
-    updatedAt: Number(r.updated_at),
-    deletedAtHlc: r.deleted_at_hlc ? String(r.deleted_at_hlc) : null
-  });
+  const appendCausalYjsUpdate = (leafId: string, nextMarkdown: string, now: number): void => {
+    const existing: Uint8Array[] = [];
+    const snap = db
+      .prepare('SELECT snapshot_blob FROM yjs_snapshots WHERE leaf_id = ?')
+      .get(leafId) as { snapshot_blob?: Uint8Array } | undefined;
+    if (snap?.snapshot_blob) existing.push(new Uint8Array(snap.snapshot_blob));
 
-  const loadBundle = (deskId: string) => {
-    const dr = db.prepare('SELECT * FROM desks WHERE id = ? AND deleted_at_hlc IS NULL').get(deskId) as Record<string, unknown> | undefined;
-    if (!dr) throw new Error(`未找到白板：${deskId}`);
-    const desk: Desk = {
-      id: String(dr.id), title: String(dr.title), flowMode: dr.flow_mode === 'curated' ? 'curated' : 'spatial',
-      parentDeskId: dr.parent_desk_id ? String(dr.parent_desk_id) : null,
-      viewport: safeJson(dr.viewport_json, { x: 40, y: 20, zoom: 0.9 }),
-      createdAt: Number(dr.created_at), updatedAt: Number(dr.updated_at), deletedAtHlc: null
-    };
-    const folios: Folio[] = (db.prepare('SELECT * FROM folios WHERE desk_id = ? AND deleted_at_hlc IS NULL').all(deskId) as Record<string, unknown>[]).map((r) => ({
-      id: String(r.id), deskId: String(r.desk_id), parentFolioId: r.parent_folio_id ? String(r.parent_folio_id) : null,
-      title: String(r.title), tint: String(r.tint) as Folio['tint'], x: Number(r.x), y: Number(r.y),
-      width: Number(r.width), height: Number(r.height), isCollapsed: Number(r.is_collapsed) === 1,
-      orderKey: String(r.order_key), zIndex: Number(r.z_index), deletedAtHlc: null
-    }));
-    const placements: Placement[] = (db.prepare('SELECT * FROM placements WHERE desk_id = ? AND deleted_at_hlc IS NULL').all(deskId) as Record<string, unknown>[]).map((r) => ({
-      id: String(r.id), deskId: String(r.desk_id), leafId: String(r.leaf_id), folioId: r.folio_id ? String(r.folio_id) : null,
-      x: Number(r.x), y: Number(r.y), width: Number(r.width), height: Number(r.height),
-      isAutoHeight: Number(r.is_auto_height) === 1, isFolded: Number(r.is_folded) === 1,
-      tint: String(r.tint) as Placement['tint'], flowRole: String(r.flow_role) as Placement['flowRole'],
-      orderKey: String(r.order_key), bridgeNote: String(r.bridge_note), headingShift: Number(r.heading_shift),
-      zIndex: Number(r.z_index), deletedAtHlc: null
-    }));
-    const threads: Thread[] = (db.prepare('SELECT * FROM threads WHERE desk_id = ? AND deleted_at_hlc IS NULL').all(deskId) as Record<string, unknown>[]).map((r) => ({
-      id: String(r.id), deskId: String(r.desk_id), kind: r.kind === 'spine' ? 'spine' : 'reference',
-      fromType: r.from_type === 'folio' ? 'folio' : 'placement', fromId: String(r.from_id), fromSide: String(r.from_side) as Thread['fromSide'],
-      toType: r.to_type === 'folio' ? 'folio' : 'placement', toId: String(r.to_id), toSide: String(r.to_side) as Thread['toSide'],
-      routeStyle: String(r.route_style) as Thread['routeStyle'], label: String(r.label), tint: String(r.tint) as Thread['tint'],
-      controlPoints: safeJson(r.control_points_json, []), deletedAtHlc: null
-    }));
-    const leavesById = new Map((db.prepare('SELECT * FROM leaves WHERE deleted_at_hlc IS NULL').all() as Record<string, unknown>[]).map(mapLeaf).map((l) => [l.id, l]));
-    return { desk, folios, placements, threads, leavesById };
+    const rows = db
+      .prepare('SELECT update_blob FROM yjs_updates WHERE leaf_id = ? ORDER BY id ASC')
+      .all(leafId) as Array<{ update_blob: Uint8Array }>;
+    for (const row of rows) {
+      if (row.update_blob) existing.push(new Uint8Array(row.update_blob));
+    }
+
+    const delta = buildMarkdownYjsUpdate(existing, nextMarkdown);
+    const clientOpId = crypto.randomUUID();
+    const hlc = clock.tick();
+    db.prepare(
+      'INSERT INTO yjs_updates(leaf_id, update_blob, client_op_id, created_at) VALUES (?, ?, ?, ?)'
+    ).run(leafId, delta, clientOpId, now);
+    db.prepare(
+      `INSERT OR IGNORE INTO sync_outbox(client_op_id, hlc, entity_type, entity_id, kind, encryption_mode, payload, created_at)
+       VALUES (?, ?, 'leaf', ?, 'yjs_update', 'none', ?, ?)`
+    ).run(clientOpId, hlc, leafId, delta, now);
   };
 
   const tx = <T>(fn: () => T): T => {
@@ -234,7 +280,7 @@ export function createHeadlessSqliteAdapter(dbPath: string): { adapter: Operatio
       })),
 
     getDeskOverview: async (deskId) => {
-      const b = loadBundle(deskId);
+      const b = loadDeskBundleFromSqlite(db, deskId);
       return {
         desk: { id: b.desk.id, title: b.desk.title, flowMode: b.desk.flowMode },
         folios: b.folios.map((f) => ({ id: f.id, title: f.title, tint: f.tint })),
@@ -251,7 +297,7 @@ export function createHeadlessSqliteAdapter(dbPath: string): { adapter: Operatio
     },
 
     readManuscript: async (deskId, asideStyle) => {
-      const b = loadBundle(deskId);
+      const b = loadDeskBundleFromSqlite(db, deskId);
       const proj = projectDeskToManuscript(b);
       return { title: b.desk.title, markdown: assembleManuscriptMarkdown(proj, { asideStyle }) };
     },
@@ -270,7 +316,7 @@ export function createHeadlessSqliteAdapter(dbPath: string): { adapter: Operatio
     },
 
     getLeaf: async (leafId) => {
-      const all = (db.prepare('SELECT * FROM leaves WHERE deleted_at_hlc IS NULL').all() as Record<string, unknown>[]).map(mapLeaf);
+      const all = (db.prepare('SELECT * FROM leaves WHERE deleted_at_hlc IS NULL').all() as Record<string, unknown>[]).map(mapSqliteRowToLeaf);
       const target = all.find((l) => l.id === leafId);
       if (!target) return null;
       const graph = buildBacklinksIndex(all);
@@ -294,6 +340,7 @@ export function createHeadlessSqliteAdapter(dbPath: string): { adapter: Operatio
         ).run(leafId, title, plainText, input.contentMd, JSON.stringify(tags), status, input.createdBy, kind, widgetCode, JSON.stringify(widgetData), now, now);
         db.prepare('INSERT INTO search_fts(leaf_id, title, body) VALUES (?, ?, ?)').run(leafId, tokenizeForFts(title), tokenizeForFts(plainText));
         emitFieldOps('leaf', leafId, { title, plainText, contentMd: input.contentMd, tags, status, createdBy: input.createdBy, kind, widgetCode, widgetData, createdAt: now, updatedAt: now });
+        appendCausalYjsUpdate(leafId, input.contentMd, now);
 
         let placementId: string | undefined;
         if (input.deskId) {
@@ -319,7 +366,7 @@ export function createHeadlessSqliteAdapter(dbPath: string): { adapter: Operatio
       tx(() => {
         const row = db.prepare('SELECT * FROM leaves WHERE id = ? AND deleted_at_hlc IS NULL').get(input.leafId) as Record<string, unknown> | undefined;
         if (!row) return { ok: false, leafId: input.leafId };
-        const cur = mapLeaf(row);
+        const cur = mapSqliteRowToLeaf(row);
         const contentMd = input.contentMd ?? cur.contentMd;
         const plainText = input.contentMd !== undefined ? markdownToPlainText(contentMd) : cur.plainText;
         const title = input.title?.trim() || (input.contentMd !== undefined ? extractTitleFromMarkdown(contentMd, cur.title) : cur.title);
@@ -331,6 +378,9 @@ export function createHeadlessSqliteAdapter(dbPath: string): { adapter: Operatio
         db.prepare('DELETE FROM search_fts WHERE leaf_id = ?').run(input.leafId);
         db.prepare('INSERT INTO search_fts(leaf_id, title, body) VALUES (?, ?, ?)').run(input.leafId, tokenizeForFts(title), tokenizeForFts(plainText));
         emitFieldOps('leaf', input.leafId, { title, plainText, contentMd, tags, status, updatedAt });
+        if (input.contentMd !== undefined) {
+          appendCausalYjsUpdate(input.leafId, contentMd, updatedAt);
+        }
         return { ok: true, leafId: input.leafId };
       }),
 

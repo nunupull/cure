@@ -1,13 +1,8 @@
 /**
- * Unified Desktop Sync Controller:
- * - Supports Cure Self-Hosted Sync Server, WebDAV Sync, and Serverless S3 Direct Sync
- *   (Cloudflare R2 / MinIO / Aliyun OSS / AWS S3).
- * - Monotonic `sessionGen`, isolated `bindSyncTarget` + `webdav_cursor` + `s3_cursor`,
- *   zero-copy `Uint8Array` IPC, and SHA-256 attachment integrity gate.
+ * Unified Desktop Sync Controller (Cure Sync Server + WebDAV + Serverless S3).
  */
-
 import {
-  S3SyncEngine, S3VaultClient, SyncEngine, WebDavSyncEngine, WebDavVaultClient,
+  S3SyncEngine, S3VaultClient, SyncEngine, VaultStreamClient, WebDavSyncEngine, WebDavVaultClient,
   base64ToBytes, buildS3SyncTargetKey, buildSyncTargetKey, buildWebDavSyncTargetKey, bytesToBase64,
   computeBlobLookupId, decodeSyncPairingBundle, decryptPayload, deriveVaultKeys,
   diagnoseCureSyncServer, diagnoseS3Endpoint, diagnoseWebDavEndpoint, encryptPayload,
@@ -55,20 +50,17 @@ class SyncController {
   private webdavEngine: WebDavSyncEngine | null = null;
   private s3Client: S3VaultClient | null = null;
   private s3Engine: S3SyncEngine | null = null;
-  private ws: WebSocket | null = null;
+  private streamClient: VaultStreamClient | null = null;
   private sessionGen = 0;
   private cachedKeys: { cacheKey: string; keys: DerivedVaultKeys } | null = null;
   private state: SyncState = { status: 'idle', pendingCount: 0, lastSyncedAt: null, lastError: null, batchSize: 50 };
   private listeners = new Set<() => void>();
-  private reconnectTimer: number | null = null;
+  private lifecycleStop: (() => void) | null = null;
+  private lastIdlePullAt = 0;
   private blobSyncing = false;
   private refreshPromise: Promise<boolean> | null = null;
 
-  subscribe = (fn: () => void): (() => void) => {
-    this.listeners.add(fn);
-    return () => this.listeners.delete(fn);
-  };
-
+  subscribe = (fn: () => void): (() => void) => { this.listeners.add(fn); return () => this.listeners.delete(fn); };
   getState = (): SyncState => this.state;
   getSession = (): SyncSession | null => this.session;
   getWebDavSession = (): WebDavSyncSession | null => this.webdavSession;
@@ -78,8 +70,40 @@ class SyncController {
   hasActiveTarget = (): boolean => Boolean(this.session || this.webdavSession || this.s3Session);
   getActiveE2ee = (): SyncE2eeConfig | undefined =>
     this.s3Session?.e2ee ?? this.webdavSession?.e2ee ?? this.session?.e2ee;
-
   private emit(): void { for (const fn of this.listeners) fn(); }
+
+  startAutoSyncLifecycle(): void {
+    if (this.lifecycleStop || typeof window === 'undefined') return;
+    const onOnline = (): void => { this.streamClient?.onOnline(); if (this.hasActiveTarget()) void this.syncNow(); };
+    const onFocusOrVisible = (): void => {
+      if (typeof document !== 'undefined' && document.hidden) { this.streamClient?.pause(); return; }
+      this.streamClient?.resume();
+      if (!this.hasActiveTarget() || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+      if (useVaultStore.getState().outboxCount > 0 || Date.now() - (this.state.lastSyncedAt ?? 0) >= 15_000) void this.syncNow();
+    };
+    const idleTimer = window.setInterval(() => {
+      if (!this.hasActiveTarget() || this.state.status === 'syncing') return;
+      if ((typeof document !== 'undefined' && document.hidden) || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+      const backend = this.getActiveBackend();
+      const intervalMs = backend === 's3' ? 90_000 : backend === 'webdav' ? 120_000 : 0;
+      if (intervalMs > 0 && Date.now() - Math.max(this.lastIdlePullAt, this.state.lastSyncedAt ?? 0) >= intervalMs) {
+        this.lastIdlePullAt = Date.now();
+        void this.syncNow();
+      }
+    }, 15_000);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    this.lifecycleStop = () => {
+      window.clearInterval(idleTimer);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      this.lifecycleStop = null;
+    };
+  }
+
+  stopAutoSyncLifecycle(): void { this.lifecycleStop?.(); }
 
   createDesktopWebDavTransport(): WebDavHttpTransport {
     return {
@@ -154,23 +178,14 @@ class SyncController {
   }
 
   testConnection(rawUrl: string): Promise<SyncEndpointDiagnostic> { return diagnoseCureSyncServer(rawUrl); }
-  testWebDavConnection(config: WebDavConnectionConfig): Promise<SyncEndpointDiagnostic> {
-    return diagnoseWebDavEndpoint(config, this.createDesktopWebDavTransport());
-  }
-  testS3Connection(config: S3ConnectionConfig): Promise<SyncEndpointDiagnostic> {
-    return diagnoseS3Endpoint(config, this.createDesktopS3Transport());
-  }
+  testWebDavConnection(cfg: WebDavConnectionConfig): Promise<SyncEndpointDiagnostic> { return diagnoseWebDavEndpoint(cfg, this.createDesktopWebDavTransport()); }
+  testS3Connection(cfg: S3ConnectionConfig): Promise<SyncEndpointDiagnostic> { return diagnoseS3Endpoint(cfg, this.createDesktopS3Transport()); }
   decodePairingUri(rawUri: string): SyncPairingBundle { return decodeSyncPairingBundle(rawUri); }
 
   async getAttachmentSummary(): Promise<{ totalRequired: number; missingLocal: number; pendingUpload: number }> {
-    const [required, pending] = await Promise.all([
-      this.collectRequiredRemoteBlobs(),
-      desktopApi.listPendingBlobs().catch(() => [])
-    ]);
+    const [required, pending] = await Promise.all([this.collectRequiredRemoteBlobs(), desktopApi.listPendingBlobs().catch(() => [])]);
     let missingLocal = 0;
-    for (const item of required) {
-      if (!(await desktopApi.hasLocalBlob(item.blobId))) missingLocal += 1;
-    }
+    for (const item of required) if (!(await desktopApi.hasLocalBlob(item.blobId))) missingLocal += 1;
     return { totalRequired: required.length, missingLocal, pendingUpload: pending.length };
   }
 
@@ -191,22 +206,14 @@ class SyncController {
     const gen = ++this.sessionGen;
     const deviceId = useVaultStore.getState().meta?.deviceId ?? crypto.randomUUID();
     const res = await fetch(`${base}/v1/auth/${params.mode}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        username: params.username.trim(), password: params.password,
-        deviceId, deviceName: `Cure Desktop (${navigator.platform || 'PC'})`
-      })
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: params.username.trim(), password: params.password, deviceId, deviceName: `Cure Desktop (${navigator.platform || 'PC'})` })
     });
     if (gen !== this.sessionGen) return;
-
     const data = (await res.json().catch(() => ({}))) as {
-      accessToken?: string; refreshToken?: string; defaultVaultId?: string;
-      user?: { username: string }; error?: string;
+      accessToken?: string; refreshToken?: string; defaultVaultId?: string; user?: { username: string }; error?: string;
     };
-    if (!res.ok || !data.accessToken || !data.refreshToken || !data.defaultVaultId) {
-      throw new Error(data.error ?? `HTTP ${res.status}`);
-    }
+    if (!res.ok || !data.accessToken || !data.refreshToken || !data.defaultVaultId) throw new Error(data.error ?? `HTTP ${res.status}`);
 
     this.teardownEnginesOnly();
     if (!e2eeConfig) this.cachedKeys = null;
@@ -214,21 +221,15 @@ class SyncController {
     await this.resetRemoteCursorsOnSwitch(buildSyncTargetKey(base, data.defaultVaultId, resolvedUser));
     if (gen !== this.sessionGen) return;
 
-    this.webdavSession = null;
-    this.s3Session = null;
+    this.webdavSession = null; this.s3Session = null;
     this.session = {
       kind: 'cure-server', serverUrl: base, username: resolvedUser, vaultId: data.defaultVaultId,
-      accessToken: data.accessToken, refreshToken: data.refreshToken,
-      ...(e2eeConfig ? { e2ee: e2eeConfig } : {})
+      accessToken: data.accessToken, refreshToken: data.refreshToken, ...(e2eeConfig ? { e2ee: e2eeConfig } : {})
     };
     await desktopApi.saveSyncSession(JSON.stringify(this.session));
-    await useVaultStore.getState().updateSyncSettings({
-      serverUrl: base, syncEnabled: true, encryptionMode: e2eeConfig?.enabled ? 'e2ee' : 'none'
-    });
+    await useVaultStore.getState().updateSyncSettings({ serverUrl: base, syncEnabled: true, encryptionMode: e2eeConfig?.enabled ? 'e2ee' : 'none' });
     if (gen !== this.sessionGen) return;
-    this.initServerEngine(gen);
-    this.connectWs(gen);
-    this.emit();
+    this.initServerEngine(gen); this.connectWs(gen); this.emit();
     await this.syncNow();
   }
 
@@ -717,48 +718,32 @@ class SyncController {
         this.engine?.reportWarning(`文稿数据已同步，但有 ${failedBlobs} 个附件传输或摘要校验未通过，请点击重试。`);
       }
     } catch (err) {
-      if (expectedGen === this.sessionGen) {
-        this.engine?.reportWarning(`文稿数据已同步，但附件同步未完成：${err instanceof Error ? err.message : String(err)}`);
-      }
+      if (expectedGen === this.sessionGen) this.engine?.reportWarning(`文稿数据已同步，但附件同步未完成：${err instanceof Error ? err.message : String(err)}`);
     } finally { this.blobSyncing = false; }
   }
 
   private connectWs(expectedGen: number): void {
     this.disconnectWs();
     if (!this.session || expectedGen !== this.sessionGen) return;
-    const url = `${this.session.serverUrl.replace(/^http/i, 'ws')}/v1/vaults/${encodeURIComponent(this.session.vaultId)}/stream?token=${encodeURIComponent(this.session.accessToken)}`;
-    try {
-      const ws = new WebSocket(url);
-      this.ws = ws;
-      ws.onmessage = (ev) => {
-        if (expectedGen !== this.sessionGen) return;
-        try {
-          const msg = JSON.parse(String(ev.data)) as { type?: string; latestSeq?: number };
-          if (msg.type === 'seq' && (msg.latestSeq ?? 0) > (useVaultStore.getState().meta?.lastPulledSeq ?? 0)) void this.syncNow();
-        } catch {}
-      };
-      ws.onclose = (ev) => {
-        if (!this.session || expectedGen !== this.sessionGen) return;
-        const schedule = (): void => {
-          if (this.session && expectedGen === this.sessionGen) this.reconnectTimer = window.setTimeout(() => this.connectWs(expectedGen), 5000);
-        };
-        if (ev.code === 4001) {
-          void this.refreshAccessToken(expectedGen).then((ok) => { if (ok && expectedGen === this.sessionGen) this.connectWs(expectedGen); else schedule(); });
-          return;
-        }
-        schedule();
-      };
-      ws.onerror = () => ws.close();
-    } catch {}
+    this.streamClient = new VaultStreamClient({
+      serverUrl: this.session.serverUrl, vaultId: this.session.vaultId,
+      getAccessToken: () => (expectedGen === this.sessionGen ? (this.session?.accessToken ?? null) : null),
+      onSeqWakeup: (ev) => {
+        if (expectedGen === this.sessionGen && ev.latestSeq > (useVaultStore.getState().meta?.lastPulledSeq ?? 0)) void this.syncNow();
+      },
+      onAuthRefresh: async () =>
+        (await this.refreshAccessToken(expectedGen)) && expectedGen === this.sessionGen ? (this.session?.accessToken ?? true) : false
+    });
+    this.streamClient.start();
   }
 
   private disconnectWs(): void {
-    if (this.reconnectTimer !== null) { window.clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
-    if (this.ws) { this.ws.onclose = null; this.ws.close(); this.ws = null; }
+    if (this.streamClient) { this.streamClient.stop(); this.streamClient = null; }
   }
 
   async syncNow(): Promise<void> {
     const gen = this.sessionGen;
+    this.lastIdlePullAt = Date.now();
     if (this.s3Engine) { await this.s3Engine.syncNow(); return; }
     if (this.webdavEngine) { await this.webdavEngine.syncNow(); return; }
     if (!this.engine) return;

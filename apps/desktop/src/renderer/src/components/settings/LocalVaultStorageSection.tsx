@@ -24,6 +24,7 @@ import {
 import type { VaultMirrorStatusPayload } from '../../../../shared/ipc';
 import { desktopApi, isElectronEnv } from '../../store/api';
 import { syncController } from '../../store/syncClient';
+import { useUiStore } from '../../store/uiStore';
 import { useVaultStore } from '../../store/vaultStore';
 
 interface LocalVaultStorageSectionProps {
@@ -129,6 +130,24 @@ export function LocalVaultStorageSection({
       toast.success(`已导入白板「${desk.title}」（${bundle.leaves.length} 张卡片）`);
     } catch (err) {
       toast.error(`导入失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleImportMarkdownFolder = async (): Promise<void> => {
+    setBackupBusy(true);
+    try {
+      const res = await desktopApi.pickAndImportMarkdownFolder();
+      if (!res.imported) return;
+      await useVaultStore.getState().bootstrap();
+      if (res.rootDeskId) useUiStore.getState().openDesk(res.rootDeskId);
+      onCloseModal();
+      toast.success(
+        `已导入文件夹「${res.deskTitle ?? '白板'}」（${res.leafCount ?? 0} 张卡片、${res.blobCount ?? 0} 份附件）`
+      );
+    } catch (err) {
+      toast.error(`导入文件夹失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBackupBusy(false);
     }
   };
 
@@ -280,6 +299,17 @@ export function LocalVaultStorageSection({
           <Upload size={13.5} className="text-[var(--accent-seal)]" />
           导入 .canvas / .md
         </button>
+        {isElectronEnv && (
+          <button
+            type="button"
+            disabled={backupBusy}
+            onClick={() => void handleImportMarkdownFolder()}
+            className="cure-wash inline-flex items-center gap-1.5 rounded-[var(--radius-xs)] border border-[var(--hairline-strong)] bg-paper px-3 py-1.5 text-[12.5px] font-medium text-ink disabled:opacity-50"
+          >
+            <FolderOpen size={13.5} className="text-[var(--accent-seal)]" />
+            导入 Markdown 文件夹
+          </button>
+        )}
         <button
           type="button"
           onClick={() => void handleExportMd()}

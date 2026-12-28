@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { HlcClock, tokenizeForFts } from '@cure/core';
 import { SqlitePool } from '../db/pool';
 import { openAndMigrateDatabase } from '../db/worker';
+import { listLeafRevisions, recordLeafRevision } from '../leafHistory';
 import {
   CURE_BACKUP_FORMAT,
   CURE_BACKUP_FORMAT_VERSION,
@@ -839,6 +840,232 @@ describe(
       const restoredDeviceId = restoredMeta[0]!.value;
       expect(restoredDeviceId.length).toBeGreaterThan(8);
       expect(restoredDeviceId).not.toBe(sourceDeviceId);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('preserves 50-revision card history & sync-conflict snapshots across .curebak export/restore, rolls back history on reopen failure, supports legacy v0.4.0 archives without histories, and blocks history bijection/tamper attacks (v0.5.0)', async () => {
+    const root = createTempDir('cure-backup-histories-');
+    const vaultDir = path.join(root, 'vault');
+    const blobsDir = path.join(vaultDir, 'blobs');
+    const historyDir = path.join(vaultDir, 'history');
+    const dbPath = path.join(vaultDir, 'cure.db');
+    fs.mkdirSync(blobsDir, { recursive: true });
+
+    let handle = await openDiskTestPool(dbPath);
+    try {
+      await ensureVaultSeeded(handle.pool);
+
+      // Record 52 revisions on leaf-welcome-1 (pruned to 50) + a sync-conflict revision on leaf:special
+      for (let i = 1; i <= 52; i++) {
+        await recordLeafRevision({
+          vaultDir,
+          leafId: 'leaf-welcome-1',
+          title: `修订版标题 #${i}`,
+          contentMd: `## 修订版标题 #${i}\n\n第 ${i} 次本地离线保存内容。`,
+          source: i === 52 ? 'restore-backup' : 'edit',
+          deviceId: 'win-desktop-dev',
+          createdAt: 1_736_000_000_000 + i * 1000
+        });
+      }
+      await recordLeafRevision({
+        vaultDir,
+        leafId: 'leaf:colon-id',
+        title: '多端并发冲突快照',
+        contentMd: '## 多端并发冲突快照\n\n保留远端合并前的冲突副本。',
+        source: 'sync-conflict',
+        deviceId: 'android-phone-dev',
+        createdAt: 1_736_000_100_000
+      });
+      // Transient `.tmp-*` file inside history/ must be ignored on export
+      fs.writeFileSync(path.join(historyDir, 'leaf-welcome-1.jsonl.tmp-orphan'), 'partial-crash', 'utf8');
+
+      const beforeRevs1 = await listLeafRevisions(vaultDir, 'leaf-welcome-1', { order: 'asc' });
+      const beforeRevs2 = await listLeafRevisions(vaultDir, 'leaf:colon-id', { order: 'asc' });
+      expect(beforeRevs1).toHaveLength(50);
+      expect(beforeRevs1[0]?.title).toBe('修订版标题 #3');
+      expect(beforeRevs1[49]?.source).toBe('restore-backup');
+      expect(beforeRevs2).toHaveLength(1);
+      expect(beforeRevs2[0]?.source).toBe('sync-conflict');
+
+      const archiveV050 = path.join(root, 'with-histories.curebak');
+      const exported = await exportVaultBackupFile({
+        db: handle.pool,
+        blobsDir,
+        destPath: archiveV050,
+        appVersion: '0.5.0'
+      });
+      expect(exported.manifest.histories).toHaveLength(2);
+
+      const inspected = await inspectVaultBackupFile(archiveV050);
+      expect(inspected.histories).toHaveLength(2);
+
+      // Mutate live history after backup: wipe leaf-welcome-1 history and add an untracked post-backup leaf history
+      fs.rmSync(path.join(historyDir, 'leaf-welcome-1.jsonl'), { force: true });
+      await recordLeafRevision({
+        vaultDir,
+        leafId: 'leaf-post-backup',
+        title: '备份后新增的历史',
+        contentMd: '如果恢复失败回滚，本条历史绝不能丢失；如果恢复成功，本条应被替换。'
+      });
+
+      // 1) Simulate reopen failure -> atomic rollback MUST restore post-backup `history/` untouched!
+      let failOnce = true;
+      await expect(
+        restoreVaultBackupFile({
+          archivePath: archiveV050,
+          vaultDir,
+          stopLiveServices: async () => {
+            await handle.close();
+          },
+          reopenLiveServices: async () => {
+            if (failOnce) {
+              failOnce = false;
+              throw new Error('模拟恢复后重启失败');
+            }
+            handle = await openDiskTestPool(dbPath);
+          }
+        })
+      ).rejects.toThrow(/模拟恢复后重启失败/);
+
+      const rolledBackPost = await listLeafRevisions(vaultDir, 'leaf-post-backup');
+      expect(rolledBackPost).toHaveLength(1);
+      expect(rolledBackPost[0]?.title).toBe('备份后新增的历史');
+
+      // 2) Full atomic restore succeeds -> 50 revisions + sync-conflict snapshot recovered byte-for-byte!
+      await restoreVaultBackupFile({
+        archivePath: archiveV050,
+        vaultDir,
+        stopLiveServices: async () => {
+          await handle.close();
+        },
+        reopenLiveServices: async () => {
+          handle = await openDiskTestPool(dbPath);
+        }
+      });
+
+      expect(await listLeafRevisions(vaultDir, 'leaf-welcome-1', { order: 'asc' })).toEqual(beforeRevs1);
+      expect(await listLeafRevisions(vaultDir, 'leaf:colon-id', { order: 'asc' })).toEqual(beforeRevs2);
+      expect(await listLeafRevisions(vaultDir, 'leaf-post-backup')).toHaveLength(0);
+
+      // Prepare clean snapshot DB bytes for legacy v0.4.0 & adversarial history archives
+      const snapDbFile = path.join(root, 'snap-v040.db');
+      await handle.pool.backupTo(snapDbFile);
+      const sdb = new DatabaseSync(snapDbFile);
+      sdb.exec("PRAGMA journal_mode = DELETE; DELETE FROM vault_meta WHERE key = 'device_id';");
+      sdb.close();
+      const snapDbBytes = fs.readFileSync(snapDbFile);
+      const snapDbSha = crypto.createHash('sha256').update(snapDbBytes).digest('hex');
+
+      const baseManifestNoHistory: CureBackupManifest = {
+        format: CURE_BACKUP_FORMAT,
+        formatVersion: CURE_BACKUP_FORMAT_VERSION,
+        appVersion: '0.4.0',
+        createdAt: Date.now(),
+        schemaVersion: exported.manifest.schemaVersion,
+        database: { entryPath: 'vault/cure.db', size: snapDbBytes.byteLength, sha256: snapDbSha },
+        counts: { ...exported.manifest.counts, blobs: 0 },
+        blobs: []
+      };
+
+      // 3) Adversarial: Tampered `vault/history/leaf-welcome-1.jsonl` SHA-256 mismatch
+      const goodHistPayload = Buffer.from('{"revId":"r1","contentMd":"ok","createdAt":1}\n', 'utf8');
+      const goodHistSha = crypto.createHash('sha256').update(goodHistPayload).digest('hex');
+      const tamperedHistZip = path.join(root, 'tampered-history.curebak');
+      fs.writeFileSync(
+        tamperedHistZip,
+        writeRawZip([
+          {
+            name: 'manifest.json',
+            data: Buffer.from(
+              JSON.stringify({
+                ...baseManifestNoHistory,
+                histories: [{ fileName: 'leaf-1.jsonl', size: goodHistPayload.byteLength, sha256: goodHistSha }]
+              })
+            )
+          },
+          { name: 'vault/cure.db', data: snapDbBytes },
+          { name: 'vault/history/leaf-1.jsonl', data: Buffer.from('{"revId":"r1","contentMd":"TAMPER","createdAt":1}\n') }
+        ])
+      );
+      await expect(inspectVaultBackupFile(tamperedHistZip)).rejects.toThrow(/卡片历史记录.*SHA-256/);
+
+      // 4) Adversarial: Undeclared rogue `vault/history/rogue.jsonl` inside ZIP
+      const rogueHistZip = path.join(root, 'rogue-history.curebak');
+      fs.writeFileSync(
+        rogueHistZip,
+        writeRawZip([
+          { name: 'manifest.json', data: Buffer.from(JSON.stringify(baseManifestNoHistory)) },
+          { name: 'vault/cure.db', data: snapDbBytes },
+          { name: 'vault/history/rogue.jsonl', data: goodHistPayload }
+        ])
+      );
+      await expect(inspectVaultBackupFile(rogueHistZip)).rejects.toThrow(/清单未声明的条目/);
+
+      // 5) Adversarial: Windows reserved filename `CON.jsonl` and NTFS case-collision `leafA.jsonl` + `LEAFA.jsonl`
+      const reservedHistZip = path.join(root, 'reserved-con.curebak');
+      fs.writeFileSync(
+        reservedHistZip,
+        writeRawZip([
+          {
+            name: 'manifest.json',
+            data: Buffer.from(
+              JSON.stringify({
+                ...baseManifestNoHistory,
+                histories: [{ fileName: 'CON.jsonl', size: goodHistPayload.byteLength, sha256: goodHistSha }]
+              })
+            )
+          },
+          { name: 'vault/cure.db', data: snapDbBytes },
+          { name: 'vault/history/CON.jsonl', data: goodHistPayload }
+        ])
+      );
+      await expect(inspectVaultBackupFile(reservedHistZip)).rejects.toThrow(/非法卡片历史/);
+
+      const caseCollisionZip = path.join(root, 'case-collision.curebak');
+      fs.writeFileSync(
+        caseCollisionZip,
+        writeRawZip([
+          {
+            name: 'manifest.json',
+            data: Buffer.from(
+              JSON.stringify({
+                ...baseManifestNoHistory,
+                histories: [
+                  { fileName: 'leafA.jsonl', size: goodHistPayload.byteLength, sha256: goodHistSha },
+                  { fileName: 'LEAFA.jsonl', size: goodHistPayload.byteLength, sha256: goodHistSha }
+                ]
+              })
+            )
+          },
+          { name: 'vault/cure.db', data: snapDbBytes },
+          { name: 'vault/history/leafA.jsonl', data: goodHistPayload },
+          { name: 'vault/history/LEAFA.jsonl', data: goodHistPayload }
+        ])
+      );
+      await expect(inspectVaultBackupFile(caseCollisionZip)).rejects.toThrow(/重复或大小写冲突/);
+
+      // 6) Backward compatibility: restoring a legacy v0.4.0 `.curebak` (no `histories` field) succeeds and clears stale live history
+      const legacyV040Zip = path.join(root, 'legacy-v040.curebak');
+      fs.writeFileSync(
+        legacyV040Zip,
+        writeRawZip([
+          { name: 'manifest.json', data: Buffer.from(JSON.stringify(baseManifestNoHistory)) },
+          { name: 'vault/cure.db', data: snapDbBytes }
+        ])
+      );
+      await restoreVaultBackupFile({
+        archivePath: legacyV040Zip,
+        vaultDir,
+        stopLiveServices: async () => {
+          await handle.close();
+        },
+        reopenLiveServices: async () => {
+          handle = await openDiskTestPool(dbPath);
+        }
+      });
+      expect(await listLeafRevisions(vaultDir, 'leaf-welcome-1')).toHaveLength(0);
     } finally {
       await handle.close();
     }

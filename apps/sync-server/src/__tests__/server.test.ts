@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { diagnoseCureSyncServer } from '@cure/sync-protocol';
+import { VaultStreamClient, diagnoseCureSyncServer, type VaultStreamSeqEvent } from '@cure/sync-protocol';
 import { parseS3ConfigFromEnv, presignS3Url, type S3Config } from '../s3.ts';
 import { createSyncServer } from '../server.ts';
 
@@ -577,6 +577,106 @@ describe('@cure/sync-server end-to-end HTTP', { timeout: 25_000 }, () => {
       expect(bigPut.statusCode).toBe(200);
       expect(bigPut.json().sha256).toBe(bigHash);
     } finally {
+      openApps.delete(app);
+      await app.close();
+    }
+  });
+
+  it('streams sub-second live WebSocket /v1/ws seq wakeups and auto-recovers 4001 expired JWTs via VaultStreamClient', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cure-sync-ws-live-'));
+    tmpDirs.push(dataDir);
+    const app = await createSyncServer({
+      port: 0,
+      host: '127.0.0.1',
+      dataDir,
+      jwtSecret: 'test-secret-key-at-least-32-chars-long-ws-stream',
+      allowSignup: true,
+      corsOrigin: true,
+      maxBlobBytes: 1024 * 1024
+    });
+    openApps.add(app);
+    const listenUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+
+    const waitFor = async (pred: () => boolean, timeoutMs = 4_000): Promise<void> => {
+      const deadline = Date.now() + timeoutMs;
+      while (!pred()) {
+        if (Date.now() > deadline) throw new Error('Timed out waiting for WebSocket condition');
+        await new Promise<void>((r) => setTimeout(r, 20));
+      }
+    };
+
+    let client: VaultStreamClient | null = null;
+    try {
+      const reg = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/register',
+        payload: { username: 'wsuser', password: 'password1234', deviceId: 'dev-ws-1', deviceName: 'Desktop' }
+      });
+      expect(reg.statusCode).toBe(200);
+      const { accessToken: validToken, refreshToken, defaultVaultId } = reg.json() as {
+        accessToken: string;
+        refreshToken: string;
+        defaultVaultId: string;
+      };
+
+      // Start client with an invalid/expired token first -> server closes with 4001 -> onAuthRefresh swaps token via /v1/auth/refresh
+      let activeToken = 'stale.expired.jwt';
+      let refreshTriggered = 0;
+      const events: VaultStreamSeqEvent[] = [];
+
+      client = new VaultStreamClient({
+        serverUrl: listenUrl,
+        vaultId: defaultVaultId,
+        getAccessToken: () => activeToken,
+        onSeqWakeup: (ev) => events.push(ev),
+        onAuthRefresh: async () => {
+          refreshTriggered += 1;
+          const r = await app.inject({
+            method: 'POST',
+            url: '/v1/auth/refresh',
+            payload: { refreshToken }
+          });
+          expect(r.statusCode).toBe(200);
+          activeToken = (r.json() as { accessToken: string }).accessToken;
+          return activeToken;
+        },
+        heartbeatIntervalMs: 1_000,
+        baseBackoffMs: 100
+      });
+
+      client.start();
+      await waitFor(() => client!.isConnected() && events.length >= 1);
+      expect(refreshTriggered).toBe(1);
+      expect(events[0]).toEqual({ vaultId: defaultVaultId, latestSeq: 0 });
+
+      // Push a real sync op from another device/session -> connected WebSocket client receives instant latestSeq=1 wakeup!
+      const pushRes = await app.inject({
+        method: 'POST',
+        url: `/v1/vaults/${defaultVaultId}/push`,
+        headers: { authorization: `Bearer ${validToken}` },
+        payload: {
+          deviceId: 'dev-ws-1',
+          ops: [
+            {
+              clientOpId: 'ws-live-op-0001',
+              hlc: '0000000001000:0001:dev-ws-1',
+              entityType: 'leaf',
+              entityId: 'leaf-ws-1',
+              kind: 'field',
+              encryptionMode: 'none',
+              keyId: null,
+              nonce: null,
+              payload: Buffer.from(JSON.stringify({ field: 'title', value: '实时唤醒卡片' })).toString('base64')
+            }
+          ]
+        }
+      });
+      expect(pushRes.statusCode).toBe(200);
+
+      await waitFor(() => events.some((e) => e.latestSeq === 1));
+      expect(events[events.length - 1]).toEqual({ vaultId: defaultVaultId, latestSeq: 1 });
+    } finally {
+      client?.stop();
       openApps.delete(app);
       await app.close();
     }

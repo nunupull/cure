@@ -14,6 +14,7 @@ import { parseDocumentBuffer } from '../docParser';
 import type { VaultMirrorManager } from '../vaultMirror';
 import type {
   ExportVaultBackupResult,
+  ImportMarkdownFolderResult,
   ImportedDocumentPayload,
   ParsedDocumentPayload,
   RestoreVaultBackupResult
@@ -110,13 +111,14 @@ export interface RegisterBlobClipperIpcDeps {
   onMirrorDirChanged: (mirrorDir: string | null) => void;
   promptExportVaultBackup: () => Promise<ExportVaultBackupResult>;
   promptRestoreVaultBackup: () => Promise<RestoreVaultBackupResult>;
+  promptImportMarkdownFolder?: () => Promise<ImportMarkdownFolderResult>;
 }
 
 export function registerBlobClipperIpc(deps: RegisterBlobClipperIpcDeps): void {
   const {
     app, dialog, shell, ipcMain, isTrustedSender, getMainWindow, getPool,
     userDataPath, vaultDir, blobsDir, vaultMirror, onMirrorDirChanged,
-    promptExportVaultBackup, promptRestoreVaultBackup
+    promptExportVaultBackup, promptRestoreVaultBackup, promptImportMarkdownFolder
   } = deps;
 
   ipcMain.handle('cure:mirror:status', (event) => {
@@ -167,6 +169,12 @@ export function registerBlobClipperIpc(deps: RegisterBlobClipperIpcDeps): void {
   ipcMain.handle('cure:backup:pick-restore', async (event) => {
     if (!isTrustedSender(event)) throw new Error('Untrusted sender');
     return promptRestoreVaultBackup();
+  });
+
+  ipcMain.handle('cure:vault:import-folder', async (event): Promise<ImportMarkdownFolderResult> => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+    if (!promptImportMarkdownFolder) return { imported: false, canceled: true };
+    return promptImportMarkdownFolder();
   });
 
   ipcMain.handle(
