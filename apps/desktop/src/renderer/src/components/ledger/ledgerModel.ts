@@ -14,7 +14,8 @@ import {
   type LeafStatus,
   type Placement,
   type Source,
-  type TagHierarchyNode
+  type TagHierarchyNode,
+  type VaultRelationIndex
 } from '@cure/core';
 
 export type LedgerViewMode = 'table' | 'kanban';
@@ -105,23 +106,56 @@ export function buildLedgerRows(params: {
   desks: ReadonlyMap<string, Desk>;
   folios: ReadonlyMap<string, Folio>;
   placements: ReadonlyMap<string, Placement>;
+  placementIdsByLeaf?: ReadonlyMap<string, ReadonlySet<string>>;
   sources: ReadonlyMap<string, Source>;
   activeDeskId: string | null;
+  relationIndex?: VaultRelationIndex | null;
 }): LedgerRow[] {
-  const placementList = [...params.placements.values()];
+  const rel = params.relationIndex ?? null;
+  let placementsByLeafId: Map<string, Placement[]> | null = null;
+  if (!params.placementIdsByLeaf) {
+    placementsByLeafId = new Map<string, Placement[]>();
+    for (const p of params.placements.values()) {
+      if (p.deletedAtHlc !== null) continue;
+      const list = placementsByLeafId.get(p.leafId);
+      if (list) list.push(p);
+      else placementsByLeafId.set(p.leafId, [p]);
+    }
+  }
+
   const out: LedgerRow[] = [];
 
   for (const leaf of params.leaves.values()) {
     if (leaf.deletedAtHlc !== null || leaf.id.startsWith('bench-leaf-')) continue;
-    if (isSubDeskPortalLeaf(leaf)) continue;
+    if (rel ? rel.isPortalLeaf(leaf) : isSubDeskPortalLeaf(leaf)) continue;
 
-    const appearances = getLeafDeskAppearances({
-      leafId: leaf.id,
-      placements: placementList,
-      desksById: params.desks,
-      foliosById: params.folios
-    });
-    const deskNames = [...new Set(appearances.map((a) => a.deskTitle))];
+    let leafPlacements: Placement[] = [];
+    if (params.placementIdsByLeaf) {
+      const pids = params.placementIdsByLeaf.get(leaf.id);
+      if (pids && pids.size > 0) {
+        for (const pid of pids) {
+          const p = params.placements.get(pid);
+          if (p) leafPlacements.push(p);
+        }
+      }
+    } else {
+      leafPlacements = placementsByLeafId?.get(leaf.id) ?? [];
+    }
+
+    const appearances =
+      leafPlacements.length > 0
+        ? getLeafDeskAppearances({
+            leafId: leaf.id,
+            placements: leafPlacements,
+            desksById: params.desks,
+            foliosById: params.folios
+          })
+        : [];
+    const deskNames: string[] = [];
+    for (let i = 0; i < appearances.length; i++) {
+      const dt = appearances[i]!.deskTitle;
+      if (!deskNames.includes(dt)) deskNames.push(dt);
+    }
     const onActiveDeskPlacement =
       (params.activeDeskId
         ? appearances.find((a) => a.deskId === params.activeDeskId)
@@ -138,14 +172,15 @@ export function buildLedgerRows(params: {
         : src.title
       : null;
 
-    const counts = countMixedText(leaf.plainText);
+    const counts = rel ? rel.getLeafWordCounts(leaf) : countMixedText(leaf.plainText);
     const wordCount = counts.cjk + counts.latinWords;
     const wordLabel =
       counts.latinWords > 0 ? `${counts.cjk} 字 · ${counts.latinWords} 词` : `${counts.cjk} 字`;
+    const tags = rel ? (rel.getLeafTags(leaf) as string[]) : getMergedLeafTags(leaf);
 
     out.push({
       leaf,
-      tags: getMergedLeafTags(leaf),
+      tags,
       appearances,
       deskNames,
       onActiveDeskPlacement,
@@ -169,6 +204,15 @@ export function filterLedgerRows(params: {
   tagFilter: string | null;
 }): LedgerRow[] {
   const q = params.query.trim().toLowerCase();
+  if (
+    !q &&
+    params.statusFilter === 'all' &&
+    params.roleFilter === 'all' &&
+    params.deskFilter === 'all' &&
+    !params.tagFilter
+  ) {
+    return [...params.rows];
+  }
   return params.rows.filter((r) => {
     if (params.statusFilter !== 'all' && r.leaf.status !== params.statusFilter) return false;
     if (params.roleFilter !== 'all' && r.effectiveRole !== params.roleFilter) return false;
@@ -182,8 +226,12 @@ export function filterLedgerRows(params: {
     }
     if (params.tagFilter && !matchesTagFilter(r.tags, params.tagFilter)) return false;
     if (!q) return true;
-    const hay = `${r.leaf.title}\n${r.leaf.plainText}\n${r.tags.join(' ')}\n${r.deskNames.join(' ')}`.toLowerCase();
-    return hay.includes(q);
+    return (
+      r.leaf.title.toLowerCase().includes(q) ||
+      r.leaf.plainText.toLowerCase().includes(q) ||
+      r.tags.some((t) => t.toLowerCase().includes(q)) ||
+      r.deskNames.some((d) => d.toLowerCase().includes(q))
+    );
   });
 }
 

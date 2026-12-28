@@ -26,7 +26,9 @@ import type { VaultState } from '../vaultStore';
 import { createBundleBenchmarkActions } from './bundleBenchmarkActions';
 import {
   addToIndexSet,
+  cancelPendingMeasuredHeights,
   getDeskSpatialIndex,
+  getSyncedVaultRelationIndex,
   populateMapsFromDeskSlice,
   undoStack,
   vaultRuntime,
@@ -87,6 +89,7 @@ export function createImportExportActions(
       if (opts?.fullReset) {
         vaultRuntime.pendingFullReset = true;
         undoStack.clear();
+        cancelPendingMeasuredHeights();
         vaultRuntime.compactingLeafIds.clear();
         if (vaultRuntime.viewportTimer !== null) {
           window.clearTimeout(vaultRuntime.viewportTimer);
@@ -329,7 +332,8 @@ export function createImportExportActions(
       if (!parts.title && !parts.section) return false;
 
       let resolved = resolveWikiLinkLeaf(get().leaves.values(), rawTarget, {
-        currentLeafId: opts?.currentLeafId
+        currentLeafId: opts?.currentLeafId,
+        relationIndex: getSyncedVaultRelationIndex(get().leaves)
       });
 
       if (!resolved.leaf && parts.title) {
@@ -346,7 +350,8 @@ export function createImportExportActions(
         if (!get().allLeavesLoaded) {
           await get().ensureAllLeavesLoaded();
           resolved = resolveWikiLinkLeaf(get().leaves.values(), rawTarget, {
-            currentLeafId: opts?.currentLeafId
+            currentLeafId: opts?.currentLeafId,
+            relationIndex: getSyncedVaultRelationIndex(get().leaves)
           });
         }
       }

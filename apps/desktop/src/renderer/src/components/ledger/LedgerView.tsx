@@ -9,8 +9,9 @@ import {
   type Placement,
   type TagHierarchyNode
 } from '@cure/core';
-import { useVaultStore } from '../../store/vaultStore';
 import { useUiStore } from '../../store/uiStore';
+import { getSyncedVaultRelationIndex } from '../../store/vault/vaultRuntime';
+import { useVaultStore } from '../../store/vaultStore';
 import {
   ensureAllNonBenchDesksLoaded,
   getActiveDeskViewportAnchor
@@ -37,6 +38,7 @@ export function LedgerView() {
   const folios = useVaultStore((s) => s.folios);
   const placements = useVaultStore((s) => s.placements);
   const placementIdsByDesk = useVaultStore((s) => s.placementIdsByDesk);
+  const placementIdsByLeaf = useVaultStore((s) => s.placementIdsByLeaf);
   const sources = useVaultStore((s) => s.sources);
   const updateLeafMeta = useVaultStore((s) => s.updateLeafMeta);
   const updatePlacement = useVaultStore((s) => s.updatePlacement);
@@ -65,8 +67,18 @@ export function LedgerView() {
   const [tagFilter, setTagFilter] = useState<string | null>(null);
 
   const allRows = useMemo(
-    () => buildLedgerRows({ leaves, desks, folios, placements, sources, activeDeskId }),
-    [leaves, desks, folios, placements, sources, activeDeskId]
+    () =>
+      buildLedgerRows({
+        leaves,
+        desks,
+        folios,
+        placements,
+        placementIdsByLeaf,
+        sources,
+        activeDeskId,
+        relationIndex: getSyncedVaultRelationIndex(leaves)
+      }),
+    [leaves, desks, folios, placements, placementIdsByLeaf, sources, activeDeskId]
   );
 
   const tagTree = useMemo(() => buildTagHierarchy(allRows.map((r) => r.tags)), [allRows]);

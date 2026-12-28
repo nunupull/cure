@@ -120,20 +120,50 @@ export const MacroCanvasLayer = memo(function MacroCanvasLayer({
     allFolios,
     leaves,
     degreeByPlacement: new Map<string, number>(),
-    hubThreshold: 4
+    hubThreshold: 4,
+    spineCoords: new Float32Array(0),
+    refCoords: new Float32Array(0)
   });
 
-  // Precompute graph degree for semantic zoom prominence
-  const { degreeByPlacement, hubThreshold } = useMemo(() => {
+  // Precompute graph degree + flat Float32Array thread endpoint slabs (0 Map.get() calls per 120Hz frame)
+  const { degreeByPlacement, hubThreshold, spineCoords, refCoords } = useMemo(() => {
     const deg = new Map<string, number>();
-    for (const t of threads) {
+    const spineBuf: number[] = [];
+    const refBuf: number[] = [];
+
+    const resolveCenter = (
+      type: 'placement' | 'folio',
+      id: string
+    ): { x: number; y: number } | null => {
+      if (type === 'placement') {
+        const p = allPlacements.get(id);
+        if (!p || (p.folioId && collapsedFolioIds.has(p.folioId))) return null;
+        return { x: p.x + p.width * 0.5, y: p.y + effectivePlacementHeight(p) * 0.5 };
+      }
+      const f = allFolios.get(id);
+      if (!f) return null;
+      return { x: f.x + collapsedFolioWidth(f) * 0.5, y: f.y + effectiveFolioHeight(f) * 0.5 };
+    };
+
+    for (let i = 0; i < threads.length; i++) {
+      const t = threads[i]!;
       if (t.fromType === 'placement') deg.set(t.fromId, (deg.get(t.fromId) ?? 0) + 1);
       if (t.toType === 'placement') deg.set(t.toId, (deg.get(t.toId) ?? 0) + 1);
+      const a = resolveCenter(t.fromType, t.fromId);
+      const b = resolveCenter(t.toType, t.toId);
+      if (!a || !b) continue;
+      const target = t.kind === 'spine' ? spineBuf : refBuf;
+      target.push(a.x, a.y, b.x, b.y);
     }
     let maxDeg = 0;
     for (const v of deg.values()) if (v > maxDeg) maxDeg = v;
-    return { degreeByPlacement: deg, hubThreshold: Math.max(4, Math.floor(maxDeg * 0.6)) };
-  }, [threads]);
+    return {
+      degreeByPlacement: deg,
+      hubThreshold: Math.max(4, Math.floor(maxDeg * 0.6)),
+      spineCoords: Float32Array.from(spineBuf),
+      refCoords: Float32Array.from(refBuf)
+    };
+  }, [threads, allPlacements, allFolios, collapsedFolioIds]);
 
   dataRef.current = {
     deskId,
@@ -146,7 +176,9 @@ export const MacroCanvasLayer = memo(function MacroCanvasLayer({
     allFolios,
     leaves,
     degreeByPlacement,
-    hubThreshold
+    hubThreshold,
+    spineCoords,
+    refCoords
   };
 
   useEffect(() => {
@@ -193,7 +225,6 @@ export const MacroCanvasLayer = memo(function MacroCanvasLayer({
       const hits = getDeskSpatialIndex(d.deskId).queryRect(vp);
       const visFolios: Folio[] = [];
       const visPlacements: Placement[] = [];
-      const visPlacementIds = new Set<string>();
 
       for (let i = 0; i < hits.length; i++) {
         const h = hits[i]!;
@@ -204,7 +235,6 @@ export const MacroCanvasLayer = memo(function MacroCanvasLayer({
           const p = d.allPlacements.get(h.id);
           if (p && p.deskId === d.deskId && (!p.folioId || !d.collapsedFolioIds.has(p.folioId))) {
             visPlacements.push(p);
-            visPlacementIds.add(p.id);
           }
         }
       }
@@ -227,51 +257,50 @@ export const MacroCanvasLayer = memo(function MacroCanvasLayer({
         }
       }
 
-      // 2. Threads (batched into 2 GPU draw calls: spine + reference)
+      // 2. Threads (pre-resolved Float32Array slabs batched into 2 GPU draw calls, 0 Map.get per frame)
       const totalThreads = d.threads.length;
       if (totalThreads > 0 && (z >= 0.045 || totalThreads <= 4000)) {
-        const stride = totalThreads > 8000 ? Math.ceil(totalThreads / 8000) : 1;
-        const drawRef = z >= 0.095 && totalThreads <= 12000;
+        const stepFloats = (totalThreads > 8000 ? Math.ceil(totalThreads / 8000) : 1) * 4;
+        const vpMinX = vp.x;
+        const vpMinY = vp.y;
+        const vpMaxX = vp.x + vp.width;
+        const vpMaxY = vp.y + vp.height;
 
-        ctx.beginPath();
-        let hasSpine = false;
-        for (let i = 0; i < totalThreads; i += stride) {
-          const t = d.threads[i]!;
-          if (t.kind !== 'spine') continue;
-          if (!visPlacementIds.has(t.fromId) && !visPlacementIds.has(t.toId)) continue;
-          const a = t.fromType === 'placement' ? d.allPlacements.get(t.fromId) : d.allFolios.get(t.fromId);
-          const b = t.toType === 'placement' ? d.allPlacements.get(t.toId) : d.allFolios.get(t.toId);
-          if (!a || !b) continue;
-          const ah = t.fromType === 'placement' ? effectivePlacementHeight(a as Placement) : effectiveFolioHeight(a as Folio);
-          const bh = t.toType === 'placement' ? effectivePlacementHeight(b as Placement) : effectiveFolioHeight(b as Folio);
-          ctx.moveTo((a.x + a.width * 0.5) * z + cx, (a.y + ah * 0.5) * z + cy);
-          ctx.lineTo((b.x + b.width * 0.5) * z + cx, (b.y + bh * 0.5) * z + cy);
-          hasSpine = true;
-        }
-        if (hasSpine) {
-          ctx.globalAlpha = z < 0.12 ? 0.34 : 0.62;
-          ctx.strokeStyle = pal.seal;
-          ctx.lineWidth = Math.max(0.75, Math.min(2, z * 4.5));
-          ctx.stroke();
-        }
-
-        if (drawRef) {
-          ctx.beginPath();
-          let hasRef = false;
-          for (let i = 0; i < totalThreads; i += stride) {
-            const t = d.threads[i]!;
-            if (t.kind === 'spine') continue;
-            if (!visPlacementIds.has(t.fromId) && !visPlacementIds.has(t.toId)) continue;
-            const a = t.fromType === 'placement' ? d.allPlacements.get(t.fromId) : d.allFolios.get(t.fromId);
-            const b = t.toType === 'placement' ? d.allPlacements.get(t.toId) : d.allFolios.get(t.toId);
-            if (!a || !b) continue;
-            const ah = t.fromType === 'placement' ? effectivePlacementHeight(a as Placement) : effectiveFolioHeight(a as Folio);
-            const bh = t.toType === 'placement' ? effectivePlacementHeight(b as Placement) : effectiveFolioHeight(b as Folio);
-            ctx.moveTo((a.x + a.width * 0.5) * z + cx, (a.y + ah * 0.5) * z + cy);
-            ctx.lineTo((b.x + b.width * 0.5) * z + cx, (b.y + bh * 0.5) * z + cy);
-            hasRef = true;
+        const drawThreadSlab = (slab: Float32Array): boolean => {
+          let drawn = false;
+          for (let i = 0; i < slab.length; i += stepFloats) {
+            const ax = slab[i]!;
+            const ay = slab[i + 1]!;
+            const bx = slab[i + 2]!;
+            const by = slab[i + 3]!;
+            if (
+              (ax < vpMinX && bx < vpMinX) ||
+              (ax > vpMaxX && bx > vpMaxX) ||
+              (ay < vpMinY && by < vpMinY) ||
+              (ay > vpMaxY && by > vpMaxY)
+            ) {
+              continue;
+            }
+            ctx.moveTo(ax * z + cx, ay * z + cy);
+            ctx.lineTo(bx * z + cx, by * z + cy);
+            drawn = true;
           }
-          if (hasRef) {
+          return drawn;
+        };
+
+        if (d.spineCoords.length > 0) {
+          ctx.beginPath();
+          if (drawThreadSlab(d.spineCoords)) {
+            ctx.globalAlpha = z < 0.12 ? 0.34 : 0.62;
+            ctx.strokeStyle = pal.seal;
+            ctx.lineWidth = Math.max(0.75, Math.min(2, z * 4.5));
+            ctx.stroke();
+          }
+        }
+
+        if (d.refCoords.length > 0 && z >= 0.095 && totalThreads <= 12000) {
+          ctx.beginPath();
+          if (drawThreadSlab(d.refCoords)) {
             ctx.globalAlpha = 0.28;
             ctx.strokeStyle = pal.indigo;
             ctx.lineWidth = 0.9;
@@ -438,7 +467,7 @@ export const MacroCanvasLayer = memo(function MacroCanvasLayer({
       mo.disconnect();
       if (rafId !== null) cancelAnimationFrame(rafId);
     };
-  }, [deskId, containerSize, placements, folios, threads, collapsedFolioIds, allPlacements, allFolios, leaves, degreeByPlacement, hubThreshold]);
+  }, [deskId, containerSize, placements, folios, threads, collapsedFolioIds, allPlacements, allFolios, leaves, degreeByPlacement, hubThreshold, spineCoords, refCoords]);
 
   return (
     <canvas

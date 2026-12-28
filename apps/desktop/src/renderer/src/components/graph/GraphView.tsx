@@ -2,13 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Columns2, Download, GripVertical, Maximize, Minus, Plus, Search } from 'lucide-react';
 import { toast } from 'sonner';
 import {
-  buildKnowledgeGraphProjection,
+  buildKnowledgeGraphTopology,
   computeSmartPlacementPosition,
+  projectKnowledgeGraphFromTopology,
   type KnowledgeGraphEdgeKind,
   type KnowledgeGraphNode,
   type Placement
 } from '@cure/core';
 import { useUiStore } from '../../store/uiStore';
+import { getSyncedVaultRelationIndex } from '../../store/vault/vaultRuntime';
 import { useVaultStore } from '../../store/vaultStore';
 import { DeskCanvas } from '../desk/DeskCanvas';
 import { ensureAllNonBenchDesksLoaded, getActiveDeskViewportAnchor } from '../desk/subDeskActions';
@@ -16,10 +18,15 @@ import { CURE_DRAG_LEAF_MIME } from '../desk/useDeskMediaDrop';
 import {
   ALL_EDGE_KINDS,
   EDGE_KIND_FILTERS,
+  computeFittedGraphCamera,
   exportKnowledgeGraphVisual,
   pickDirectionalGraphNeighbor
 } from './graphExportClient';
-import { useGraphCanvasRenderer } from './useGraphCanvasRenderer';
+import {
+  hitTestGraphSpatialGrid,
+  useGraphCanvasRenderer,
+  type GraphSpatialHitGrid
+} from './useGraphCanvasRenderer';
 
 export function GraphView({ deskId }: { deskId: string }) {
   const leaves = useVaultStore((s) => s.leaves);
@@ -59,6 +66,7 @@ export function GraphView({ deskId }: { deskId: string }) {
 
   const hostRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hitGridRef = useRef<GraphSpatialHitGrid | null>(null);
   const panRef = useRef<{ startX: number; startY: number; origX: number; origY: number; moved: boolean } | null>(null);
 
   useEffect(() => {
@@ -68,28 +76,35 @@ export function GraphView({ deskId }: { deskId: string }) {
 
   const focusNodeId = selectedNodeId ?? (inspectorLeafId ? `leaf:${inspectorLeafId}` : null);
 
-  const graph = useMemo(
+  const topology = useMemo(
     () =>
-      buildKnowledgeGraphProjection({
+      buildKnowledgeGraphTopology({
         leaves: leaves.values(),
         desks: desks.values(),
         placements: placements.values(),
         threads: threads.values(),
         sources: sources.values(),
-        options: {
-          scope,
-          focusNodeId,
-          activeDeskId: deskId,
-          maxHops: 2,
-          showLeaves,
-          showSources,
-          showTags,
-          onlyOrphans,
-          enabledEdgeKinds,
-          searchQuery
-        }
+        relationIndex: getSyncedVaultRelationIndex(leaves)
       }),
-    [leaves, desks, placements, threads, sources, scope, focusNodeId, deskId, showLeaves, showSources, showTags, onlyOrphans, enabledEdgeKinds, searchQuery]
+    [leaves, desks, placements, threads, sources]
+  );
+
+  const graph = useMemo(
+    () =>
+      projectKnowledgeGraphFromTopology(topology, {
+        scope,
+        focusNodeId,
+        activeDeskId: deskId,
+        maxHops: 2,
+        showLeaves,
+        showSources,
+        showTags,
+        onlyOrphans,
+        enabledEdgeKinds,
+        searchQuery,
+        progressiveThreshold: 280
+      }),
+    [topology, scope, focusNodeId, deskId, showLeaves, showSources, showTags, onlyOrphans, enabledEdgeKinds, searchQuery]
   );
 
   const nodeById = useMemo(() => new Map(graph.nodes.map((n) => [n.id, n])), [graph.nodes]);
@@ -98,14 +113,8 @@ export function GraphView({ deskId }: { deskId: string }) {
     const el = hostRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const bw = Math.max(240, graph.bounds.maxX - graph.bounds.minX);
-    const bh = Math.max(180, graph.bounds.maxY - graph.bounds.minY);
-    const pad = 72;
-    const zoom = Math.max(0.25, Math.min(1.4, Math.min((rect.width - pad * 2) / bw, (rect.height - pad * 2) / bh)));
-    const cx = (graph.bounds.minX + graph.bounds.maxX) / 2;
-    const cy = (graph.bounds.minY + graph.bounds.maxY) / 2;
-    setCam({ zoom, x: Math.round(rect.width / 2 - cx * zoom), y: Math.round(rect.height / 2 - cy * zoom) });
-  }, [graph.bounds]);
+    setCam(computeFittedGraphCamera(graph.bounds, rect.width, rect.height));
+  }, [graph]);
 
   useEffect(() => {
     const id = requestAnimationFrame(fitGraph);
@@ -139,21 +148,12 @@ export function GraphView({ deskId }: { deskId: string }) {
       const rect = el.getBoundingClientRect();
       const wx = (clientX - rect.left - cam.x) / cam.zoom;
       const wy = (clientY - rect.top - cam.y) / cam.zoom;
-      let best: KnowledgeGraphNode | null = null;
-      let bestDist = Infinity;
-      for (const n of graph.nodes) {
-        const d = Math.hypot(wx - n.x, wy - n.y);
-        if (d <= n.radius + 7 / Math.max(0.4, cam.zoom) && d < bestDist) {
-          bestDist = d;
-          best = n;
-        }
-      }
-      return best;
+      return hitTestGraphSpatialGrid(hitGridRef.current, graph.nodes, wx, wy, cam.zoom);
     },
     [cam, graph.nodes]
   );
 
-  useGraphCanvasRenderer({ hostRef, canvasRef, graph, nodeById, cam, selectedNodeId, hoveredNodeId, theme, paperStock });
+  useGraphCanvasRenderer({ hostRef, canvasRef, hitGridRef, onLayoutSettled: fitGraph, graph, nodeById, cam, selectedNodeId, hoveredNodeId, theme, paperStock });
 
   const activateNodeJump = (node: KnowledgeGraphNode): void => {
     if (node.kind === 'leaf') {
@@ -371,34 +371,18 @@ export function GraphView({ deskId }: { deskId: string }) {
                 style={{ zIndex: 'var(--z-popover)' }}
               >
                 <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setExportMenuOpen(false);
-                    void exportKnowledgeGraphVisual(graph, 'svg', {
-                      title: `${activeDeskTitle}-图谱`,
-                      isDark: isDarkTheme
-                    });
-                  }}
+                  type="button" role="menuitem"
+                  onClick={() => { setExportMenuOpen(false); void exportKnowledgeGraphVisual(graph, 'svg', { title: `${activeDeskTitle}-图谱`, isDark: isDarkTheme }); }}
                   className="cure-wash flex w-full items-center justify-between rounded-[8px] px-2.5 py-1.5 text-left text-ink"
                 >
-                  <span>导出矢量图</span>
-                  <span className="ui-protocol-badge text-ink-muted">.svg</span>
+                  <span>导出矢量图</span><span className="ui-protocol-badge text-ink-muted">.svg</span>
                 </button>
                 <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setExportMenuOpen(false);
-                    void exportKnowledgeGraphVisual(graph, 'png', {
-                      title: `${activeDeskTitle}-图谱`,
-                      isDark: isDarkTheme
-                    });
-                  }}
+                  type="button" role="menuitem"
+                  onClick={() => { setExportMenuOpen(false); void exportKnowledgeGraphVisual(graph, 'png', { title: `${activeDeskTitle}-图谱`, isDark: isDarkTheme }); }}
                   className="cure-wash flex w-full items-center justify-between rounded-[8px] px-2.5 py-1.5 text-left text-ink"
                 >
-                  <span>导出 2x 图片</span>
-                  <span className="ui-protocol-badge text-ink-muted">.png</span>
+                  <span>导出 2x 图片</span><span className="ui-protocol-badge text-ink-muted">.png</span>
                 </button>
               </div>
             )}

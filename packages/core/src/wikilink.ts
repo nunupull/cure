@@ -3,6 +3,7 @@
  * deterministic Unicode/CJK heading slugifier, and section-aware Leaf resolver.
  */
 
+import type { VaultRelationIndex } from './relationIndex';
 import type { Leaf } from './types';
 
 export interface WikiLinkTargetParts {
@@ -202,28 +203,51 @@ export function extractWikiLinkSectionPreview(
 export function resolveWikiLinkLeaf(
   leaves: Iterable<Leaf>,
   rawInput: string,
-  opts?: { currentLeafId?: string | null }
+  opts?: {
+    currentLeafId?: string | null;
+    relationIndex?: Pick<VaultRelationIndex, 'resolveTitle'> | null;
+  }
 ): {
   leaf: Leaf | null;
   parts: WikiLinkTargetParts;
   matchedHeading: MarkdownHeadingEntry | null;
 } {
   const parts = parseWikiLinkTarget(rawInput);
-  const active: Leaf[] = [];
-  for (const l of leaves) {
-    if (l.deletedAtHlc === null) active.push(l);
-  }
-
   let matchedLeaf: Leaf | null = null;
-  if (!parts.title && parts.section && opts?.currentLeafId) {
-    matchedLeaf = active.find((l) => l.id === opts.currentLeafId) ?? null;
+
+  if (opts?.relationIndex) {
+    if (!parts.title && parts.section && opts.currentLeafId) {
+      matchedLeaf = opts.relationIndex.resolveTitle(opts.currentLeafId) ?? null;
+    } else if (parts.title) {
+      matchedLeaf = opts.relationIndex.resolveTitle(parts.title) ?? null;
+    }
+  } else if (!parts.title && parts.section && opts?.currentLeafId) {
+    for (const l of leaves) {
+      if (l.deletedAtHlc === null && l.id === opts.currentLeafId) {
+        matchedLeaf = l;
+        break;
+      }
+    }
   } else if (parts.title) {
     const titleLower = parts.title.toLowerCase();
-    matchedLeaf =
-      active.find((l) => l.id === parts.title) ??
-      active.find((l) => l.title.trim() === parts.title) ??
-      active.find((l) => l.title.trim().toLowerCase() === titleLower) ??
-      null;
+    let byId: Leaf | null = null;
+    let exactTitle: Leaf | null = null;
+    let lowerTitle: Leaf | null = null;
+    for (const l of leaves) {
+      if (l.deletedAtHlc !== null) continue;
+      if (l.id === parts.title) {
+        byId = l;
+        break;
+      }
+      const trimmed = l.title.trim();
+      if (!exactTitle && trimmed === parts.title) {
+        exactTitle = l;
+      }
+      if (!lowerTitle && trimmed.toLowerCase() === titleLower) {
+        lowerTitle = l;
+      }
+    }
+    matchedLeaf = byId ?? exactTitle ?? lowerTitle;
   }
 
   const matchedHeading =

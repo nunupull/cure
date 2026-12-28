@@ -5,7 +5,8 @@ import {
   type Leaf,
   type Placement,
   type SearchHit,
-  type Source
+  type Source,
+  type VaultRelationIndex
 } from '@cure/core';
 import type { SourceSearchHit } from '../../../../shared/ipc';
 
@@ -139,6 +140,7 @@ export function filterPaletteSearchResults(params: {
   placementIdsByLeaf: ReadonlyMap<string, ReadonlySet<string>>;
   scope: 'global' | 'desk';
   activeDeskId: string | null;
+  relationIndex?: VaultRelationIndex | null;
 }): { leafHits: SearchHit[]; sourceHits: SourceSearchHit[] } {
   const {
     facets,
@@ -149,8 +151,12 @@ export function filterPaletteSearchResults(params: {
     placements,
     placementIdsByLeaf,
     scope,
-    activeDeskId
+    activeDeskId,
+    relationIndex
   } = params;
+
+  const getTags = (leaf: Leaf): readonly string[] =>
+    relationIndex ? relationIndex.getLeafTags(leaf) : getMergedLeafTags(leaf);
 
   const matchesLeafFacets = (leafId: string): boolean => {
     const leaf = leaves.get(leafId);
@@ -174,12 +180,12 @@ export function filterPaletteSearchResults(params: {
       const src = leaf?.sourceId ? sources.get(leaf.sourceId) : null;
       const isPdfCard =
         src?.kind === 'pdf' ||
-        (leaf ? getMergedLeafTags(leaf).some((t) => t.toLowerCase() === 'pdf') : false);
+        (leaf ? getTags(leaf).some((t) => t.toLowerCase() === 'pdf') : false);
       if (!isPdfCard) return false;
     }
     if (facets.tagFilters.length > 0) {
       if (!leaf) return false;
-      const leafTags = getMergedLeafTags(leaf);
+      const leafTags = getTags(leaf);
       for (const tf of facets.tagFilters) {
         if (!matchesTagFilter(leafTags, tf)) return false;
       }

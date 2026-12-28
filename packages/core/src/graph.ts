@@ -248,7 +248,7 @@ export interface LeafGraphIndex {
   incomingTransclusions: Map<string, BacklinkEntry[]>;
 }
 
-function makeSnippet(text: string, index: number, length: number): string {
+export function makeBacklinkSnippet(text: string, index: number, length: number): string {
   const start = Math.max(0, index - 32);
   const end = Math.min(text.length, index + length + 48);
   const prefix = start > 0 ? '…' : '';
@@ -296,7 +296,7 @@ export function buildBacklinksIndex(leaves: Iterable<Leaf>): LeafGraphIndex {
         const entry: BacklinkEntry = {
           sourceLeafId: l.id,
           sourceTitle: l.title || '未命名卡片',
-          snippet: makeSnippet(l.contentMd, lk.index, lk.raw.length),
+          snippet: makeBacklinkSnippet(l.contentMd, lk.index, lk.raw.length),
           isTransclusion: Boolean(lk.isTransclusion),
           section: lk.section
         };
@@ -357,7 +357,7 @@ function maskProtectedMentionZones(contentMd: string): string {
     .replace(/https?:\/\/\S+/g, (m) => '\0'.repeat(m.length));
 }
 
-function findUnlinkedTitleSpans(
+export function findUnlinkedTitleSpans(
   contentMd: string,
   targetTitle: string
 ): Array<{ index: number; length: number }> {
@@ -437,7 +437,7 @@ export function findUnlinkedMentions(
       matchLength: first.length,
       matchedText: candidate.contentMd.slice(first.index, first.index + first.length),
       occurrenceCount: spans.length,
-      snippet: makeSnippet(candidate.contentMd, first.index, first.length),
+      snippet: makeBacklinkSnippet(candidate.contentMd, first.index, first.length),
       updatedAt: candidate.updatedAt
     });
   }

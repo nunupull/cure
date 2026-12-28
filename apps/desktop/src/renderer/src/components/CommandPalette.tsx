@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Command } from 'cmdk';
 import { toast } from 'sonner';
 import {
@@ -18,11 +18,11 @@ import {
 } from 'lucide-react';
 import {
   STARTER_DESK_TEMPLATES,
-  isSubDeskPortalLeaf,
   type Leaf,
   type SearchHit
 } from '@cure/core';
 import type { SourceSearchHit } from '../../../shared/ipc';
+import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap';
 import { desktopApi } from '../store/api';
 import { useUiStore } from '../store/uiStore';
 import {
@@ -30,6 +30,7 @@ import {
   loadSavedUserDeskTemplates,
   saveCurrentDeskAsUserTemplate
 } from '../store/vault/bundleBenchmarkActions';
+import { getSyncedVaultRelationIndex } from '../store/vault/vaultRuntime';
 import { useVaultStore } from '../store/vaultStore';
 import {
   filterPaletteSearchResults,
@@ -60,8 +61,16 @@ function HighlightedSnippet({ snippet, fallbackQuery }: { snippet: string; fallb
   );
 }
 
+/**
+ * Outer gate holds zero `useVaultStore` subscriptions while closed (`0 ms` idle typing cost).
+ */
 export function CommandPalette() {
   const open = useUiStore((s) => s.commandPaletteOpen);
+  if (!open) return null;
+  return <OpenCommandPalette />;
+}
+
+function OpenCommandPalette() {
   const scope = useUiStore((s) => s.commandPaletteScope);
   const close = useUiStore((s) => s.closeCommandPalette);
   const activeDeskId = useUiStore((s) => s.activeDeskId);
@@ -96,6 +105,15 @@ export function CommandPalette() {
   const jumpToLeafLocation = useVaultStore((s) => s.jumpToLeafLocation);
   const createBenchmarkDesk = useVaultStore((s) => s.createBenchmarkDesk);
 
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  useDialogFocusTrap({
+    open: true,
+    containerRef: dialogRef,
+    onClose: close,
+    initialFocusRef: inputRef
+  });
+
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [sourceHits, setSourceHits] = useState<SourceSearchHit[]>([]);
@@ -104,17 +122,10 @@ export function CommandPalette() {
   const facets = useMemo(() => parseSearchQueryFacets(query), [query]);
 
   useEffect(() => {
-    if (open) void ensureAllLeavesLoaded();
-  }, [open, ensureAllLeavesLoaded]);
+    void ensureAllLeavesLoaded();
+  }, [ensureAllLeavesLoaded]);
 
   useEffect(() => {
-    if (!open) {
-      setQuery('');
-      setHits([]);
-      setSourceHits([]);
-      setSearching(false);
-      return;
-    }
     if (!facets.textQuery && !facets.hasFacets) {
       setHits([]);
       setSourceHits([]);
@@ -144,7 +155,8 @@ export function CommandPalette() {
         placements: store.placements,
         placementIdsByLeaf: store.placementIdsByLeaf,
         scope,
-        activeDeskId
+        activeDeskId,
+        relationIndex: getSyncedVaultRelationIndex(store.leaves)
       });
       setHits(filtered.leafHits);
       setSourceHits(filtered.sourceHits);
@@ -154,18 +166,37 @@ export function CommandPalette() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open, facets, scope, activeDeskId, leaves, sources, placements, placementIdsByLeaf, ensureAllLeavesLoaded]);
+  }, [facets, scope, activeDeskId, leaves, sources, placements, placementIdsByLeaf, ensureAllLeavesLoaded]);
 
-  const savedTemplates = useMemo(() => (open ? loadSavedUserDeskTemplates() : []), [open, desks.size]);
+  const savedTemplates = useMemo(() => loadSavedUserDeskTemplates(), [desks.size]);
 
-  const recentLeaves = useMemo<Leaf[]>(
-    () =>
-      [...leaves.values()]
-        .filter((l) => l.deletedAtHlc === null && !l.id.startsWith('bench-leaf-') && !isSubDeskPortalLeaf(l))
-        .sort((a, b) => b.updatedAt - a.updatedAt)
-        .slice(0, 8),
-    [leaves]
-  );
+  const recentLeaves = useMemo<Leaf[]>(() => {
+    const rel = getSyncedVaultRelationIndex(leaves);
+    const top: Leaf[] = [];
+    let minUpdatedAt = -Infinity;
+    for (const l of leaves.values()) {
+      if (l.deletedAtHlc !== null || l.id.startsWith('bench-leaf-') || rel.isPortalLeaf(l)) continue;
+      if (top.length < 8) {
+        top.push(l);
+        if (top.length === 8) {
+          top.sort((a, b) => b.updatedAt - a.updatedAt);
+          minUpdatedAt = top[7]!.updatedAt;
+        }
+      } else if (l.updatedAt > minUpdatedAt) {
+        top[7] = l;
+        for (let i = 7; i > 0 && top[i]!.updatedAt > top[i - 1]!.updatedAt; i--) {
+          const tmp = top[i - 1]!;
+          top[i - 1] = top[i]!;
+          top[i] = tmp;
+        }
+        minUpdatedAt = top[7]!.updatedAt;
+      }
+    }
+    if (top.length > 1 && top.length < 8) {
+      top.sort((a, b) => b.updatedAt - a.updatedAt);
+    }
+    return top;
+  }, [leaves]);
 
   const appearanceActions = useMemo(
     () =>
@@ -222,8 +253,6 @@ export function CommandPalette() {
     return base;
   }, [allActions, actionNeedle, facets.hasFacets, createBenchmarkDesk]);
 
-  if (!open) return null;
-
   const jumpToLeaf = async (leafId: string): Promise<void> => {
     await jumpToLeafLocation(leafId);
     close();
@@ -238,6 +267,7 @@ export function CommandPalette() {
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label="全局搜索与命令"
@@ -248,6 +278,7 @@ export function CommandPalette() {
           <div className="flex items-center gap-2.5 border-b border-[var(--hairline)] px-4 py-3">
             <Search size={16} strokeWidth={1.65} className="text-ink-muted" />
             <Command.Input
+              ref={inputRef}
               autoFocus
               value={query}
               onValueChange={setQuery}

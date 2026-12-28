@@ -1,7 +1,10 @@
 import { toast } from 'sonner';
 import {
+  computeKnowledgeGraphBounds,
   renderKnowledgeGraphToSvg,
+  runGridForceLayout,
   sanitizeFilename,
+  type KnowledgeGraphBounds,
   type KnowledgeGraphEdgeKind,
   type KnowledgeGraphNode,
   type KnowledgeGraphProjection
@@ -56,6 +59,27 @@ export function pickDirectionalGraphNeighbor(
   return nodes[(curIdx + step + nodes.length) % nodes.length] ?? cur;
 }
 
+export function computeFittedGraphCamera(
+  bounds: KnowledgeGraphBounds,
+  viewportWidth: number,
+  viewportHeight: number
+): { x: number; y: number; zoom: number } {
+  const bw = Math.max(240, bounds.maxX - bounds.minX);
+  const bh = Math.max(180, bounds.maxY - bounds.minY);
+  const pad = 72;
+  const zoom = Math.max(
+    0.25,
+    Math.min(1.4, Math.min((viewportWidth - pad * 2) / bw, (viewportHeight - pad * 2) / bh))
+  );
+  const cx = (bounds.minX + bounds.maxX) / 2;
+  const cy = (bounds.minY + bounds.maxY) / 2;
+  return {
+    zoom,
+    x: Math.round(viewportWidth / 2 - cx * zoom),
+    y: Math.round(viewportHeight / 2 - cy * zoom)
+  };
+}
+
 export async function exportKnowledgeGraphVisual(
   graph: KnowledgeGraphProjection,
   format: 'svg' | 'png',
@@ -64,6 +88,11 @@ export async function exportKnowledgeGraphVisual(
   if (graph.nodes.length === 0) {
     toast.info('当前图谱没有可导出的节点');
     return;
+  }
+  if (graph.needsProgressiveLayout) {
+    runGridForceLayout(graph.nodes, graph.edges, graph.nodes.length > 800 ? 42 : 76);
+    graph.bounds = computeKnowledgeGraphBounds(graph.nodes, true);
+    graph.needsProgressiveLayout = false;
   }
   const baseTitle = opts?.title?.trim() || '知识图谱';
   const { svg, width, height } = renderKnowledgeGraphToSvg(graph, {

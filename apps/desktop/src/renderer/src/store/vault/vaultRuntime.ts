@@ -8,8 +8,10 @@ import {
   HlcClock,
   SpatialIndex,
   UndoStack,
+  VaultRelationIndex,
   type EntityType,
   type Folio,
+  type Leaf,
   type Placement,
   type Rect
 } from '@cure/core';
@@ -25,17 +27,82 @@ export const undoStack = new UndoStack(CURE_CONSTANTS.UNDO_LIMIT);
 
 export const vaultRuntime = {
   clock: new HlcClock('local'),
+  relationIndex: new VaultRelationIndex(),
   spatialByDesk: new Map<string, SpatialIndex>(),
   loadedDeskIds: new Set<string>(),
   loadingDeskPromises: new Map<string, Promise<void>>(),
   ephemeralDeskIds: new Set<string>(),
   compactingLeafIds: new Set<string>(),
+  pendingMeasuredHeights: new Map<string, number>(),
+  measuredHeightsRafId: null as number | null,
   allLeavesLoaded: false,
   allLeavesPromise: null as Promise<void> | null,
   bootstrapGen: 0,
   pendingFullReset: false,
   viewportTimer: null as number | null
 };
+
+export function getSyncedVaultRelationIndex(
+  leaves: ReadonlyMap<string, Leaf>
+): VaultRelationIndex {
+  vaultRuntime.relationIndex.syncLeavesMap(leaves);
+  return vaultRuntime.relationIndex;
+}
+
+export function cancelPendingMeasuredHeights(): void {
+  vaultRuntime.pendingMeasuredHeights.clear();
+  if (vaultRuntime.measuredHeightsRafId !== null) {
+    if (typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(vaultRuntime.measuredHeightsRafId);
+    }
+    vaultRuntime.measuredHeightsRafId = null;
+  }
+}
+
+export function batchUpdateMeasuredHeights(
+  entries: Iterable<readonly [string, number]>,
+  set: VaultSet,
+  get: VaultGet
+): number {
+  const curPlacements = get().placements;
+  const changed: Placement[] = [];
+  for (const [id, rawHeight] of entries) {
+    const prev = curPlacements.get(id);
+    if (!prev || prev.isFolded || !prev.isAutoHeight) continue;
+    const clamped = Math.max(
+      CURE_CONSTANTS.LEAF_MIN_HEIGHT,
+      Math.min(CURE_CONSTANTS.LEAF_AUTO_MAX_HEIGHT, Math.ceil(rawHeight))
+    );
+    if (Math.abs(prev.height - clamped) < 3) continue;
+    changed.push({ ...prev, height: clamped });
+  }
+  if (changed.length === 0) return 0;
+
+  set((cur) => {
+    const placements = new Map(cur.placements);
+    for (let i = 0; i < changed.length; i++) {
+      const next = changed[i]!;
+      placements.set(next.id, next);
+      getDeskSpatialIndex(next.deskId).upsert('placement', next.id, {
+        x: next.x,
+        y: next.y,
+        width: next.width,
+        height: next.height
+      });
+    }
+    return { placements };
+  });
+  persist(changed.map((placement) => ({ placement })));
+  return changed.length;
+}
+
+export function flushPendingMeasuredHeights(set: VaultSet, get: VaultGet): number {
+  vaultRuntime.measuredHeightsRafId = null;
+  if (vaultRuntime.pendingMeasuredHeights.size === 0) return 0;
+  const snapshot = [...vaultRuntime.pendingMeasuredHeights.entries()];
+  vaultRuntime.pendingMeasuredHeights.clear();
+  return batchUpdateMeasuredHeights(snapshot, set, get);
+}
 
 export function getDeskSpatialIndex(deskId: string): SpatialIndex {
   let idx = vaultRuntime.spatialByDesk.get(deskId);

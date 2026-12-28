@@ -90,61 +90,132 @@ function rowClusteredZSort<T extends Positioned>(items: readonly T[], tolerance:
   return out;
 }
 
+class PlacementRankMinHeap {
+  private nodes: Placement[] = [];
+  private ranks: number[] = [];
+
+  get size(): number {
+    return this.nodes.length;
+  }
+
+  push(node: Placement, rank: number): void {
+    const nodes = this.nodes;
+    const ranks = this.ranks;
+    let i = nodes.length;
+    nodes.push(node);
+    ranks.push(rank);
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (ranks[parent]! <= rank) break;
+      nodes[i] = nodes[parent]!;
+      ranks[i] = ranks[parent]!;
+      i = parent;
+    }
+    nodes[i] = node;
+    ranks[i] = rank;
+  }
+
+  pop(): Placement | undefined {
+    const nodes = this.nodes;
+    const ranks = this.ranks;
+    const n = nodes.length;
+    if (n === 0) return undefined;
+    const top = nodes[0]!;
+    const lastNode = nodes.pop()!;
+    const lastRank = ranks.pop()!;
+    const len = n - 1;
+    if (len > 0) {
+      let i = 0;
+      while (true) {
+        const left = (i << 1) + 1;
+        if (left >= len) break;
+        const right = left + 1;
+        const bestChild = right < len && ranks[right]! < ranks[left]! ? right : left;
+        if (lastRank <= ranks[bestChild]!) break;
+        nodes[i] = nodes[bestChild]!;
+        ranks[i] = ranks[bestChild]!;
+        i = bestChild;
+      }
+      nodes[i] = lastNode;
+      ranks[i] = lastRank;
+    }
+    return top;
+  }
+}
+
 /**
- * Priority-queue Kahn topological sort over `spine` threads.
+ * Binary-min-heap Kahn topological sort over `spine` threads (`O((P + T) log P)`).
  * Ties are broken deterministically using the spatial Z-order rank.
  * If a cycle exists, remaining nodes are appended in spatial order and flagged.
  */
 function sortWithSpineDag(
   placements: readonly Placement[],
-  spineThreads: readonly Thread[],
+  spineTargetsByFrom: ReadonlyMap<string, readonly string[]>,
   tolerance: number
 ): { ordered: Placement[]; hasCycle: boolean; cycleIds: string[] } {
   const spatial = rowClusteredZSort(placements, tolerance);
   const rank = new Map<string, number>();
-  spatial.forEach((p, idx) => rank.set(p.id, idx));
-  const byId = new Map(placements.map((p) => [p.id, p]));
-
+  const byId = new Map<string, Placement>();
   const indeg = new Map<string, number>();
   const adj = new Map<string, string[]>();
-  for (const p of placements) {
+
+  for (let idx = 0; idx < spatial.length; idx++) {
+    const p = spatial[idx]!;
+    rank.set(p.id, idx);
+    byId.set(p.id, p);
     indeg.set(p.id, 0);
-    adj.set(p.id, []);
   }
 
-  for (const t of spineThreads) {
-    if (t.deletedAtHlc !== null || t.kind !== 'spine') continue;
-    if (t.fromType !== 'placement' || t.toType !== 'placement') continue;
-    if (t.fromId === t.toId) continue;
-    if (!byId.has(t.fromId) || !byId.has(t.toId)) continue;
-    const list = adj.get(t.fromId)!;
-    if (!list.includes(t.toId)) {
-      list.push(t.toId);
-      indeg.set(t.toId, (indeg.get(t.toId) ?? 0) + 1);
+  for (const p of spatial) {
+    const rawTargets = spineTargetsByFrom.get(p.id);
+    if (!rawTargets || rawTargets.length === 0) continue;
+    let list: string[] | undefined;
+    let seen: Set<string> | undefined;
+    for (const toId of rawTargets) {
+      if (toId === p.id || !byId.has(toId)) continue;
+      if (!seen) {
+        seen = new Set<string>();
+        list = [];
+      } else if (seen.has(toId)) {
+        continue;
+      }
+      seen.add(toId);
+      list!.push(toId);
+      indeg.set(toId, (indeg.get(toId) ?? 0) + 1);
+    }
+    if (list && list.length > 0) {
+      adj.set(p.id, list);
     }
   }
 
-  const ready: Placement[] = [];
-  for (const p of spatial) {
-    if ((indeg.get(p.id) ?? 0) === 0) ready.push(p);
+  const ready = new PlacementRankMinHeap();
+  for (let idx = 0; idx < spatial.length; idx++) {
+    const p = spatial[idx]!;
+    if ((indeg.get(p.id) ?? 0) === 0) ready.push(p, idx);
   }
 
   const ordered: Placement[] = [];
   const visited = new Set<string>();
 
-  while (ready.length > 0) {
-    ready.sort((a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0));
-    const cur = ready.shift()!;
+  while (ready.size > 0) {
+    const cur = ready.pop()!;
     ordered.push(cur);
     visited.add(cur.id);
-    for (const nextId of adj.get(cur.id) ?? []) {
+    const nextIds = adj.get(cur.id);
+    if (!nextIds) continue;
+    for (let i = 0; i < nextIds.length; i++) {
+      const nextId = nextIds[i]!;
       const nextDeg = (indeg.get(nextId) ?? 1) - 1;
       indeg.set(nextId, nextDeg);
       if (nextDeg === 0) {
         const node = byId.get(nextId);
-        if (node) ready.push(node);
+        if (node) ready.push(node, rank.get(nextId) ?? 0);
       }
     }
+  }
+
+  if (ordered.length === spatial.length) {
+    return { ordered, hasCycle: false, cycleIds: [] };
   }
 
   const remaining = spatial.filter((p) => !visited.has(p.id));
@@ -155,15 +226,48 @@ function sortWithSpineDag(
   };
 }
 
+function isAsciiAlnum(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122)
+  );
+}
+
 export function countMixedText(text: string): { cjk: number; latinWords: number } {
-  if (!text) return { cjk: 0, latinWords: 0 };
-  const cjkMatches = text.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/g);
-  const withoutCjk = text.replace(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/g, ' ');
-  const wordMatches = withoutCjk.match(/[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*/g);
-  return {
-    cjk: cjkMatches ? cjkMatches.length : 0,
-    latinWords: wordMatches ? wordMatches.length : 0
-  };
+  const len = text.length;
+  if (len === 0) return { cjk: 0, latinWords: 0 };
+  let cjk = 0;
+  let latinWords = 0;
+  let inWord = false;
+
+  for (let i = 0; i < len; i++) {
+    const code = text.charCodeAt(i);
+    if (
+      (code >= 0x4e00 && code <= 0x9fff) ||
+      (code >= 0x3400 && code <= 0x4dbf) ||
+      (code >= 0x3040 && code <= 0x30ff) ||
+      (code >= 0xac00 && code <= 0xd7af)
+    ) {
+      cjk += 1;
+      inWord = false;
+    } else if (isAsciiAlnum(code)) {
+      if (!inWord) {
+        latinWords += 1;
+        inWord = true;
+      }
+    } else if (
+      inWord &&
+      (code === 39 || code === 45 || code === 0x2019) &&
+      i + 1 < len &&
+      isAsciiAlnum(text.charCodeAt(i + 1))
+    ) {
+      // internal apostrophe or hyphen inside word (e.g. don't, local-first)
+    } else {
+      inWord = false;
+    }
+  }
+  return { cjk, latinWords };
 }
 
 function folioDepth(folio: Folio, folioMap: Map<string, Folio>): number {
@@ -250,19 +354,30 @@ export function projectDeskToManuscript(params: {
       else bodyByFolio.set(fid, [p]);
     }
 
+    const spineTargetsByFrom = new Map<string, string[]>();
+    for (const t of activeThreads) {
+      if (t.kind !== 'spine' || t.fromType !== 'placement' || t.toType !== 'placement') continue;
+      if (t.fromId === t.toId) continue;
+      const list = spineTargetsByFrom.get(t.fromId);
+      if (list) list.push(t.toId);
+      else spineTargetsByFrom.set(t.fromId, [t.toId]);
+    }
+
     const loose = bodyByFolio.get(null) ?? [];
-    const looseTop = loose.filter((p) => {
-      const firstFolio = orderedFolios[0];
-      return !firstFolio || p.y < firstFolio.y - tolerance;
-    });
-    const looseRest = loose.filter((p) => !looseTop.includes(p));
+    const firstFolio = orderedFolios[0];
+    const looseTop: Placement[] = [];
+    const looseRest: Placement[] = [];
+    for (const p of loose) {
+      if (!firstFolio || p.y < firstFolio.y - tolerance) looseTop.push(p);
+      else looseRest.push(p);
+    }
 
     const pushBucket = (folio: Folio | null, items: Placement[], suffix: string): void => {
       if (items.length === 0) return;
-      const sorted = sortWithSpineDag(items, activeThreads, tolerance);
+      const sorted = sortWithSpineDag(items, spineTargetsByFrom, tolerance);
       if (sorted.hasCycle) {
         hasSpineCycle = true;
-        cyclePlacementIds = [...cyclePlacementIds, ...sorted.cycleIds];
+        cyclePlacementIds.push(...sorted.cycleIds);
       }
       const chapterItems: ManuscriptBodyItem[] = [];
       for (const p of sorted.ordered) {
@@ -294,52 +409,54 @@ export function projectDeskToManuscript(params: {
     pushBucket(null, looseRest, 'rest');
   }
 
-  // Attach `aside` placements (marginalia) via reference thread or nearest body placement in same folio/vertical band
+  // Attach `aside` placements (marginalia) via pre-indexed thread adjacency or nearest body placement
   const unanchoredAsides: ManuscriptAsideItem[] = [];
-  const orderedAsides = rowClusteredZSort(asidePlacements, tolerance);
-  for (const ap of orderedAsides) {
-    const leaf = leavesById.get(ap.leafId)!;
-    let anchorId: string | null = null;
-    let relationLabel = '';
-
+  if (asidePlacements.length > 0) {
+    const asideAnchorById = new Map<string, { anchorId: string; label: string }>();
     for (const t of activeThreads) {
-      if (t.fromType === 'placement' && t.fromId === ap.id && bodyItemByPlacementId.has(t.toId)) {
-        anchorId = t.toId;
-        relationLabel = t.label;
-        break;
+      if (t.fromType !== 'placement' || t.toType !== 'placement') continue;
+      if (!asideAnchorById.has(t.fromId) && bodyItemByPlacementId.has(t.toId)) {
+        asideAnchorById.set(t.fromId, { anchorId: t.toId, label: t.label });
       }
-      if (t.toType === 'placement' && t.toId === ap.id && bodyItemByPlacementId.has(t.fromId)) {
-        anchorId = t.fromId;
-        relationLabel = t.label;
-        break;
+      if (!asideAnchorById.has(t.toId) && bodyItemByPlacementId.has(t.fromId)) {
+        asideAnchorById.set(t.toId, { anchorId: t.fromId, label: t.label });
       }
     }
 
-    if (!anchorId && flatBody.length > 0) {
-      // Fallback: nearest body placement in the same folio (or closest overall)
-      let bestDist = Infinity;
-      for (const bi of flatBody) {
-        const sameFolioBonus = ap.folioId && bi.folioId === ap.folioId ? 0.35 : 1;
-        const d =
-          Math.hypot(bi.placement.x - ap.x, bi.placement.y - ap.y) * sameFolioBonus;
-        if (d < bestDist) {
-          bestDist = d;
-          anchorId = bi.placement.id;
+    const orderedAsides = rowClusteredZSort(asidePlacements, tolerance);
+    for (const ap of orderedAsides) {
+      const leaf = leavesById.get(ap.leafId)!;
+      const linked = asideAnchorById.get(ap.id);
+      let anchorId: string | null = linked ? linked.anchorId : null;
+      const relationLabel = linked ? linked.label : '';
+
+      if (!anchorId && flatBody.length > 0) {
+        let bestDistSq = Infinity;
+        for (let i = 0; i < flatBody.length; i++) {
+          const bi = flatBody[i]!;
+          const bonusSq = ap.folioId && bi.folioId === ap.folioId ? 0.1225 : 1; // 0.35^2
+          const dx = bi.placement.x - ap.x;
+          const dy = bi.placement.y - ap.y;
+          const dSq = (dx * dx + dy * dy) * bonusSq;
+          if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            anchorId = bi.placement.id;
+          }
         }
       }
-    }
 
-    const asideItem: ManuscriptAsideItem = {
-      placement: ap,
-      leaf,
-      anchorPlacementId: anchorId,
-      relationLabel
-    };
-    const target = anchorId ? bodyItemByPlacementId.get(anchorId) : undefined;
-    if (target) {
-      target.asides.push(asideItem);
-    } else {
-      unanchoredAsides.push(asideItem);
+      const asideItem: ManuscriptAsideItem = {
+        placement: ap,
+        leaf,
+        anchorPlacementId: anchorId,
+        relationLabel
+      };
+      const target = anchorId ? bodyItemByPlacementId.get(anchorId) : undefined;
+      if (target) {
+        target.asides.push(asideItem);
+      } else {
+        unanchoredAsides.push(asideItem);
+      }
     }
   }
 

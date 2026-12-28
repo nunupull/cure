@@ -114,13 +114,18 @@ export const PlacementCard = memo(function PlacementCard({
     };
   }, [isMoving]);
 
-  // Measure natural content height when auto-height & unfolded
+  // Measure natural content height when auto-height & unfolded (borderBoxSize avoids forced reflow; store coalesces per rAF)
+  const lastHeightRef = useRef<number>(placement.height);
+  lastHeightRef.current = placement.height;
   useEffect(() => {
     if (!isHydrated || placement.isFolded || !placement.isAutoHeight || !cardRef.current) return;
     const el = cardRef.current;
-    const ro = new ResizeObserver(() => {
-      const h = el.offsetHeight;
-      if (h > 0) updatePlacementMeasuredHeight(placement.id, h);
+    const ro = new ResizeObserver((entries) => {
+      const boxH = entries[0]?.borderBoxSize?.[0]?.blockSize;
+      const h = boxH && boxH > 0 ? boxH : el.offsetHeight;
+      if (h > 0 && Math.abs(h - lastHeightRef.current) >= 3) {
+        updatePlacementMeasuredHeight(placement.id, h);
+      }
     });
     ro.observe(el);
     return () => ro.disconnect();

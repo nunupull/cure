@@ -5,15 +5,15 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
-  LEAF_STATUS_LIST, buildBacklinksIndex, computeSmartPlacementPosition,
-  extractSubDeskTargetId, extractTitleFromMarkdown, findUnlinkedMentions,
-  getLeafDeskAppearances, getMergedLeafTags, getSourceKindBadge,
+  LEAF_STATUS_LIST, computeSmartPlacementPosition,
+  extractTitleFromMarkdown, getLeafDeskAppearances, getSourceKindBadge,
   linkUnlinkedMentionInMarkdown, markdownToPlainText,
   type LeafStatus, type Placement, type UnlinkedMentionEntry
 } from '@cure/core';
 import { desktopApi } from '../../store/api';
-import { useVaultStore } from '../../store/vaultStore';
 import { useUiStore } from '../../store/uiStore';
+import { getSyncedVaultRelationIndex } from '../../store/vault/vaultRuntime';
+import { useVaultStore } from '../../store/vaultStore';
 import {
   embedExistingSubDeskPortal, ensureAllNonBenchDesksLoaded, getActiveDeskViewportAnchor
 } from '../desk/subDeskActions';
@@ -31,6 +31,11 @@ const ROLE_LABELS = { body: '正文', aside: '旁注', excluded: '不入笔记' 
 
 export function LeafInspectorDrawer() {
   const leafId = useUiStore((s) => s.inspectorLeafId);
+  if (!leafId) return null;
+  return <OpenLeafInspectorDrawer leafId={leafId} />;
+}
+
+function OpenLeafInspectorDrawer({ leafId }: { leafId: string }) {
   const setInspectorLeafId = useUiStore((s) => s.setInspectorLeafId);
   const activeDeskId = useUiStore((s) => s.activeDeskId);
   const openDesk = useUiStore((s) => s.openDesk);
@@ -43,6 +48,7 @@ export function LeafInspectorDrawer() {
   const folios = useVaultStore((s) => s.folios);
   const placements = useVaultStore((s) => s.placements);
   const placementIdsByDesk = useVaultStore((s) => s.placementIdsByDesk);
+  const placementIdsByLeaf = useVaultStore((s) => s.placementIdsByLeaf);
   const sources = useVaultStore((s) => s.sources);
   const updateLeafMeta = useVaultStore((s) => s.updateLeafMeta);
   const updateLeafContentCache = useVaultStore((s) => s.updateLeafContentCache);
@@ -60,7 +66,6 @@ export function LeafInspectorDrawer() {
   useEffect(() => {
     setEditingTitle(false);
     setEditingBody(false);
-    if (!leafId) return;
     let cancelled = false;
     void ensureAllNonBenchDesksLoaded();
     void desktopApi
@@ -73,28 +78,35 @@ export function LeafInspectorDrawer() {
     return () => { cancelled = true; };
   }, [leafId, ensureDeskLoaded]);
 
-  const graph = useMemo(() => buildBacklinksIndex(leaves.values()), [leaves]);
-  const leaf = leafId ? leaves.get(leafId) : undefined;
+  const leaf = leaves.get(leafId);
+  const relationData = useMemo(() => {
+    const rel = getSyncedVaultRelationIndex(leaves);
+    return {
+      backlinks: rel.getBacklinks(leafId),
+      unlinkedMentions: leaf ? rel.findUnlinkedMentions(leaf) : [],
+      mergedTags: leaf ? rel.getLeafTags(leaf) : [],
+      portalTargetDeskId: leaf ? rel.getSubDeskTargetId(leaf) : null
+    };
+  }, [leaf, leafId, leaves]);
 
-  const appearances = useMemo(
-    () => (leafId ? getLeafDeskAppearances({ leafId, placements: placements.values(), desksById: desks, foliosById: folios }) : []),
-    [leafId, placements, desks, folios]
-  );
+  const leafPlacementsSet = placementIdsByLeaf.get(leafId);
+  const appearances = useMemo(() => {
+    if (!leafPlacementsSet || leafPlacementsSet.size === 0) return [];
+    const subset: Placement[] = [];
+    for (const pid of leafPlacementsSet) {
+      const p = placements.get(pid);
+      if (p) subset.push(p);
+    }
+    return getLeafDeskAppearances({ leafId, placements: subset, desksById: desks, foliosById: folios });
+  }, [leafId, leafPlacementsSet, placements, desks, folios]);
 
-  const unlinkedMentions = useMemo(
-    () => (leaf ? findUnlinkedMentions(leaf, leaves.values()) : []),
-    [leaf, leaves]
-  );
+  if (!leaf) return null;
 
-  if (!leafId || !leaf) return null;
-
-  const incoming = graph.incoming.get(leaf.id) ?? [];
-  const incomingTransclusions = graph.incomingTransclusions.get(leaf.id) ?? [];
-  const outgoing = graph.outgoing.get(leaf.id) ?? [];
-  const mergedTags = getMergedLeafTags(leaf);
+  const { incoming, incomingTransclusions, outgoing } = relationData.backlinks;
+  const { unlinkedMentions, mergedTags, portalTargetDeskId } = relationData;
   const source = leaf.sourceId ? sources.get(leaf.sourceId) : undefined;
   const activeDesk = activeDeskId ? desks.get(activeDeskId) : undefined;
-  const canEditProse = leaf.kind === 'note' && !extractSubDeskTargetId(leaf);
+  const canEditProse = leaf.kind === 'note' && !portalTargetDeskId;
 
   const jumpToLeaf = (targetLeafId: string): void => {
     setInspectorLeafId(targetLeafId);
@@ -110,7 +122,6 @@ export function LeafInspectorDrawer() {
 
   const handlePlaceOnCurrentDesk = (): void => {
     if (!activeDeskId) return;
-    const portalTargetDeskId = extractSubDeskTargetId(leaf);
     if (portalTargetDeskId) {
       void embedExistingSubDeskPortal({ hostDeskId: activeDeskId, targetDeskId: portalTargetDeskId }).then((placed) => {
         if (placed) { openDesk(activeDeskId); selectSinglePlacement(placed.id); requestScrollToPlacement(placed.id); }

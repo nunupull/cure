@@ -1,15 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowUpRight, FilePlus2, Hash, Layers } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   computeSmartPlacementPosition,
-  extractSubDeskTargetId,
   extractWikiLinkSectionPreview,
-  getMergedLeafTags,
   resolveWikiLinkLeaf
 } from '@cure/core';
 import { useUiStore } from '../../store/uiStore';
+import { getSyncedVaultRelationIndex } from '../../store/vault/vaultRuntime';
 import { useVaultStore } from '../../store/vaultStore';
 import { embedExistingSubDeskPortal, getActiveDeskViewportAnchor } from './subDeskActions';
 
@@ -21,14 +20,11 @@ interface PeekTriggerState {
 const HOVER_INTENT_MS = 450;
 const CLOSE_GRACE_MS = 140;
 
+/**
+ * Outer listener shell holds zero `useVaultStore` subscriptions while `peek === null`,
+ * preventing card-edit and placement-drag state updates from waking the popover at rest.
+ */
 export function WikiLinkPeekPopover() {
-  const leaves = useVaultStore((s) => s.leaves);
-  const placements = useVaultStore((s) => s.placements);
-  const placementIdsByLeaf = useVaultStore((s) => s.placementIdsByLeaf);
-  const placementIdsByDesk = useVaultStore((s) => s.placementIdsByDesk);
-  const page = useUiStore((s) => s.page);
-  const activeDeskId = useUiStore((s) => s.activeDeskId);
-
   const [peek, setPeek] = useState<PeekTriggerState | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
@@ -123,12 +119,38 @@ export function WikiLinkPeekPopover() {
     };
   }, []);
 
-  const resolved = useMemo(() => (peek ? resolveWikiLinkLeaf(leaves.values(), peek.rawTarget) : null), [peek, leaves]);
-  if (!peek || !resolved) return null;
+  if (!peek) return null;
+  return <OpenWikiLinkPeekCard peek={peek} popoverRef={popoverRef} onDismiss={() => setPeek(null)} />;
+}
+
+function OpenWikiLinkPeekCard({
+  peek,
+  popoverRef,
+  onDismiss
+}: {
+  peek: PeekTriggerState;
+  popoverRef: RefObject<HTMLDivElement | null>;
+  onDismiss: () => void;
+}) {
+  const leaves = useVaultStore((s) => s.leaves);
+  const placements = useVaultStore((s) => s.placements);
+  const placementIdsByLeaf = useVaultStore((s) => s.placementIdsByLeaf);
+  const placementIdsByDesk = useVaultStore((s) => s.placementIdsByDesk);
+  const page = useUiStore((s) => s.page);
+  const activeDeskId = useUiStore((s) => s.activeDeskId);
+
+  const { resolved, tags, portalTarget } = useMemo(() => {
+    const rel = getSyncedVaultRelationIndex(leaves);
+    const hit = resolveWikiLinkLeaf(leaves.values(), peek.rawTarget, { relationIndex: rel });
+    return {
+      resolved: hit,
+      tags: hit.leaf ? rel.getLeafTags(hit.leaf).slice(0, 3) : [],
+      portalTarget: hit.leaf ? rel.getSubDeskTargetId(hit.leaf) : null
+    };
+  }, [peek.rawTarget, leaves]);
 
   const { leaf, parts, matchedHeading } = resolved;
   const preview = leaf ? extractWikiLinkSectionPreview(leaf, matchedHeading, 220) : '';
-  const tags = leaf ? getMergedLeafTags(leaf).slice(0, 3) : [];
   const boardCount = leaf ? (placementIdsByLeaf.get(leaf.id)?.size ?? 0) : 0;
   const canPlaceOnDesk = Boolean(leaf && page === 'desk' && activeDeskId);
 
@@ -148,11 +170,10 @@ export function WikiLinkPeekPopover() {
       .filter((p): p is NonNullable<typeof p> => Boolean(p));
     const anchor = getActiveDeskViewportAnchor(activeDeskId);
     const pos = computeSmartPlacementPosition({ existingPlacements, anchorX: anchor.x, anchorY: anchor.y });
-    const portalTarget = extractSubDeskTargetId(leaf);
     const placed = portalTarget
       ? await embedExistingSubDeskPortal({ hostDeskId: activeDeskId, targetDeskId: portalTarget, x: pos.x, y: pos.y })
       : vs.placeExistingLeafOnDesk(activeDeskId, leaf.id, pos.x, pos.y);
-    setPeek(null);
+    onDismiss();
     if (placed) {
       ui.selectSinglePlacement(placed.id);
       ui.requestScrollToPlacement(placed.id);
@@ -206,7 +227,7 @@ export function WikiLinkPeekPopover() {
               type="button"
               onClick={() => {
                 const raw = peek.rawTarget;
-                setPeek(null);
+                onDismiss();
                 void useVaultStore.getState().jumpToWikiLink(raw);
               }}
               className="cure-wash inline-flex flex-1 items-center justify-center gap-1 rounded-[4px] bg-[var(--accent-seal-soft)] px-2 py-1 font-medium text-[var(--accent-seal)]"
@@ -233,7 +254,7 @@ export function WikiLinkPeekPopover() {
             <button
               type="button"
               onClick={() => {
-                setPeek(null);
+                onDismiss();
                 const sectionStub = parts.section ? `### ${parts.section}\n\n` : '';
                 const created = useVaultStore.getState().createLeafOnDesk(activeDeskId, {
                   title: parts.title,

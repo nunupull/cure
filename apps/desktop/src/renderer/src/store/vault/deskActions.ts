@@ -21,6 +21,7 @@ import {
   addToIndexSet,
   effectiveFolioHeight,
   effectivePlacementHeight,
+  flushPendingMeasuredHeights,
   getDeskSpatialIndex,
   makeFieldOps,
   makeId,
@@ -318,20 +319,19 @@ export function createDeskActions(
         CURE_CONSTANTS.LEAF_MIN_HEIGHT,
         Math.min(CURE_CONSTANTS.LEAF_AUTO_MAX_HEIGHT, Math.ceil(rawHeight))
       );
-      if (Math.abs(prev.height - clamped) < 3) return;
-      const next: Placement = { ...prev, height: clamped };
-      set((cur) => {
-        const placements = new Map(cur.placements);
-        placements.set(id, next);
-        getDeskSpatialIndex(next.deskId).upsert('placement', id, {
-          x: next.x,
-          y: next.y,
-          width: next.width,
-          height: clamped
-        });
-        return { placements };
-      });
-      persist([{ placement: next }]);
+      if (Math.abs(prev.height - clamped) < 3 && !vaultRuntime.pendingMeasuredHeights.has(id)) {
+        return;
+      }
+      vaultRuntime.pendingMeasuredHeights.set(id, rawHeight);
+      if (typeof requestAnimationFrame === 'function') {
+        if (vaultRuntime.measuredHeightsRafId === null) {
+          vaultRuntime.measuredHeightsRafId = requestAnimationFrame(() => {
+            flushPendingMeasuredHeights(set, get);
+          });
+        }
+      } else {
+        flushPendingMeasuredHeights(set, get);
+      }
     },
 
     removePlacements: (ids, opts) => {

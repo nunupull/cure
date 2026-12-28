@@ -14,6 +14,7 @@ export * from './bibliography';
 export * from './diff';
 export * from './yjsAcademicCodec';
 export * from './graph';
+export * from './relationIndex';
 export * from './annotations';
 export * from './pdf-selection';
 export * from './mindmap';
