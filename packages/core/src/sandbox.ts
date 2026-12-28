@@ -141,7 +141,7 @@ export function buildWidgetSrcDoc(params: {
       border-radius: 6px;
       padding: 8px 10px;
       font-size: 12px;
-      font-family: ui-monospace, monospace;
+      font-family: ui-monospace, 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei UI', monospace;
       white-space: pre-wrap;
     }
   </style>

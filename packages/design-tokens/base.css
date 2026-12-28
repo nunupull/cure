@@ -12,7 +12,24 @@
     line-height: 1.5;
     text-autospace: normal;
     line-break: strict;
+    hanging-punctuation: first allow-end;
     overflow: hidden;
+  }
+
+  /* Orphan control: no single-glyph last lines in headings, cards or descriptions */
+  h1,
+  h2,
+  h3,
+  h4,
+  [role='heading'] {
+    text-wrap: balance;
+  }
+
+  p,
+  li,
+  blockquote,
+  figcaption {
+    text-wrap: pretty;
   }
 
   *,
@@ -101,6 +118,34 @@
 
   .cure-tabular {
     font-variant-numeric: tabular-nums;
+  }
+
+  /* Inner-track functional micro-primitives: optical state dot and mono protocol nameplate */
+  .ui-telemetry-dot {
+    display: inline-block;
+    flex-shrink: 0;
+    width: 6px;
+    height: 6px;
+    border-radius: var(--radius-pill);
+    background: var(--ui-dot-color, var(--sem-success));
+    box-shadow: 0 0 0 2px color-mix(in oklch, var(--ui-dot-color, var(--sem-success)) 22%, transparent);
+    vertical-align: middle;
+  }
+
+  .ui-protocol-badge {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    height: 20px;
+    padding: 0 6px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-secondary);
+    border-radius: var(--radius-xs);
+    border: 1px solid color-mix(in oklch, currentColor 22%, transparent);
+    background: transparent;
   }
 
   /* Focus mode: gently quiet surrounding chrome while typing */

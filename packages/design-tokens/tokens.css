@@ -1,6 +1,10 @@
-/* Cure Design Tokens — Original "宣纸与松烟" (Xuan Paper & Pine Soot)
- * Every color is authored in perceptually uniform OKLCH, verified 100% inside sRGB gamut,
- * and checked for WCAG 2.1 AA+ / AAA contrast via `npm run verify --workspace=@cure/design-tokens`.
+/* Cure Design Tokens (v0.8.0)
+ * Four paper and ink stocks (xuan default, linen, porcelain, travertine), each in light and dark.
+ * Every solid color is authored in OKLCH, verified inside sRGB, WCAG 2.1 AA+/AAA and APCA-W3 via
+ * `npm run verify --workspace=@cure/design-tokens`.
+ *
+ * Switching: `data-theme="light|dark"` (polarity) x `data-paper="xuan|linen|porcelain|travertine"` (stock),
+ * `data-reading-voice="sans|serif|mixed"` and `data-reading-scale="compact|standard|relaxed"`.
  */
 
 @layer theme {
@@ -8,41 +12,38 @@
   [data-theme='light'] {
     color-scheme: light;
 
-    /* Five-step warm cotton/xuan paper elevation (h ~ 82–86, ultra-low chroma) */
+    /* xuan: warm cotton paper, pine-soot ink, vermilion seal */
     --surface-sunken: oklch(0.936 0.012 82);
     --surface-canvas: oklch(0.954 0.011 84);
     --surface-shell: oklch(0.971 0.008 84);
     --surface-paper: oklch(0.990 0.005 86);
     --surface-elevated: oklch(0.996 0.003 86);
-    --surface-overlay: oklch(0.994 0.004 86 / 0.88);
+    --surface-overlay: color-mix(in oklch, var(--surface-elevated) 88%, transparent);
     --surface-scrim: oklch(0.180 0.008 72 / 0.28);
 
-    /* Ink hierarchy (warm charcoal, h ~ 68–78) */
     --ink-primary: oklch(0.250 0.011 68);
-    --ink-secondary: oklch(0.415 0.012 72);
-    --ink-muted: oklch(0.525 0.010 76);
-    --ink-faint: oklch(0.650 0.008 78);
+    --ink-secondary: oklch(0.395 0.012 72);
+    --ink-muted: oklch(0.510 0.010 76);
+    --ink-faint: oklch(0.640 0.008 78);
     --ink-on-seal: oklch(0.990 0.005 86);
 
-    /* Restrained editorial accents: Seal Vermilion + Indigo */
     --accent-seal: oklch(0.490 0.162 26);
     --accent-seal-hover: oklch(0.435 0.158 26);
-    --accent-seal-soft: oklch(0.490 0.162 26 / 0.11);
-    --accent-seal-ring: oklch(0.490 0.162 26 / 0.22);
-
     --accent-indigo: oklch(0.460 0.102 248);
-    --accent-indigo-soft: oklch(0.460 0.102 248 / 0.12);
-    --accent-indigo-selection: oklch(0.460 0.102 248 / 0.19);
 
-    /* Semantics (all >= 5.2:1 on canvas and paper) */
     --sem-success: oklch(0.475 0.092 162);
-    --sem-success-soft: oklch(0.475 0.092 162 / 0.12);
     --sem-warning: oklch(0.505 0.098 72);
-    --sem-warning-soft: oklch(0.505 0.098 72 / 0.13);
     --sem-danger: oklch(0.485 0.172 20);
-    --sem-danger-soft: oklch(0.485 0.172 20 / 0.12);
 
-    /* Adaptive OKLCH alpha interaction & hairline layers */
+    /* Alpha companions follow the active stock automatically */
+    --accent-seal-soft: color-mix(in oklch, var(--accent-seal) 11%, transparent);
+    --accent-seal-ring: color-mix(in oklch, var(--accent-seal) 22%, transparent);
+    --accent-indigo-soft: color-mix(in oklch, var(--accent-indigo) 12%, transparent);
+    --accent-indigo-selection: color-mix(in oklch, var(--accent-indigo) 19%, transparent);
+    --sem-success-soft: color-mix(in oklch, var(--sem-success) 12%, transparent);
+    --sem-warning-soft: color-mix(in oklch, var(--sem-warning) 13%, transparent);
+    --sem-danger-soft: color-mix(in oklch, var(--sem-danger) 12%, transparent);
+
     --wash-subtle: color-mix(in oklch, var(--ink-primary) 3%, transparent);
     --wash-hover: color-mix(in oklch, var(--ink-primary) 5.5%, transparent);
     --wash-active: color-mix(in oklch, var(--ink-primary) 9.5%, transparent);
@@ -53,7 +54,7 @@
     --scrollbar-thumb-hover: color-mix(in oklch, var(--ink-primary) 26%, transparent);
     --elevated-inner-rim: transparent;
 
-    /* Six mineral/botanical leaf tints (equal L=0.938 -> CR 13.17–13.47:1 AAA) */
+    /* Six mineral leaf tints (equal L=0.938, CR >= 13.1:1 against ink) */
     --tint-ginkgo-bg: oklch(0.938 0.044 92);
     --tint-ginkgo-border: oklch(0.750 0.084 92);
     --tint-ginkgo-folio: oklch(0.915 0.036 92 / 0.44);
@@ -78,46 +79,45 @@
     --tint-walnut-border: oklch(0.750 0.057 60);
     --tint-walnut-folio: oklch(0.915 0.025 60 / 0.44);
 
-    /* Five mineral highlight hues */
     --hl-amber: oklch(0.84 0.125 90);
     --hl-rose: oklch(0.84 0.082 26);
     --hl-moss: oklch(0.84 0.098 156);
     --hl-lake: oklch(0.84 0.072 236);
     --hl-plum: oklch(0.84 0.092 308);
 
-    /* Elevation shadows */
+    /* Bezold-Brucke shadows: the shadow body is the stock's own deep ink, never a neutral black */
+    --shadow-base: color-mix(in oklch, var(--ink-primary) 55%, black);
     --shadow-leaf: 0 0 0 1px color-mix(in oklch, var(--ink-primary) 9%, transparent),
-      0 1px 2px oklch(0.20 0.01 72 / 0.06),
-      0 4px 12px oklch(0.20 0.01 72 / 0.04);
+      0 1px 2px color-mix(in oklch, var(--shadow-base) 6%, transparent),
+      0 4px 12px color-mix(in oklch, var(--shadow-base) 4%, transparent);
     --shadow-leaf-hover: 0 0 0 1px color-mix(in oklch, var(--ink-primary) 14%, transparent),
-      0 2px 6px oklch(0.20 0.01 72 / 0.08),
-      0 8px 20px oklch(0.20 0.01 72 / 0.06);
+      0 2px 6px color-mix(in oklch, var(--shadow-base) 8%, transparent),
+      0 8px 20px color-mix(in oklch, var(--shadow-base) 6%, transparent);
     --shadow-leaf-active: 0 0 0 1.5px var(--accent-seal),
       0 0 0 4px var(--accent-seal-ring),
-      0 8px 22px oklch(0.20 0.01 72 / 0.10);
+      0 8px 22px color-mix(in oklch, var(--shadow-base) 10%, transparent);
     --shadow-float: 0 0 0 1px color-mix(in oklch, var(--ink-primary) 10%, transparent),
-      0 6px 20px oklch(0.20 0.01 72 / 0.12),
-      0 1px 3px oklch(0.20 0.01 72 / 0.08);
+      0 6px 20px color-mix(in oklch, var(--shadow-base) 12%, transparent),
+      0 1px 3px color-mix(in oklch, var(--shadow-base) 8%, transparent);
     --shadow-modal: 0 0 0 1px color-mix(in oklch, var(--ink-primary) 11%, transparent),
-      0 20px 52px oklch(0.18 0.01 72 / 0.22),
-      0 4px 14px oklch(0.18 0.01 72 / 0.10);
+      0 20px 52px color-mix(in oklch, var(--shadow-base) 22%, transparent),
+      0 4px 14px color-mix(in oklch, var(--shadow-base) 10%, transparent);
 
-    /* Shared geometry & layout */
-    --radius-xs: 3px;
-    --radius-sm: 6px;
-    --radius-md: 10px;
-    --radius-lg: 14px;
+    /* Concentric radius ladder on a 4px grid: R_outer = R_inner + padding */
+    --radius-xs: 4px;
+    --radius-sm: 8px;
+    --radius-md: 12px;
+    --radius-lg: 16px;
+    --radius-xl: 20px;
     --radius-pill: 9999px;
 
     --scrollbar-size: 11px;
     --sidebar-default: 240px;
     --topbar-height: 44px;
-    --manuscript-width: 680px;
     --marginalia-width: 248px;
     --leaf-default-width: 300px;
     --leaf-auto-max-height: 640px;
 
-    /* Motion */
     --ease-out-silk: cubic-bezier(0.22, 1, 0.36, 1);
     --ease-out-pop: cubic-bezier(0.32, 1.38, 0.62, 1);
     --dur-fast: 140ms;
@@ -125,16 +125,18 @@
     --dur-panel: 260ms;
     --dur-camera: 420ms;
 
-    /* Two-voice typography (CJK first-class) */
+    /* Three voices (CJK first-class) */
     --font-ui: 'IBM Plex Sans Variable', 'IBM Plex Sans', 'PingFang SC', 'Hiragino Sans GB',
       'Microsoft YaHei UI', 'Noto Sans CJK SC', system-ui, sans-serif;
     --font-serif: 'Newsreader Variable', 'Newsreader', 'Songti SC', 'Noto Serif CJK SC',
       'Source Han Serif SC', 'STSong', Georgia, serif;
+    --font-mixed: 'Newsreader Variable', 'Newsreader', 'PingFang SC', 'Hiragino Sans GB',
+      'Microsoft YaHei UI', 'Noto Sans CJK SC', system-ui, sans-serif;
     --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', 'Cascadia Mono', 'SF Mono',
       Menlo, Consolas, 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei UI', monospace;
     --font-reading: var(--font-ui);
+    --font-heading: var(--font-ui);
 
-    /* Z-index layers */
     --z-canvas: 0;
     --z-rail: 20;
     --z-chrome: 30;
@@ -147,38 +149,35 @@
   [data-theme='dark'] {
     color-scheme: dark;
 
-    /* Warm pine-soot base (h=72) lifting toward cool-neutral inkstone slate (h=255) */
     --surface-sunken: oklch(0.162 0.005 72);
     --surface-canvas: oklch(0.190 0.006 72);
     --surface-shell: oklch(0.222 0.005 72);
     --surface-paper: oklch(0.256 0.007 255);
     --surface-elevated: oklch(0.308 0.009 255);
-    --surface-overlay: oklch(0.285 0.008 255 / 0.88);
+    --surface-overlay: color-mix(in oklch, var(--surface-elevated) 88%, transparent);
     --surface-scrim: oklch(0.080 0.004 72 / 0.62);
 
-    /* Moon-white & ash ink hierarchy */
-    --ink-primary: oklch(0.915 0.009 85);
-    --ink-secondary: oklch(0.765 0.009 84);
-    --ink-muted: oklch(0.670 0.008 82);
-    --ink-faint: oklch(0.515 0.007 80);
-    --ink-on-seal: oklch(0.162 0.005 72);
+    --ink-primary: oklch(0.925 0.009 85);
+    --ink-secondary: oklch(0.858 0.009 84);
+    --ink-muted: oklch(0.748 0.008 82);
+    --ink-faint: oklch(0.575 0.007 80);
+    --ink-on-seal: oklch(0.145 0.005 72);
 
-    /* Warm vermilion & celadon-indigo */
-    --accent-seal: oklch(0.710 0.140 28);
-    --accent-seal-hover: oklch(0.760 0.130 28);
-    --accent-seal-soft: oklch(0.710 0.140 28 / 0.16);
-    --accent-seal-ring: oklch(0.710 0.140 28 / 0.28);
+    --accent-seal: oklch(0.762 0.130 30);
+    --accent-seal-hover: oklch(0.800 0.110 30);
+    --accent-indigo: oklch(0.760 0.092 240);
 
-    --accent-indigo: oklch(0.745 0.095 240);
-    --accent-indigo-soft: oklch(0.745 0.095 240 / 0.16);
-    --accent-indigo-selection: oklch(0.745 0.095 240 / 0.26);
+    --sem-success: oklch(0.758 0.092 162);
+    --sem-warning: oklch(0.785 0.105 78);
+    --sem-danger: oklch(0.755 0.136 24);
 
-    --sem-success: oklch(0.745 0.092 162);
-    --sem-success-soft: oklch(0.745 0.092 162 / 0.16);
-    --sem-warning: oklch(0.775 0.105 78);
-    --sem-warning-soft: oklch(0.775 0.105 78 / 0.16);
-    --sem-danger: oklch(0.720 0.148 22);
-    --sem-danger-soft: oklch(0.720 0.148 22 / 0.16);
+    --accent-seal-soft: color-mix(in oklch, var(--accent-seal) 16%, transparent);
+    --accent-seal-ring: color-mix(in oklch, var(--accent-seal) 28%, transparent);
+    --accent-indigo-soft: color-mix(in oklch, var(--accent-indigo) 16%, transparent);
+    --accent-indigo-selection: color-mix(in oklch, var(--accent-indigo) 26%, transparent);
+    --sem-success-soft: color-mix(in oklch, var(--sem-success) 16%, transparent);
+    --sem-warning-soft: color-mix(in oklch, var(--sem-warning) 16%, transparent);
+    --sem-danger-soft: color-mix(in oklch, var(--sem-danger) 16%, transparent);
 
     --wash-subtle: color-mix(in oklch, var(--ink-primary) 3.5%, transparent);
     --wash-hover: color-mix(in oklch, var(--ink-primary) 6.5%, transparent);
@@ -188,9 +187,8 @@
     --grid-dot: color-mix(in oklch, var(--ink-primary) 18%, transparent);
     --scrollbar-thumb: color-mix(in oklch, var(--ink-primary) 16%, transparent);
     --scrollbar-thumb-hover: color-mix(in oklch, var(--ink-primary) 28%, transparent);
-    --elevated-inner-rim: oklch(0.45 0.008 255 / 0.35);
+    --elevated-inner-rim: color-mix(in oklch, var(--ink-primary) 14%, transparent);
 
-    /* Dark mineral tints (equal L=0.280 -> CR 11.24–11.55:1 AAA) */
     --tint-ginkgo-bg: oklch(0.280 0.028 92);
     --tint-ginkgo-border: oklch(0.500 0.056 92);
     --tint-ginkgo-folio: oklch(0.255 0.022 92 / 0.48);
@@ -221,27 +219,204 @@
     --hl-lake: oklch(0.74 0.115 236);
     --hl-plum: oklch(0.74 0.125 308);
 
+    /* Dark surfaces separate by a 1px top rim rather than by muddy black blur */
+    --shadow-base: color-mix(in oklch, var(--surface-sunken) 40%, black);
     --shadow-leaf: 0 0 0 1px color-mix(in oklch, var(--ink-primary) 10%, transparent),
-      inset 0 1px 0 oklch(0.60 0.008 255 / 0.08),
-      0 2px 6px oklch(0.06 0.004 72 / 0.35);
+      inset 0 1px 0 color-mix(in oklch, var(--ink-primary) 8%, transparent),
+      0 2px 6px color-mix(in oklch, var(--shadow-base) 70%, transparent);
     --shadow-leaf-hover: 0 0 0 1px color-mix(in oklch, var(--ink-primary) 16%, transparent),
-      inset 0 1px 0 oklch(0.60 0.008 255 / 0.12),
-      0 6px 18px oklch(0.06 0.004 72 / 0.45);
+      inset 0 1px 0 color-mix(in oklch, var(--ink-primary) 12%, transparent),
+      0 6px 18px color-mix(in oklch, var(--shadow-base) 80%, transparent);
     --shadow-leaf-active: 0 0 0 1.5px var(--accent-seal),
       0 0 0 4px var(--accent-seal-ring),
-      0 10px 26px oklch(0.05 0.004 72 / 0.55);
-    --shadow-float: 0 0 0 1px oklch(0.06 0.004 72 / 0.65),
-      0 10px 28px oklch(0.05 0.004 72 / 0.55);
-    --shadow-modal: 0 0 0 1px oklch(0.06 0.004 72 / 0.72),
-      0 24px 60px oklch(0.04 0.004 72 / 0.68);
+      0 10px 26px color-mix(in oklch, var(--shadow-base) 85%, transparent);
+    --shadow-float: 0 0 0 1px color-mix(in oklch, var(--shadow-base) 90%, transparent),
+      0 10px 28px color-mix(in oklch, var(--shadow-base) 80%, transparent);
+    --shadow-modal: 0 0 0 1px color-mix(in oklch, var(--shadow-base) 95%, transparent),
+      0 24px 60px color-mix(in oklch, var(--shadow-base) 88%, transparent);
   }
 
-  [data-reading-voice='serif'] {
-    --font-reading: var(--font-serif);
+  /* ---------------------------------------------------------------------------------------
+   * Paper stocks. Each block overrides only the solid surface / ink / accent / semantic tokens;
+   * alpha companions, tints, highlights and shadows inherit and re-derive automatically.
+   * The compound selector outranks the polarity selector above.
+   * ------------------------------------------------------------------------------------- */
+
+  /* linen: botanical linen putty, deep pine emerald */
+  :root[data-paper='linen']:not([data-theme='dark']),
+  [data-paper='linen'][data-theme='light'] {
+    --surface-sunken: oklch(0.924 0.015 118);
+    --surface-canvas: oklch(0.944 0.013 120);
+    --surface-shell: oklch(0.964 0.010 122);
+    --surface-paper: oklch(0.985 0.007 124);
+    --surface-elevated: oklch(0.994 0.004 124);
+    --ink-primary: oklch(0.235 0.026 144);
+    --ink-secondary: oklch(0.382 0.022 142);
+    --ink-muted: oklch(0.495 0.018 140);
+    --ink-faint: oklch(0.625 0.014 138);
+    --ink-on-seal: oklch(0.985 0.007 124);
+    --accent-seal: oklch(0.455 0.104 152);
+    --accent-seal-hover: oklch(0.405 0.098 152);
+    --accent-indigo: oklch(0.455 0.082 226);
+    --sem-success: oklch(0.470 0.096 156);
+    --sem-warning: oklch(0.495 0.098 76);
+    --sem-danger: oklch(0.480 0.165 22);
+  }
+
+  [data-paper='linen'][data-theme='dark'] {
+    --surface-sunken: oklch(0.158 0.012 146);
+    --surface-canvas: oklch(0.186 0.014 146);
+    --surface-shell: oklch(0.218 0.013 146);
+    --surface-paper: oklch(0.252 0.013 148);
+    --surface-elevated: oklch(0.304 0.015 148);
+    --ink-primary: oklch(0.926 0.014 126);
+    --ink-secondary: oklch(0.858 0.013 128);
+    --ink-muted: oklch(0.748 0.011 130);
+    --ink-faint: oklch(0.575 0.010 134);
+    --ink-on-seal: oklch(0.145 0.012 146);
+    --accent-seal: oklch(0.772 0.128 144);
+    --accent-seal-hover: oklch(0.815 0.120 144);
+    --accent-indigo: oklch(0.760 0.084 216);
+    --sem-success: oklch(0.762 0.100 154);
+    --sem-warning: oklch(0.785 0.105 80);
+    --sem-danger: oklch(0.755 0.136 24);
+  }
+
+  /* porcelain: daylight titanium porcelain, fjord sapphire */
+  :root[data-paper='porcelain']:not([data-theme='dark']),
+  [data-paper='porcelain'][data-theme='light'] {
+    --surface-sunken: oklch(0.934 0.010 248);
+    --surface-canvas: oklch(0.955 0.008 248);
+    --surface-shell: oklch(0.972 0.005 248);
+    --surface-paper: oklch(0.992 0.002 248);
+    --surface-elevated: oklch(0.996 0.001 248);
+    --ink-primary: oklch(0.215 0.022 254);
+    --ink-secondary: oklch(0.382 0.020 252);
+    --ink-muted: oklch(0.500 0.018 250);
+    --ink-faint: oklch(0.630 0.014 250);
+    --ink-on-seal: oklch(0.992 0.002 248);
+    --accent-seal: oklch(0.475 0.112 244);
+    --accent-seal-hover: oklch(0.425 0.098 244);
+    --accent-indigo: oklch(0.465 0.120 272);
+    --sem-success: oklch(0.475 0.094 162);
+    --sem-warning: oklch(0.500 0.098 74);
+    --sem-danger: oklch(0.485 0.170 20);
+  }
+
+  [data-paper='porcelain'][data-theme='dark'] {
+    --surface-sunken: oklch(0.156 0.012 256);
+    --surface-canvas: oklch(0.184 0.014 256);
+    --surface-shell: oklch(0.216 0.014 256);
+    --surface-paper: oklch(0.250 0.015 256);
+    --surface-elevated: oklch(0.302 0.017 256);
+    --ink-primary: oklch(0.928 0.008 244);
+    --ink-secondary: oklch(0.858 0.010 246);
+    --ink-muted: oklch(0.748 0.011 248);
+    --ink-faint: oklch(0.575 0.010 250);
+    --ink-on-seal: oklch(0.145 0.012 256);
+    --accent-seal: oklch(0.758 0.112 236);
+    --accent-seal-hover: oklch(0.800 0.105 236);
+    --accent-indigo: oklch(0.762 0.098 270);
+    --sem-success: oklch(0.758 0.094 162);
+    --sem-warning: oklch(0.785 0.105 78);
+    --sem-danger: oklch(0.755 0.136 24);
+  }
+
+  /* travertine: Venetian travertine plaster, ultramarine and terracotta */
+  :root[data-paper='travertine']:not([data-theme='dark']),
+  [data-paper='travertine'][data-theme='light'] {
+    --surface-sunken: oklch(0.908 0.019 76);
+    --surface-canvas: oklch(0.930 0.017 78);
+    --surface-shell: oklch(0.952 0.013 80);
+    --surface-paper: oklch(0.976 0.010 82);
+    --surface-elevated: oklch(0.988 0.007 82);
+    --ink-primary: oklch(0.228 0.016 62);
+    --ink-secondary: oklch(0.376 0.016 64);
+    --ink-muted: oklch(0.484 0.015 66);
+    --ink-faint: oklch(0.612 0.012 70);
+    --ink-on-seal: oklch(0.988 0.007 82);
+    --accent-seal: oklch(0.468 0.148 30);
+    --accent-seal-hover: oklch(0.416 0.142 30);
+    --accent-indigo: oklch(0.388 0.128 264);
+    --sem-success: oklch(0.460 0.092 160);
+    --sem-warning: oklch(0.485 0.098 72);
+    --sem-danger: oklch(0.470 0.168 20);
+  }
+
+  [data-paper='travertine'][data-theme='dark'] {
+    --surface-sunken: oklch(0.158 0.010 262);
+    --surface-canvas: oklch(0.186 0.014 262);
+    --surface-shell: oklch(0.218 0.014 262);
+    --surface-paper: oklch(0.254 0.012 260);
+    --surface-elevated: oklch(0.306 0.013 260);
+    --ink-primary: oklch(0.928 0.013 82);
+    --ink-secondary: oklch(0.858 0.012 80);
+    --ink-muted: oklch(0.748 0.010 78);
+    --ink-faint: oklch(0.575 0.009 76);
+    --ink-on-seal: oklch(0.145 0.010 262);
+    --accent-seal: oklch(0.766 0.128 34);
+    --accent-seal-hover: oklch(0.805 0.110 34);
+    --accent-indigo: oklch(0.762 0.096 258);
+    --sem-success: oklch(0.758 0.092 162);
+    --sem-warning: oklch(0.785 0.105 78);
+    --sem-danger: oklch(0.755 0.136 24);
+  }
+
+  /* ---------------------------------------------------------------------------------------
+   * Reading voices and scales. Every derived size is floored at 12px so nested em multiples
+   * (code in an aside, table in a blockquote) can never fall below the legibility floor.
+   * ------------------------------------------------------------------------------------- */
+
+  :root {
+    --type-manuscript: 16px;
+    --leading-manuscript: 1.78;
+    --type-card: 14px;
+    --leading-card: 1.62;
+    --type-aside: 13px;
+    --leading-aside: 1.6;
+    --measure: calc(var(--type-manuscript) * 40);
+
+    --type-code: max(12px, 0.875em);
+    --type-pre: max(12px, 0.86em);
+    --type-table: max(12px, 0.92em);
+    --type-quote: max(12px, 0.94em);
+    --type-chip: max(12px, 0.88em);
+  }
+
+  [data-reading-scale='compact'] {
+    --type-manuscript: 15px;
+    --leading-manuscript: 1.72;
+    --type-card: 13.5px;
+    --type-aside: 12.5px;
+  }
+
+  [data-reading-scale='standard'] {
+    --type-manuscript: 16px;
+    --leading-manuscript: 1.78;
+    --type-card: 14px;
+    --type-aside: 13px;
+  }
+
+  [data-reading-scale='relaxed'] {
+    --type-manuscript: 17.5px;
+    --leading-manuscript: 1.82;
+    --type-card: 15px;
+    --type-aside: 14px;
   }
 
   [data-reading-voice='sans'] {
     --font-reading: var(--font-ui);
+    --font-heading: var(--font-ui);
+  }
+
+  [data-reading-voice='serif'] {
+    --font-reading: var(--font-serif);
+    --font-heading: var(--font-serif);
+  }
+
+  [data-reading-voice='mixed'] {
+    --font-reading: var(--font-mixed);
+    --font-heading: var(--font-serif);
   }
 
   @media (prefers-reduced-motion: reduce) {

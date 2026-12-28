@@ -386,17 +386,62 @@ export interface MarginaliaBoxInput {
   height: number;
 }
 
+export interface MarginaliaLayoutOptions {
+  /** Hard bottom edge of the gutter (article height). When the pushed-down stack exceeds it, notes are pulled back up. */
+  bottomLimit?: number;
+}
+
+export interface MarginaliaLayoutResult {
+  items: Array<{ id: string; top: number }>;
+  /** Bottom edge of the last solved note; use as the gutter `min-height`. */
+  bottom: number;
+}
+
+/**
+ * Two-pass Tufte marginalia solver.
+ * Pass 1 pushes colliding notes down from their anchors; pass 2 (only with `bottomLimit`) pulls the stack
+ * back up from the bottom edge so late notes never overflow past the article. When the notes cannot fit
+ * at all, the forward result is kept (no note ever overlaps another and none leaves the top edge).
+ */
+export function solveMarginaliaLayoutDetailed(
+  boxes: readonly MarginaliaBoxInput[],
+  gap: number = CURE_CONSTANTS.MARGINALIA_GAP_PX,
+  opts: MarginaliaLayoutOptions = {}
+): MarginaliaLayoutResult {
+  const sorted = [...boxes].sort((a, b) => a.anchorTop - b.anchorTop || a.id.localeCompare(b.id));
+  const heights = sorted.map((b) => Math.max(0, b.height));
+  const tops: number[] = [];
+  let cursorBottom = 0;
+  for (let i = 0; i < sorted.length; i++) {
+    const top = Math.max(sorted[i]!.anchorTop, cursorBottom);
+    tops.push(top);
+    cursorBottom = top + heights[i]! + gap;
+  }
+
+  const limit = opts.bottomLimit;
+  if (limit !== undefined && Number.isFinite(limit) && sorted.length > 0) {
+    const lastBottom = tops[tops.length - 1]! + heights[heights.length - 1]!;
+    if (lastBottom > limit) {
+      const pulled = [...tops];
+      for (let i = sorted.length - 1; i >= 0; i--) {
+        const maxTop = i === sorted.length - 1 ? limit - heights[i]! : pulled[i + 1]! - gap - heights[i]!;
+        pulled[i] = Math.min(pulled[i]!, maxTop);
+      }
+      if (pulled[0]! >= 0) {
+        for (let i = 0; i < tops.length; i++) tops[i] = pulled[i]!;
+      }
+    }
+  }
+
+  const items = sorted.map((b, i) => ({ id: b.id, top: tops[i]! }));
+  const bottom = sorted.length > 0 ? tops[tops.length - 1]! + heights[heights.length - 1]! : 0;
+  return { items, bottom };
+}
+
 export function solveMarginaliaLayout(
   boxes: readonly MarginaliaBoxInput[],
-  gap = CURE_CONSTANTS.MARGINALIA_GAP_PX
+  gap = CURE_CONSTANTS.MARGINALIA_GAP_PX,
+  opts: MarginaliaLayoutOptions = {}
 ): Array<{ id: string; top: number }> {
-  const sorted = [...boxes].sort((a, b) => a.anchorTop - b.anchorTop || a.id.localeCompare(b.id));
-  const out: Array<{ id: string; top: number }> = [];
-  let cursorBottom = 0;
-  for (const box of sorted) {
-    const top = Math.max(box.anchorTop, cursorBottom);
-    out.push({ id: box.id, top });
-    cursorBottom = top + Math.max(0, box.height) + gap;
-  }
-  return out;
+  return solveMarginaliaLayoutDetailed(boxes, gap, opts).items;
 }
