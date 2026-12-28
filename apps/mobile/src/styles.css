@@ -218,6 +218,20 @@ body,
   cursor: pointer;
 }
 
+.cure-mobile-prose .cure-citation-chip {
+  display: inline-block;
+  font-family: var(--font-ui);
+  font-size: max(12px, 0.88em);
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--accent-indigo);
+  background-color: var(--accent-indigo-soft);
+  border-radius: 999px;
+  padding: 1px 8px;
+  margin: 0 1px;
+  cursor: pointer;
+}
+
 .cure-mobile-prose img {
   max-width: 100%;
   border-radius: 10px;

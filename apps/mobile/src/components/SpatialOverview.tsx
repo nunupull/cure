@@ -2,12 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { useGesture } from '@use-gesture/react';
 import {
-  collapsedFolioWidth,
-  routeThread,
-  type Folio,
-  type Leaf,
-  type Placement,
-  type Thread
+  collapsedFolioWidth, estimateThreadLabelWidth, routeThread,
+  type Folio, type Leaf, type Placement, type Thread
 } from '@cure/core';
 import { Layers, Move, Sparkles } from 'lucide-react';
 import { haptic } from '../utils/haptic';
@@ -64,39 +60,20 @@ export function SpatialOverview({
     [placements, collapsedFoliosById]
   );
 
-  // Compute world bounds so the spatial board fits cleanly on mobile screen
   const bounds = useMemo(() => {
     const rects = [
-      ...folios.map((f) => ({
-        x: f.x,
-        y: f.y,
-        w: collapsedFolioWidth(f),
-        h: f.isCollapsed ? 68 : f.height
-      })),
-      ...visiblePlacements.map((p) => ({
-        x: p.x,
-        y: p.y,
-        w: p.width,
-        h: p.height > 0 ? p.height : 220
-      }))
+      ...folios.map((f) => ({ x: f.x, y: f.y, w: collapsedFolioWidth(f), h: f.isCollapsed ? 68 : f.height })),
+      ...visiblePlacements.map((p) => ({ x: p.x, y: p.y, w: p.width, h: p.height > 0 ? p.height : 220 }))
     ];
     if (rects.length === 0) return { minX: 0, minY: 0, width: 1000, height: 700 };
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (const r of rects) {
       if (r.x < minX) minX = r.x;
       if (r.y < minY) minY = r.y;
       if (r.x + r.w > maxX) maxX = r.x + r.w;
       if (r.y + r.h > maxY) maxY = r.y + r.h;
     }
-    return {
-      minX: minX - 48,
-      minY: minY - 48,
-      width: Math.max(480, maxX - minX + 96),
-      height: Math.max(420, maxY - minY + 96)
-    };
+    return { minX: minX - 48, minY: minY - 48, width: Math.max(480, maxX - minX + 96), height: Math.max(420, maxY - minY + 96) };
   }, [folios, visiblePlacements]);
 
   const initialScale = useMemo(() => {
@@ -177,9 +154,14 @@ export function SpatialOverview({
         const a = resolveEndpointRect(t.fromType, t.fromId);
         const b = resolveEndpointRect(t.toType, t.toId);
         if (!a || !b || a.key === b.key) return null;
+        const worldControlPoints = (t.controlPoints ?? []).map((cp) => ({
+          ...cp,
+          x: cp.x - bounds.minX,
+          y: cp.y - bounds.minY
+        }));
         return {
           thread: t,
-          routed: routeThread(a.rect, b.rect, t.fromSide, t.toSide, t.routeStyle)
+          routed: routeThread(a.rect, b.rect, t.fromSide, t.toSide, t.routeStyle, worldControlPoints)
         };
       })
       .filter((x): x is NonNullable<typeof x> => Boolean(x));
@@ -410,6 +392,34 @@ export function SpatialOverview({
                     transform={`translate(${routed.end.x}, ${routed.end.y}) rotate(${routed.endAngleDeg})`}
                   />
                 )}
+                {thread.label.trim() && thread.label.trim() !== '旁注' && (() => {
+                  const lbl = thread.label.trim();
+                  const pillW = estimateThreadLabelWidth(lbl) + 12;
+                  return (
+                    <g transform={`translate(${routed.labelPoint.x}, ${routed.labelPoint.y})`}>
+                      <rect
+                        x={-pillW / 2}
+                        y={-13}
+                        width={pillW}
+                        height={26}
+                        rx={13}
+                        fill="var(--surface-paper)"
+                        stroke={color}
+                        strokeWidth={2}
+                      />
+                      <text
+                        x={0}
+                        y={5}
+                        textAnchor="middle"
+                        fontSize={13}
+                        fontWeight={600}
+                        fill="var(--ink-primary)"
+                      >
+                        {lbl}
+                      </text>
+                    </g>
+                  );
+                })()}
               </g>
             );
           })}

@@ -38,7 +38,13 @@ export type BackButtonClosableState = Pick<
   Partial<
     Pick<
       MobileState,
-      'historyLeafId' | 'setHistoryLeafId' | 'deskTrailIds' | 'activeDeskId' | 'navigateBreadcrumbDesk'
+      | 'historyLeafId'
+      | 'setHistoryLeafId'
+      | 'readingSourceTarget'
+      | 'closeDocumentReader'
+      | 'deskTrailIds'
+      | 'activeDeskId'
+      | 'navigateBreadcrumbDesk'
     >
   >;
 
@@ -64,8 +70,9 @@ export function popTopMobileOverlay(state: BackButtonClosableState): boolean {
     state.setEditingLeafId(null);
     return true;
   }
-  if (state.readingLeafId !== null) {
-    state.setReadingLeafId(null);
+  if (state.readingLeafId !== null || state.readingSourceTarget) {
+    if (state.closeDocumentReader) state.closeDocumentReader();
+    else state.setReadingLeafId(null);
     return true;
   }
   if (state.syncSettingsOpen) {

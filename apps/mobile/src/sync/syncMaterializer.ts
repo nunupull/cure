@@ -19,6 +19,7 @@ import {
   bytesToBase64,
   type SequencedOp
 } from '@cure/sync-protocol';
+import { normalizeMobileSource } from '../store/mobileTransport';
 import { offlineVaultCache, type CachedVaultRecord } from './offlineVaultCache';
 import {
   buildBase64YjsUpdateFromMarkdown,
@@ -93,7 +94,9 @@ export function materializeSyncOps(
   const placements = toRecordMap(base.placements);
   const threads = toRecordMap(base.threads);
   const leaves = toRecordMap(base.leaves);
-  const sources = toRecordMap(base.sources);
+  const sources = new Map(
+    (base.sources ?? []).map((s) => [s.id, normalizeMobileSource(s)])
+  );
   const annotations = toRecordMap(base.annotations);
   const blobs = toRecordMap(base.blobs);
 
@@ -261,19 +264,13 @@ export function materializeSyncOps(
         delete staged[stageKey];
       }
     } else if (op.entityType === 'source') {
-      const cur = sources.get(op.entityId) ?? {
-        id: op.entityId,
-        kind: 'pdf',
-        title: '未命名文献',
-        url: null,
-        blobId: null,
-        excerpt: '',
-        pageCount: 0,
-        author: '',
-        siteName: ''
-      };
-      Object.assign(cur, bag);
-      sources.set(op.entityId, cur);
+      const prev = sources.get(op.entityId);
+      const merged = normalizeMobileSource({
+        ...(prev ?? { id: op.entityId, createdAt: now, updatedAt: now }),
+        ...bag,
+        id: op.entityId
+      });
+      sources.set(op.entityId, merged);
       delete staged[stageKey];
     } else if (op.entityType === 'annotation') {
       const existing = annotations.get(op.entityId);

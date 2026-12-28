@@ -3,7 +3,9 @@ import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import { BookOpen, ExternalLink, FileText, Film, Music, Paperclip } from 'lucide-react';
 import {
+  buildSourceBibliographyIndex,
   expandMarkdownTransclusions,
+  extractInlineCitations,
   extractSubDeskTargetId,
   formatFileSize,
   parseLeafAssetData,
@@ -21,6 +23,7 @@ import {
   subscribeKatexReady
 } from '../utils/lazyKatex';
 import { useOfflineBlobUrl } from '../utils/useOfflineBlobUrl';
+import { MobileAudioPlayer } from './MobileAudioPlayer';
 import { MobileSubDeskCard } from './MobileSubDeskCard';
 
 const CALLOUT_LABELS: Record<string, string> = {
@@ -30,6 +33,29 @@ const CALLOUT_LABELS: Record<string, string> = {
   warning: '注意',
   caution: '警示'
 };
+
+function replaceCitationsWithChips(md: string): string {
+  if (!md.includes('@')) return md;
+  const clusters = extractInlineCitations(md);
+  if (clusters.length === 0) return md;
+  let out = md;
+  for (let i = clusters.length - 1; i >= 0; i--) {
+    const cl = clusters[i]!;
+    const chips = cl.items
+      .map((it) => {
+        const pageMatch = /(?:p\.?|pp\.?|页|第)\s*(\d+)/i.exec(it.locator ?? '') ?? /^(\d+)$/.exec(it.locator ?? '');
+        const pageAttr = pageMatch ? ` data-cite-page="${pageMatch[1]}"` : '';
+        const escKey = it.citekey.replaceAll('"', '&quot;').replaceAll('<', '&lt;');
+        const label = `@${it.citekey}${it.locator ? `, ${it.locator}` : ''}`
+          .replaceAll('<', '&lt;')
+          .replaceAll('>', '&gt;');
+        return `<span class="cure-citation-chip" data-citekey="${escKey}"${pageAttr}>${label}</span>`;
+      })
+      .join(' ');
+    out = `${out.slice(0, cl.index)}${chips}${out.slice(cl.index + cl.length)}`;
+  }
+  return out;
+}
 
 const EMPTY_LEAVES: Leaf[] = [];
 
@@ -54,7 +80,8 @@ export function renderMobileMarkdownHtml(
   );
   const withMath = replaceMathWithKatexHtml(withInlineBlobs, katexMod);
   const withMark = withMath.replace(/==([^=\n]+)==/g, '<mark>$1</mark>');
-  const withWiki = withMark.replace(
+  const withCitations = replaceCitationsWithChips(withMark);
+  const withWiki = withCitations.replace(
     /\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]/g,
     (_m, target: string, alias?: string) => {
       const cleanTarget = target.trim();
@@ -90,6 +117,8 @@ export function renderMobileMarkdownHtml(
       ADD_TAGS: ['span', 'div', 'svg', 'path', 'line', 'rect', 'g'],
       ADD_ATTR: [
         'data-wikilink',
+        'data-citekey',
+        'data-cite-page',
         'data-task-index',
         'data-checked',
         'data-cure-blob',
@@ -253,17 +282,14 @@ export function MarkdownBody({
     }
 
     if (category === 'audio' && mediaSrc) {
+      const fallbackDur =
+        typeof leaf.widgetData?.durationSec === 'number' ? leaf.widgetData.durationSec : undefined;
       return (
-        <div
-          className="space-y-2 rounded-[10px] border border-[var(--hairline)] bg-sunken/60 p-3"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="flex items-center gap-2 text-[13.5px] font-semibold text-ink">
-            <Music size={15} style={{ color: 'var(--accent-seal)' }} />
-            <span className="truncate">{leaf.title || filename}</span>
-          </div>
-          <audio controls preload="metadata" src={mediaSrc} className="w-full" />
-        </div>
+        <MobileAudioPlayer
+          src={mediaSrc}
+          title={leaf.title || filename}
+          fallbackDurationSec={fallbackDur}
+        />
       );
     }
 
@@ -379,6 +405,22 @@ export function MarkdownBody({
           if (Number.isFinite(idx)) {
             haptic(8);
             onToggleTask(idx);
+          }
+          return;
+        }
+        const citeChip = el?.closest<HTMLElement>('[data-citekey]');
+        if (citeChip?.dataset.citekey) {
+          e.stopPropagation();
+          const state = useMobileStore.getState();
+          const bibHit = buildSourceBibliographyIndex(state.sources).get(
+            citeChip.dataset.citekey.toLowerCase()
+          );
+          if (bibHit) {
+            haptic(8);
+            const pg = citeChip.dataset.citePage ? Number(citeChip.dataset.citePage) : null;
+            state.openSourceReader(bibHit.source.id, Number.isFinite(pg) ? pg : null);
+          } else {
+            state.showBanner({ message: `未找到题录 @${citeChip.dataset.citekey}` });
           }
           return;
         }

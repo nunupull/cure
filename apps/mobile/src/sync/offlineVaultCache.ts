@@ -105,6 +105,21 @@ export interface OfflineBlobCacheStats {
   blobIds: string[];
 }
 
+export interface DetailedOfflineBlobCacheStats {
+  totalCount: number;
+  totalBytes: number;
+  pdfBytes: number;
+  imageBytes: number;
+  audioBytes: number;
+  otherBytes: number;
+  protectedUnuploadedCount: number;
+  protectedUnuploadedBytes: number;
+  evictableOrphanCount: number;
+  evictableOrphanBytes: number;
+  evictableSyncedCount: number;
+  evictableSyncedBytes: number;
+}
+
 export type MobileLeafRevisionSource = 'edit' | 'sync-conflict' | 'restore-backup';
 
 export interface MobileLeafRevisionRecord {
@@ -438,6 +453,105 @@ export async function clearAllOfflineBlobs(): Promise<void> {
   });
 }
 
+function isBlobSafelyUploadedForTarget(
+  rec: OfflineCachedBlobRecord,
+  activeTargetKey?: string | null
+): boolean {
+  const uploaded = rec.uploadedTargets ?? [];
+  if (activeTargetKey) {
+    return uploaded.includes(activeTargetKey);
+  }
+  return uploaded.length > 0;
+}
+
+export async function getDetailedOfflineBlobCacheStats(params: {
+  referencedBlobIds: ReadonlySet<string>;
+  activeTargetKey?: string | null;
+}): Promise<DetailedOfflineBlobCacheStats> {
+  const db = await openDb();
+  const list =
+    !db || !db.objectStoreNames.contains(STORE_BLOBS)
+      ? [...memoryBlobFallback.values()]
+      : await idbListAllBlobs(db);
+
+  const out: DetailedOfflineBlobCacheStats = {
+    totalCount: list.length,
+    totalBytes: 0,
+    pdfBytes: 0,
+    imageBytes: 0,
+    audioBytes: 0,
+    otherBytes: 0,
+    protectedUnuploadedCount: 0,
+    protectedUnuploadedBytes: 0,
+    evictableOrphanCount: 0,
+    evictableOrphanBytes: 0,
+    evictableSyncedCount: 0,
+    evictableSyncedBytes: 0
+  };
+
+  for (const item of list) {
+    const sz = item.size || item.bytes?.byteLength || 0;
+    const mime = (item.mime || '').toLowerCase();
+    out.totalBytes += sz;
+    if (mime.includes('pdf')) out.pdfBytes += sz;
+    else if (mime.startsWith('image/')) out.imageBytes += sz;
+    else if (mime.startsWith('audio/')) out.audioBytes += sz;
+    else out.otherBytes += sz;
+
+    const uploadedSafe = isBlobSafelyUploadedForTarget(item, params.activeTargetKey);
+    if (!uploadedSafe) {
+      out.protectedUnuploadedCount += 1;
+      out.protectedUnuploadedBytes += sz;
+      continue;
+    }
+    out.evictableSyncedCount += 1;
+    out.evictableSyncedBytes += sz;
+    if (!params.referencedBlobIds.has(item.blobId.toLowerCase())) {
+      out.evictableOrphanCount += 1;
+      out.evictableOrphanBytes += sz;
+    }
+  }
+  return out;
+}
+
+export async function pruneEvictableOfflineBlobs(params: {
+  referencedBlobIds: ReadonlySet<string>;
+  activeTargetKey?: string | null;
+  mode: 'orphans-only' | 'all-synced';
+}): Promise<{ evictedCount: number; freedBytes: number; protectedUnuploadedCount: number }> {
+  const db = await openDb();
+  const list =
+    !db || !db.objectStoreNames.contains(STORE_BLOBS)
+      ? [...memoryBlobFallback.values()]
+      : await idbListAllBlobs(db);
+
+  const evictIds: string[] = [];
+  let freedBytes = 0;
+  let protectedUnuploadedCount = 0;
+
+  for (const item of list) {
+    const uploadedSafe = isBlobSafelyUploadedForTarget(item, params.activeTargetKey);
+    if (!uploadedSafe) {
+      protectedUnuploadedCount += 1;
+      continue;
+    }
+    const isReferenced = params.referencedBlobIds.has(item.blobId.toLowerCase());
+    if (params.mode === 'orphans-only' && isReferenced) {
+      continue;
+    }
+    evictIds.push(item.blobId);
+    freedBytes += item.size || item.bytes?.byteLength || 0;
+  }
+
+  for (const id of evictIds) {
+    memoryBlobFallback.delete(id);
+  }
+  if (db && db.objectStoreNames.contains(STORE_BLOBS) && evictIds.length > 0) {
+    await idbDeleteBlobs(db, evictIds);
+  }
+  return { evictedCount: evictIds.length, freedBytes, protectedUnuploadedCount };
+}
+
 export async function getOfflineBlobCacheStats(): Promise<OfflineBlobCacheStats> {
   const db = await openDb();
   const list =
@@ -638,6 +752,8 @@ export const offlineVaultCache = {
   deleteBlob: deleteOfflineBlobRecord,
   clearBlobs: clearAllOfflineBlobs,
   getBlobStats: getOfflineBlobCacheStats,
+  getDetailedBlobStats: getDetailedOfflineBlobCacheStats,
+  pruneBlobs: pruneEvictableOfflineBlobs,
 
   recordRevision: recordMobileLeafRevision,
   listRevisions: listMobileLeafRevisions,

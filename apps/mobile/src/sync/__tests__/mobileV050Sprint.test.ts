@@ -125,10 +125,16 @@ describe('Cure Mobile v0.5.0: Lossless Academic Yjs/Editor, Revisions, PDF Annot
     const verifyDoc = new Y.Doc();
     Y.applyUpdate(verifyDoc, base64ToBytes(desktopUpdateB64));
     Y.applyUpdate(verifyDoc, base64ToBytes(mobileDeltaB64));
-    const nodeNames = verifyDoc
-      .getXmlFragment('content')
-      .toArray()
-      .map((n) => (n instanceof Y.XmlElement ? n.nodeName : 'text'));
+    const nodeNames: string[] = [];
+    const collectXmlNames = (items: unknown[]) => {
+      for (const n of items) {
+        if (n instanceof Y.XmlElement) {
+          nodeNames.push(n.nodeName);
+          collectXmlNames(n.toArray());
+        }
+      }
+    };
+    collectXmlNames(verifyDoc.getXmlFragment('content').toArray());
     expect(nodeNames).toContain('heading');
     expect(nodeNames).toContain('blockMath');
     expect(nodeNames).toContain('image');

@@ -1,12 +1,16 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { CalendarDays, Cloud, CloudOff, Monitor, Moon, Plus, Share2, Sun, Wifi, X } from 'lucide-react';
-import type { Desk, Folio, Placement, ThemePreference, Thread } from '@cure/core';
+import {
+  CalendarDays, Check, Cloud, CloudOff, Layers, Monitor,
+  Moon, Pencil, Plus, Share2, Sun, Trash2, Wifi, X
+} from 'lucide-react';
+import type { Desk, ThemePreference } from '@cure/core';
 import { useMobileStore } from '../store/mobileStore';
 import { todayIsoDate } from '../sync/mobileMutations';
 import { haptic } from '../utils/haptic';
 import { shareDeskManuscriptMarkdown } from '../utils/mobileShare';
 import { CureLogo } from './CureLogo';
+import { MiniConstellation } from './MiniConstellation';
 
 const COVER_ACCENTS = [
   'var(--accent-seal)',
@@ -14,121 +18,6 @@ const COVER_ACCENTS = [
   'var(--sem-success)',
   'var(--sem-warning)'
 ];
-
-function MiniConstellation({
-  folios,
-  placements,
-  threads
-}: {
-  folios: Folio[];
-  placements: Placement[];
-  threads: Thread[];
-}) {
-  const { viewBox, normFolios, normPlaces, normLines } = useMemo(() => {
-    const rects = [
-      ...folios.map((f) => ({ x: f.x, y: f.y, w: f.width, h: f.height })),
-      ...placements.map((p) => ({ x: p.x, y: p.y, w: p.width, h: p.height > 0 ? p.height : 200 }))
-    ];
-    if (rects.length === 0) {
-      return { viewBox: '0 0 260 72', normFolios: [], normPlaces: [], normLines: [] };
-    }
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (const r of rects) {
-      if (r.x < minX) minX = r.x;
-      if (r.y < minY) minY = r.y;
-      if (r.x + r.w > maxX) maxX = r.x + r.w;
-      if (r.y + r.h > maxY) maxY = r.y + r.h;
-    }
-    const pad = 40;
-    const w = Math.max(240, maxX - minX + pad * 2);
-    const h = Math.max(120, maxY - minY + pad * 2);
-    const ox = minX - pad;
-    const oy = minY - pad;
-    const placeMap = new Map(placements.map((p) => [p.id, p]));
-    const lines = threads
-      .map((t) => {
-        const a = placeMap.get(t.fromId);
-        const b = placeMap.get(t.toId);
-        if (!a || !b) return null;
-        return {
-          id: t.id,
-          kind: t.kind,
-          x1: a.x - ox + a.width / 2,
-          y1: a.y - oy + (a.height > 0 ? a.height : 200) / 2,
-          x2: b.x - ox + b.width / 2,
-          y2: b.y - oy + (b.height > 0 ? b.height : 200) / 2
-        };
-      })
-      .filter((x): x is NonNullable<typeof x> => Boolean(x));
-
-    return {
-      viewBox: `0 0 ${w} ${h}`,
-      normFolios: folios.map((f) => ({ id: f.id, x: f.x - ox, y: f.y - oy, w: f.width, h: f.height })),
-      normPlaces: placements.map((p) => ({
-        id: p.id,
-        x: p.x - ox,
-        y: p.y - oy,
-        w: p.width,
-        h: p.height > 0 ? p.height : 200,
-        role: p.flowRole
-      })),
-      normLines: lines
-    };
-  }, [folios, placements, threads]);
-
-  return (
-    <svg
-      viewBox={viewBox}
-      preserveAspectRatio="xMidYMid meet"
-      className="h-[66px] w-full rounded-[10px] bg-sunken/75 p-1.5 ring-1 ring-[var(--hairline)]"
-      aria-hidden="true"
-    >
-      {normFolios.map((f) => (
-        <rect
-          key={f.id}
-          x={f.x}
-          y={f.y}
-          width={f.w}
-          height={f.h}
-          rx={24}
-          fill="var(--wash-subtle)"
-          stroke="var(--hairline-strong)"
-          strokeWidth={8}
-        />
-      ))}
-      {normLines.map((l) => (
-        <line
-          key={l.id}
-          x1={l.x1}
-          y1={l.y1}
-          x2={l.x2}
-          y2={l.y2}
-          stroke={l.kind === 'spine' ? 'var(--accent-seal)' : 'var(--accent-indigo)'}
-          strokeWidth={l.kind === 'spine' ? 12 : 9}
-          strokeDasharray={l.kind === 'spine' ? undefined : '24 18'}
-          strokeOpacity={0.75}
-        />
-      ))}
-      {normPlaces.map((p) => (
-        <rect
-          key={p.id}
-          x={p.x}
-          y={p.y}
-          width={p.w}
-          height={p.h}
-          rx={18}
-          fill={p.role === 'aside' ? 'var(--accent-seal)' : 'var(--surface-paper)'}
-          fillOpacity={p.role === 'aside' ? 0.45 : 0.92}
-          stroke="var(--hairline-strong)"
-          strokeWidth={6}
-        />
-      ))}
-    </svg>
-  );
-}
 
 export function WalletDeck() {
   const walletOpen = useMobileStore((s) => s.walletOpen);
@@ -140,24 +29,35 @@ export function WalletDeck() {
   const activeDeskId = useMobileStore((s) => s.activeDeskId);
   const setActiveDesk = useMobileStore((s) => s.setActiveDesk);
   const createDesk = useMobileStore((s) => s.createDesk);
+  const createSubDeskPortal = useMobileStore((s) => s.createSubDeskPortal);
+  const renameDesk = useMobileStore((s) => s.renameDesk);
+  const deleteDesk = useMobileStore((s) => s.deleteDesk);
   const connectionMode = useMobileStore((s) => s.connectionMode);
   const pendingOutboxCount = useMobileStore((s) => s.pendingOutboxCount);
   const setSyncSettingsOpen = useMobileStore((s) => s.setSyncSettingsOpen);
   const setJournalOpen = useMobileStore((s) => s.setJournalOpen);
   const leaves = useMobileStore((s) => s.leaves);
+  const sources = useMobileStore((s) => s.sources);
   const theme = useMobileStore((s) => s.theme);
   const setTheme = useMobileStore((s) => s.setTheme);
   const showBanner = useMobileStore((s) => s.showBanner);
   const todayLeaf = leaves.find((l) => l.daybookDate === todayIsoDate()) ?? null;
 
-  const [creating, setCreating] = useState(false);
+  const [creatingMode, setCreatingMode] = useState<'none' | 'desk' | 'subdesk'>('none');
   const [newTitle, setNewTitle] = useState('');
+  const [renamingDeskId, setRenamingDeskId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
 
   const handleCreate = async (): Promise<void> => {
-    const t = newTitle.trim() || '新白板';
-    await createDesk(t);
+    const t = newTitle.trim() || (creatingMode === 'subdesk' ? '新子白板' : '新白板');
+    if (creatingMode === 'subdesk') {
+      await createSubDeskPortal(t);
+      setWalletOpen(false);
+    } else {
+      await createDesk(t);
+    }
     setNewTitle('');
-    setCreating(false);
+    setCreatingMode('none');
   };
 
   const themes: Array<{ id: ThemePreference; icon: typeof Sun; label: string }> = [
@@ -339,15 +239,81 @@ export function WalletDeck() {
                     />
 
                     <div className="mb-3 flex items-center justify-between gap-2 pl-2">
-                      <div className="min-w-0">
-                        <div className="truncate text-[16px] font-semibold tracking-tight text-ink">
-                          {desk.title}
-                        </div>
-                        <div className="mt-0.5 text-[12px] text-ink-muted">
-                          {dPlaces.length} 张卡片 · {dFolios.length} 个分组
-                        </div>
+                      <div className="min-w-0 flex-1">
+                        {renamingDeskId === desk.id ? (
+                          <div
+                            className="flex items-center gap-1.5"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <input
+                              autoFocus
+                              value={renameDraft}
+                              onChange={(e) => setRenameDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  void renameDesk(desk.id, renameDraft);
+                                  setRenamingDeskId(null);
+                                } else if (e.key === 'Escape') {
+                                  setRenamingDeskId(null);
+                                }
+                              }}
+                              className="min-h-[34px] min-w-0 flex-1 rounded-[8px] border border-[var(--accent-seal)] bg-sunken px-2.5 text-[14px] font-semibold text-ink focus:outline-none"
+                            />
+                            <span
+                              role="button"
+                              tabIndex={0}
+                              aria-label="保存白板名称"
+                              onClick={() => {
+                                void renameDesk(desk.id, renameDraft);
+                                setRenamingDeskId(null);
+                              }}
+                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--accent-seal)] text-[var(--ink-on-seal)]"
+                            >
+                              <Check size={14} />
+                            </span>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="truncate text-[16px] font-semibold tracking-tight text-ink">
+                              {desk.title}
+                            </div>
+                            <div className="mt-0.5 text-[12px] text-ink-muted">
+                              {dPlaces.length} 张卡片 · {dFolios.length} 个分组
+                            </div>
+                          </>
+                        )}
                       </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
+                      <div className="flex shrink-0 items-center gap-1">
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          aria-label={`重命名「${desk.title}」`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            haptic(6);
+                            setRenamingDeskId(desk.id);
+                            setRenameDraft(desk.title);
+                          }}
+                          className="flex h-8 w-8 items-center justify-center rounded-full bg-sunken text-ink-secondary ring-1 ring-[var(--hairline)] active:scale-95"
+                        >
+                          <Pencil size={12.5} />
+                        </span>
+                        {desks.length > 1 && (
+                          <span
+                            role="button"
+                            tabIndex={0}
+                            aria-label={`删除「${desk.title}」`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              haptic(10);
+                              void deleteDesk(desk.id);
+                            }}
+                            className="flex h-8 w-8 items-center justify-center rounded-full bg-sunken text-ink-muted ring-1 ring-[var(--hairline)] active:scale-95"
+                          >
+                            <Trash2 size={12.5} />
+                          </span>
+                        )}
                         <span
                           role="button"
                           tabIndex={0}
@@ -360,27 +326,15 @@ export function WalletDeck() {
                               folios,
                               placements,
                               threads,
-                              leaves
+                              leaves,
+                              sources
                             }).then((res) => {
                               if (res.ok && res.mode === 'download') {
                                 showBanner({ message: `已导出「${desk.title}.md」长文` });
                               }
                             });
                           }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              void shareDeskManuscriptMarkdown({
-                                desk,
-                                folios,
-                                placements,
-                                threads,
-                                leaves
-                              });
-                            }
-                          }}
-                          className="inline-flex min-h-[28px] items-center gap-1 rounded-full bg-sunken px-2.5 py-0.5 text-[12px] font-medium text-ink-secondary ring-1 ring-[var(--hairline)] active:scale-95"
+                          className="inline-flex min-h-[30px] items-center gap-1 rounded-full bg-sunken px-2.5 py-0.5 text-[12px] font-medium text-ink-secondary ring-1 ring-[var(--hairline)] active:scale-95"
                         >
                           <Share2 size={11.5} />
                           <span>导出长文</span>
@@ -407,7 +361,7 @@ export function WalletDeck() {
                 transition={{ delay: 0.14 }}
                 className="mt-4"
               >
-                {creating ? (
+                {creatingMode !== 'none' ? (
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
@@ -419,25 +373,46 @@ export function WalletDeck() {
                       autoFocus
                       value={newTitle}
                       onChange={(e) => setNewTitle(e.target.value)}
-                      placeholder="输入新白板名称…"
+                      placeholder={
+                        creatingMode === 'subdesk'
+                          ? '输入子白板名称（将在当前白板放入入口）…'
+                          : '输入新白板名称…'
+                      }
                       className="min-w-0 flex-1 bg-transparent px-2 py-1.5 text-[15px] text-ink placeholder:text-ink-faint focus:outline-none"
                     />
                     <button
+                      type="button"
+                      onClick={() => setCreatingMode('none')}
+                      className="min-h-[38px] rounded-[12px] bg-sunken px-3 text-[13px] font-medium text-ink-secondary"
+                    >
+                      取消
+                    </button>
+                    <button
                       type="submit"
-                      className="rounded-[12px] bg-[var(--accent-seal)] px-4 py-2 text-[13.5px] font-medium text-[var(--ink-on-seal)]"
+                      className="min-h-[38px] rounded-[12px] bg-[var(--accent-seal)] px-4 text-[13.5px] font-medium text-[var(--ink-on-seal)]"
                     >
                       创建
                     </button>
                   </form>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => setCreating(true)}
-                    className="flex w-full items-center justify-center gap-2 rounded-[18px] border border-dashed border-[var(--hairline-strong)] bg-sunken/40 py-4 text-[14px] font-medium text-ink-secondary active:scale-[0.985]"
-                  >
-                    <Plus size={16} style={{ color: 'var(--accent-seal)' }} />
-                    新建白板
-                  </button>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setCreatingMode('desk')}
+                      className="flex min-h-[48px] items-center justify-center gap-1.5 rounded-[18px] border border-dashed border-[var(--hairline-strong)] bg-sunken/40 text-[13.5px] font-medium text-ink-secondary active:scale-[0.985]"
+                    >
+                      <Plus size={15.5} style={{ color: 'var(--accent-seal)' }} />
+                      新建白板
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCreatingMode('subdesk')}
+                      className="flex min-h-[48px] items-center justify-center gap-1.5 rounded-[18px] border border-dashed border-[var(--hairline-strong)] bg-sunken/40 text-[13.5px] font-medium text-ink-secondary active:scale-[0.985]"
+                    >
+                      <Layers size={15} style={{ color: 'var(--accent-indigo)' }} />
+                      新建子白板
+                    </button>
+                  </div>
                 )}
               </motion.div>
             </div>

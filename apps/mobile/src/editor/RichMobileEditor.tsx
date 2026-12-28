@@ -76,7 +76,7 @@ export function RichMobileEditor({
   const initialHtml = useMemo(() => markdownToHtml(initialMarkdown), [resetKey]);
 
   const handleUpdate = useCallback(({ editor: ed }: { editor: Editor }) => {
-    if (!ed.isDestroyed) {
+    if (!ed.isDestroyed && !ed.view?.composing) {
       onChangeRef.current(htmlToMarkdown(ed.getHTML()));
     }
   }, []);
@@ -88,6 +88,20 @@ export function RichMobileEditor({
     editorProps,
     onUpdate: handleUpdate
   });
+
+  // Flush Markdown serialization cleanly once CJK Pinyin IME composition commits
+  useEffect(() => {
+    if (!isLiveEditor(editor)) return;
+    const dom = editor.view?.dom;
+    if (!dom) return;
+    const onCompEnd = () => {
+      if (isLiveEditor(editor)) {
+        onChangeRef.current(htmlToMarkdown(editor.getHTML()));
+      }
+    };
+    dom.addEventListener('compositionend', onCompEnd);
+    return () => dom.removeEventListener('compositionend', onCompEnd);
+  }, [editor]);
 
   useEffect(() => {
     onEditorReady?.(isLiveEditor(editor) ? editor : null);

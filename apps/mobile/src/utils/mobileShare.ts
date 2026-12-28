@@ -9,14 +9,17 @@
 import { Capacitor } from '@capacitor/core';
 import {
   assembleManuscriptMarkdown,
+  compileManuscriptCitations,
   expandMarkdownTransclusions,
   getMergedLeafTags,
   markdownToPlainText,
   projectDeskToManuscript,
+  type CitationStyle,
   type Desk,
   type Folio,
   type Leaf,
   type Placement,
+  type Source,
   type Thread
 } from '@cure/core';
 import { base64ToBytes } from '@cure/sync-protocol';
@@ -261,13 +264,15 @@ export async function shareCardAsQuoteImage(params: {
   });
 }
 
-export async function shareDeskManuscriptMarkdown(params: {
+export function buildMobileDeskManuscriptMarkdown(params: {
   desk: Desk;
   folios: Folio[];
   placements: Placement[];
   threads: Thread[];
   leaves: Leaf[];
-}): Promise<{ ok: boolean; mode: string }> {
+  sources?: Source[];
+  citationStyle?: CitationStyle;
+}): string {
   const deskFolios = params.folios.filter((f) => f.deskId === params.desk.id);
   const deskPlacements = params.placements.filter((p) => p.deskId === params.desk.id);
   const deskThreads = params.threads.filter((t) => t.deskId === params.desk.id);
@@ -283,9 +288,32 @@ export async function shareDeskManuscriptMarkdown(params: {
     includeFrontmatter: true,
     asideStyle: 'footnotes'
   });
-  const expandedMd = rawMd.includes('![[')
+  let expandedMd = rawMd.includes('![[')
     ? expandMarkdownTransclusions(rawMd, params.leaves)
     : rawMd;
+  if (expandedMd.includes('@')) {
+    const compiled = compileManuscriptCitations(
+      [expandedMd],
+      params.sources ?? [],
+      params.citationStyle ?? 'gbt7714'
+    );
+    if (compiled.entries.length > 0) {
+      expandedMd = `${compiled.transformMarkdown(expandedMd).trimEnd()}\n\n${compiled.formatBibliographyMarkdown('参考文献')}\n`;
+    }
+  }
+  return expandedMd;
+}
+
+export async function shareDeskManuscriptMarkdown(params: {
+  desk: Desk;
+  folios: Folio[];
+  placements: Placement[];
+  threads: Thread[];
+  leaves: Leaf[];
+  sources?: Source[];
+  citationStyle?: CitationStyle;
+}): Promise<{ ok: boolean; mode: string }> {
+  const expandedMd = buildMobileDeskManuscriptMarkdown(params);
   const filename = `${sanitizeShareFilename(params.desk.title || '未命名白板', '未命名白板')}.md`;
   return shareNativeOrWebPayload({
     title: `导出长文 · ${params.desk.title}`,

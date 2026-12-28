@@ -5,6 +5,7 @@ import {
   FolderOpen,
   History,
   Image as ImageIcon,
+  Layers,
   Link2,
   MessageSquarePlus,
   MessageSquareQuote,
@@ -65,10 +66,14 @@ export function PaperCardBackFace({
   onDelete
 }: PaperCardBackFaceProps) {
   const allLeaves = useMobileStore((s) => s.leaves);
+  const desks = useMobileStore((s) => s.desks);
   const updateLeaf = useMobileStore((s) => s.updateLeaf);
+  const movePlacementToDesk = useMobileStore((s) => s.movePlacementToDesk);
   const showBanner = useMobileStore((s) => s.showBanner);
   const setHistoryLeafId = useMobileStore((s) => s.setHistoryLeafId);
   const setReadingLeafId = useMobileStore((s) => s.setReadingLeafId);
+
+  const otherDesks = desks.filter((d) => d.id !== placement.deskId && !d.deletedAtHlc);
 
   const handleShareText = async () => {
     haptic(8);
@@ -97,10 +102,13 @@ export function PaperCardBackFace({
   return (
     <div
       data-tint={placement.tint}
-      className="cure-flip-face cure-flip-back cure-paper-card absolute inset-0 flex flex-col justify-between overflow-y-auto rounded-[16px] p-4"
+      className={`cure-flip-face cure-flip-back cure-paper-card flex flex-col justify-between rounded-[16px] p-4 ${
+        flipped
+          ? 'relative min-h-[276px]'
+          : 'pointer-events-none invisible absolute inset-0 overflow-hidden'
+      }`}
       style={{
-        backgroundColor: 'var(--surface-paper)',
-        pointerEvents: flipped ? 'auto' : 'none'
+        backgroundColor: 'var(--surface-paper)'
       }}
     >
       <div className="space-y-3">
@@ -212,7 +220,7 @@ export function PaperCardBackFace({
           </div>
         )}
 
-        {/* Unlinked Mentions with 1-tap `[[标题]]` conversion */}
+        {/* Unlinked Mentions */}
         {unlinkedMentions.length > 0 && (
           <div className="space-y-1.5">
             <div className="text-[12px] font-medium text-ink-muted">潜在提及</div>
@@ -317,6 +325,32 @@ export function PaperCardBackFace({
                   </button>
                 );
               })}
+            </div>
+          </div>
+        )}
+
+        {/* Cross-Board Move (`移至其他白板`) */}
+        {otherDesks.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1 text-[12px] font-medium text-ink-muted">
+              <Layers size={11.5} />
+              <span>移至其他白板</span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {otherDesks.map((d) => (
+                <button
+                  key={d.id}
+                  type="button"
+                  onClick={() => {
+                    haptic(8);
+                    onFlipFront();
+                    void movePlacementToDesk(placement.id, d.id);
+                  }}
+                  className="max-w-full truncate rounded-full bg-sunken px-2.5 py-1 text-[12px] font-medium text-ink-secondary ring-1 ring-[var(--hairline)] active:scale-95"
+                >
+                  {d.title}
+                </button>
+              ))}
             </div>
           </div>
         )}

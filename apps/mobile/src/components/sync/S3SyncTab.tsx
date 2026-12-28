@@ -3,6 +3,7 @@ import { CheckCircle2, HardDrive, Lock, LogOut, RefreshCw } from 'lucide-react';
 import { generateSaltBase64 } from '@cure/sync-protocol';
 import { useMobileStore } from '../../store/mobileStore';
 import type { ParsedMobilePairing } from '../../sync/pairingCodec';
+import { OfflineCacheManager } from './OfflineCacheManager';
 
 const S3_PRESETS: Array<{ label: string; endpoint: string; region: string }> = [
   { label: 'Cloudflare R2', endpoint: '', region: 'auto' },
@@ -211,6 +212,8 @@ export function S3SyncTab({
             断开 S3
           </button>
         </div>
+
+        <OfflineCacheManager activeTargetKey={s3Session.syncTargetKey} />
       </div>
     );
   }

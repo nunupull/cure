@@ -66,6 +66,7 @@ interface TokenVault {
   callouts: Array<{ kind: MobileCalloutKind; title: string; innerHtml: string }>;
   transclusions: string[];
   wikiLinks: string[];
+  citations: string[];
 }
 
 function extractBlocksOutsideCode(md: string, vault: TokenVault): string {
@@ -165,6 +166,13 @@ function protectInlineTokens(md: string, vault: TokenVault): string {
         const id = vault.wikiLinks.push(inner.replace(/\\\|/g, '|')) - 1;
         return `CUREWIKILINK${id}END`;
       });
+      next = next.replace(
+        /(?<!!)\[([^[\]\n]*@[A-Za-z0-9_\u4e00-\u9fff][\w:.\-\u4e00-\u9fff]*[^[\]\n]*)\](?!\()/g,
+        (_m, inner: string) => {
+          const id = vault.citations.push(inner) - 1;
+          return `CURECITATION${id}END`;
+        }
+      );
       next = next.replace(/(?<!\\)\$\$([^\n$]+?)\$\$/g, (_m, body: string) => {
         const id = vault.inlineMath.push(body.trim()) - 1;
         return `CUREMATHINLINE${id}END`;
@@ -189,7 +197,8 @@ export function markdownToHtml(md: string): string {
     inlineMath: [],
     callouts: [],
     transclusions: [],
-    wikiLinks: []
+    wikiLinks: [],
+    citations: []
   };
 
   const withBlocks = extractBlocksOutsideCode(md.replace(/\r\n/g, '\n'), vault);
@@ -266,6 +275,11 @@ export function markdownToHtml(md: string): string {
     html = html.replace(re, () => `[[${escapeText(inner)}]]`);
   });
 
+  vault.citations.forEach((inner, id) => {
+    const re = new RegExp(`CURECITATION${id}END`, 'g');
+    html = html.replace(re, () => `[${escapeText(inner)}]`);
+  });
+
   return html;
 }
 
@@ -279,6 +293,10 @@ function unescapeCureInlineTokens(md: string): string {
         .replace(/(!?)\\\[\\\[((?:(?!\\\[\\\[|\\\]\\\])[^\n])+?)\\\]\\\]/g, (_m, bang: string, inner: string) => {
           return `${bang}[[${inner.replace(/\\([_*#[\]|\\~])/g, '$1')}]]`;
         })
+        .replace(
+          /\\\[((?:(?!\\\[|\\\])[^\n])*?@[A-Za-z0-9_\u4e00-\u9fff](?:\\[_*#[\]|\\~]|[\w:.\-\u4e00-\u9fff\s,;，；])*)\\\]/g,
+          (_m, inner: string) => `[${inner.replace(/\\([_*#[\]|\\~])/g, '$1')}]`
+        )
         .replace(/(^|[\s(（[【，。；：])\\#([\p{L}\p{N}_/\u4e00-\u9fff])/gu, '$1#$2');
     })
     .join('');

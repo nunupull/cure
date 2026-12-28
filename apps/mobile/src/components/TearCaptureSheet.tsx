@@ -130,7 +130,8 @@ export function TearCaptureSheet() {
         bytes: memo.bytes,
         filename: memo.filename,
         mime: memo.mime,
-        caption
+        caption,
+        durationSec: memo.durationSec
       });
       if (ok) closeCapture();
     } finally {
@@ -150,22 +151,11 @@ export function TearCaptureSheet() {
   const bindFlick = useDrag(
     ({ movement: [, my], velocity: [, vy], last }) => {
       const hasContent = Boolean(getLatestMarkdown());
-      if (my < 0 && hasContent) {
-        setDragY(Math.max(-140, my));
-      } else if (my > 0) {
-        setDragY(Math.min(180, my));
-      } else {
-        setDragY(0);
-      }
+      setDragY(my < 0 && hasContent ? Math.max(-140, my) : my > 0 ? Math.min(180, my) : 0);
       if (last) {
-        if (hasContent && (my < -65 || (vy > 0.5 && my < -24))) {
-          void submitFlyUp();
-        } else if (my > 96 || (vy > 0.55 && my > 30)) {
-          setDragY(0);
-          closeCapture();
-        } else {
-          setDragY(0);
-        }
+        if (hasContent && (my < -65 || (vy > 0.5 && my < -24))) void submitFlyUp();
+        else if (my > 96 || (vy > 0.55 && my > 30)) { setDragY(0); closeCapture(); }
+        else setDragY(0);
       }
     },
     { axis: 'y', filterTaps: true }

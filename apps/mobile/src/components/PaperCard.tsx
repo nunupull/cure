@@ -132,12 +132,15 @@ export function PaperCard({
           {/* FRONT FACE */}
           <div
             data-tint={placement.tint}
-            className="cure-flip-face cure-paper-card relative rounded-[16px] px-4 py-3.5"
+            className={`cure-flip-face cure-paper-card rounded-[16px] px-4 py-3.5 ${
+              flipped
+                ? 'pointer-events-none invisible absolute inset-0 overflow-hidden'
+                : 'relative'
+            }`}
             style={{
               boxShadow: highlighted
                 ? '0 0 0 2px var(--accent-seal), 0 0 0 5px var(--accent-seal-ring)'
-                : undefined,
-              pointerEvents: flipped ? 'none' : 'auto'
+                : undefined
             }}
             onClick={() => {
               if (!flipped) onEdit();

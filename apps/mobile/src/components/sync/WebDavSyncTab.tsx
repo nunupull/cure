@@ -3,6 +3,7 @@ import { CheckCircle2, FolderSync, Lock, LogOut, RefreshCw } from 'lucide-react'
 import { generateSaltBase64 } from '@cure/sync-protocol';
 import { useMobileStore } from '../../store/mobileStore';
 import type { ParsedMobilePairing } from '../../sync/pairingCodec';
+import { OfflineCacheManager } from './OfflineCacheManager';
 
 const WEBDAV_PRESETS: Array<{ label: string; url: string }> = [
   { label: '坚果云', url: 'https://dav.jianguoyun.com/dav' },
@@ -188,6 +189,8 @@ export function WebDavSyncTab({
             断开 WebDAV
           </button>
         </div>
+
+        <OfflineCacheManager activeTargetKey={webdavSession.syncTargetKey} />
       </div>
     );
   }

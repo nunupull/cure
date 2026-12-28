@@ -21,6 +21,7 @@ import {
   enqueueLanOutboxRequest,
   flushLanOutboxQueue,
   getOrCreateDeviceId,
+  normalizeMobileSource,
   readStoredLanUrl,
   readStoredTheme,
   readStoredToken,
@@ -135,7 +136,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
       placements: rec.placements,
       threads: rec.threads,
       leaves: rec.leaves,
-      sources: rec.sources,
+      sources: (rec.sources ?? []).map(normalizeMobileSource),
       annotations: rec.annotations ?? [],
       blobs: rec.blobs,
       activeDeskId: nextDeskId,
@@ -227,6 +228,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
     journalOpen: false,
     syncSettingsOpen: false,
     readingLeafId: null,
+    readingSourceTarget: null,
     lightboxImage: null,
     captureOpen: false,
     captureAttachPlacementId: null,
@@ -414,7 +416,7 @@ export const useMobileStore = create<MobileState>((set, get) => {
           placements: data.placements ?? [],
           threads: data.threads ?? [],
           leaves: data.leaves ?? [],
-          sources: data.sources ?? [],
+          sources: Array.isArray(data.sources) ? data.sources.map(normalizeMobileSource) : [],
           annotations: data.annotations ?? [],
           blobs: data.blobs ?? [],
           yjsByLeaf: cachedMeta.yjsByLeaf,
@@ -454,7 +456,9 @@ export const useMobileStore = create<MobileState>((set, get) => {
     setSyncSettingsOpen: (open, tab) =>
       set((s) => ({ syncSettingsOpen: open, ...(tab ? { activeSyncTab: tab } : { activeSyncTab: s.activeSyncTab }) })),
     setActiveSyncTab: (tab) => set({ activeSyncTab: tab }),
-    setReadingLeafId: (leafId) => set({ readingLeafId: leafId }),
+    setReadingLeafId: (leafId) => set({ readingLeafId: leafId, ...(leafId === null ? { readingSourceTarget: null } : {}) }),
+    openSourceReader: (sourceId, page = null) => set({ readingSourceTarget: { sourceId, page }, readingLeafId: null }),
+    closeDocumentReader: () => set({ readingLeafId: null, readingSourceTarget: null }),
     setLightboxImage: (img) => set({ lightboxImage: img }),
     openCapture: (attachToPlacementId = null, initialMarkdown = '') =>
       set({ captureOpen: true, captureAttachPlacementId: attachToPlacementId, captureInitialMarkdown: initialMarkdown }),
@@ -495,14 +499,10 @@ export const useMobileStore = create<MobileState>((set, get) => {
       set({ banner: { ...b, id } });
       bannerTimer = setTimeout(() => {
         if (get().banner?.id === id) set({ banner: null });
-      }, 3600);
+      }, b.onUndo ? 5600 : 3600);
     },
     setTheme: (pref) => {
-      try {
-        localStorage.setItem(THEME_STORAGE_KEY, pref);
-      } catch {
-        // ignore storage errors
-      }
+      try { localStorage.setItem(THEME_STORAGE_KEY, pref); } catch {}
       applyMobileTheme(pref);
       set({ theme: pref });
     },

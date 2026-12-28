@@ -375,6 +375,7 @@ export function buildBinaryAssetCardMutation(
     mime: string;
     size: number;
     caption?: string;
+    durationSec?: number;
   }
 ): {
   leaf: Leaf;
@@ -397,7 +398,7 @@ export function buildBinaryAssetCardMutation(
     captionClean ? `${captionClean}\n\n` : ''
   }> ${info.formatLabel}：${params.filename}（${sizeLabel}）`;
 
-  const widgetData: LeafAssetData = {
+  const widgetData: LeafAssetData & { durationSec?: number } = {
     assetType: info.assetType,
     blobId: normalizedBlobId,
     filename: params.filename,
@@ -405,6 +406,9 @@ export function buildBinaryAssetCardMutation(
     size: params.size,
     ext: info.ext,
     ...(captionClean ? { caption: captionClean } : {}),
+    ...(typeof params.durationSec === 'number' && params.durationSec > 0
+      ? { durationSec: Math.round(params.durationSec) }
+      : {}),
     formatLabel: info.formatLabel
   };
 
@@ -418,10 +422,15 @@ export function buildBinaryAssetCardMutation(
       title: stem,
       url: null,
       blobId: normalizedBlobId,
+      contentMd: '',
+      contentHtml: '',
       excerpt: sizeLabel,
       pageCount: 0,
       author: '',
-      siteName: params.filename
+      siteName: params.filename,
+      createdAt: now,
+      updatedAt: now,
+      deletedAtHlc: null
     };
     sourceOps.push(
       ...client.makeFieldOps('source', sourceId, {

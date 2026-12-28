@@ -10,6 +10,8 @@ import type {
   Folio,
   Leaf,
   Placement,
+  Source,
+  SourceKind,
   ThemePreference,
   Thread
 } from '@cure/core';
@@ -32,16 +34,43 @@ import {
   type WebDavHttpTransport
 } from '../utils/mobileHttp';
 
-export interface MobileSource {
-  id: string;
-  kind: string;
-  title: string;
-  url: string | null;
-  blobId: string | null;
-  excerpt: string;
-  pageCount: number;
-  author: string;
-  siteName: string;
+export type MobileSource = Source;
+
+export function normalizeMobileSource(
+  raw: Partial<Source> & { id: string; kind?: string }
+): Source {
+  const now = Date.now();
+  const validKinds = new Set<SourceKind>([
+    'pdf',
+    'web',
+    'docx',
+    'epub',
+    'markdown',
+    'text',
+    'spreadsheet',
+    'slides',
+    'html'
+  ]);
+  const kind: SourceKind =
+    typeof raw.kind === 'string' && validKinds.has(raw.kind as SourceKind)
+      ? (raw.kind as SourceKind)
+      : 'pdf';
+  return {
+    id: raw.id,
+    kind,
+    title: typeof raw.title === 'string' ? raw.title : '未命名文献',
+    url: raw.url ?? null,
+    blobId: raw.blobId ?? null,
+    contentMd: typeof raw.contentMd === 'string' ? raw.contentMd : '',
+    contentHtml: typeof raw.contentHtml === 'string' ? raw.contentHtml : '',
+    excerpt: typeof raw.excerpt === 'string' ? raw.excerpt : '',
+    pageCount: typeof raw.pageCount === 'number' ? raw.pageCount : 0,
+    author: typeof raw.author === 'string' ? raw.author : '',
+    siteName: typeof raw.siteName === 'string' ? raw.siteName : '',
+    createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : now,
+    updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : now,
+    deletedAtHlc: raw.deletedAtHlc ?? null
+  };
 }
 
 export interface MobileBlob {
@@ -52,8 +81,15 @@ export interface MobileBlob {
   localPresent: boolean;
 }
 
+export type MobileSearchHitKind = 'leaf' | 'source' | 'annotation';
+
 export interface MobileSearchHit {
+  id?: string;
+  kind?: MobileSearchHitKind;
   leafId: string;
+  sourceId?: string | null;
+  page?: number | null;
+  citekey?: string | null;
   title: string;
   snippet: string;
 }
@@ -64,6 +100,8 @@ export interface AutoFileBanner {
   placementId?: string;
   folioTitle?: string | null;
   canRefile?: boolean;
+  undoLabel?: string;
+  onUndo?: () => Promise<void> | void;
 }
 
 export type ConnectionMode =
@@ -215,6 +253,7 @@ export interface MobileState {
   journalOpen: boolean;
   syncSettingsOpen: boolean;
   readingLeafId: string | null;
+  readingSourceTarget: { sourceId: string; page?: number | null } | null;
   lightboxImage: { src: string; title: string; leafId?: string } | null;
   captureOpen: boolean;
   captureAttachPlacementId: string | null;
@@ -310,6 +349,8 @@ export interface MobileState {
   setSyncSettingsOpen: (open: boolean, tab?: MobileSyncTab) => void;
   setActiveSyncTab: (tab: MobileSyncTab) => void;
   setReadingLeafId: (leafId: string | null) => void;
+  openSourceReader: (sourceId: string, page?: number | null) => void;
+  closeDocumentReader: () => void;
   setLightboxImage: (img: { src: string; title: string; leafId?: string } | null) => void;
   openCapture: (attachToPlacementId?: string | null, initialMarkdown?: string) => void;
   closeCapture: () => void;
@@ -326,6 +367,10 @@ export interface MobileState {
 
   ensureDailyJournal: (dateIso?: string) => Promise<Leaf | null>;
   createDesk: (title: string) => Promise<string | null>;
+  createSubDeskPortal: (title: string, caption?: string) => Promise<string | null>;
+  renameDesk: (deskId: string, title: string) => Promise<void>;
+  deleteDesk: (deskId: string) => Promise<void>;
+  movePlacementToDesk: (placementId: string, targetDeskId: string) => Promise<void>;
   captureCard: (params: {
     contentMd: string;
     folioId?: string | null;
@@ -339,9 +384,14 @@ export interface MobileState {
     filename: string;
     mime: string;
     caption?: string;
+    durationSec?: number;
   }) => Promise<boolean>;
   uploadFileCard: (file: File, caption?: string) => Promise<boolean>;
-  updateLeaf: (leafId: string, contentMd: string) => Promise<void>;
+  updateLeaf: (
+    leafId: string,
+    contentMd: string,
+    options?: { recordRevision?: boolean }
+  ) => Promise<void>;
   attachAside: (placementId: string, targetPlacementId: string) => Promise<void>;
   reorderCard: (params: {
     placementId: string;

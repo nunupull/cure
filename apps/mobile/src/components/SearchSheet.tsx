@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Hash, Search, X } from 'lucide-react';
+import { BookOpen, FileText, Hash, Highlighter, Search, X } from 'lucide-react';
 import {
   buildTagHierarchy,
   flattenTagHierarchy,
@@ -8,7 +8,35 @@ import {
   matchesTagFilter
 } from '@cure/core';
 import { useMobileStore, type MobileSearchHit } from '../store/mobileStore';
+import type { MobileSearchHitKind } from '../store/mobileTransport';
 import { haptic } from '../utils/haptic';
+
+type SearchScopeFilter = 'all' | MobileSearchHitKind;
+
+const SCOPE_OPTIONS: Array<{ id: SearchScopeFilter; label: string }> = [
+  { id: 'all', label: '全部' },
+  { id: 'leaf', label: '卡片' },
+  { id: 'source', label: '文献' },
+  { id: 'annotation', label: '批注' }
+];
+
+export function renderSafeHighlightedText(text: string, rawQuery: string): ReactNode {
+  const q = rawQuery.trim();
+  if (!text || !q) return text;
+  const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(${escaped})`, 'gi');
+  const parts = text.split(re);
+  if (parts.length <= 1) return text;
+  return parts.map((part, idx) =>
+    idx % 2 === 1 ? (
+      <mark key={idx} className="rounded-[3px] bg-[var(--accent-seal-soft)] px-0.5 text-[var(--accent-seal)]">
+        {part}
+      </mark>
+    ) : (
+      <span key={idx}>{part}</span>
+    )
+  );
+}
 
 export function SearchSheet() {
   const open = useMobileStore((s) => s.searchOpen);
@@ -19,21 +47,22 @@ export function SearchSheet() {
   const placements = useMobileStore((s) => s.placements);
   const jumpToPlacement = useMobileStore((s) => s.jumpToPlacement);
   const setEditingLeafId = useMobileStore((s) => s.setEditingLeafId);
+  const openSourceReader = useMobileStore((s) => s.openSourceReader);
 
   const [query, setQuery] = useState('');
   const [activeTag, setActiveTag] = useState<string | null>(null);
+  const [scope, setScope] = useState<SearchScopeFilter>('all');
   const [remoteHits, setRemoteHits] = useState<MobileSearchHit[]>([]);
 
   useEffect(() => {
     if (!open) {
       setQuery('');
       setActiveTag(null);
+      setScope('all');
       setRemoteHits([]);
       return;
     }
-    if (initialSearchTag) {
-      setActiveTag(initialSearchTag);
-    }
+    if (initialSearchTag) setActiveTag(initialSearchTag);
   }, [open, initialSearchTag]);
 
   const tagsByLeafId = useMemo(() => {
@@ -58,32 +87,54 @@ export function SearchSheet() {
     }
     const t = window.setTimeout(() => {
       void searchVault(query).then(setRemoteHits);
-    }, 110);
+    }, 100);
     return () => window.clearTimeout(t);
   }, [query, activeTag, open, searchVault]);
 
   const displayedHits: MobileSearchHit[] = useMemo(() => {
-    if (!activeTag) return remoteHits;
-    const lower = query.trim().toLowerCase();
-    return leaves
-      .filter((l) => {
-        if (l.deletedAtHlc !== null) return false;
-        const lTags = tagsByLeafId.get(l.id) ?? [];
-        if (!matchesTagFilter(lTags, activeTag)) return false;
-        if (!lower) return true;
-        return (
-          l.title.toLowerCase().includes(lower) ||
-          l.plainText.toLowerCase().includes(lower) ||
-          lTags.some((t) => t.toLowerCase().includes(lower))
-        );
-      })
-      .slice(0, 48)
-      .map((l) => ({
-        leafId: l.id,
-        title: l.title,
-        snippet: l.plainText.slice(0, 110)
-      }));
-  }, [activeTag, query, leaves, tagsByLeafId, remoteHits]);
+    if (activeTag) {
+      const lower = query.trim().toLowerCase();
+      return leaves
+        .filter((l) => {
+          if (l.deletedAtHlc !== null) return false;
+          const lTags = tagsByLeafId.get(l.id) ?? [];
+          if (!matchesTagFilter(lTags, activeTag)) return false;
+          if (!lower) return true;
+          return (
+            l.title.toLowerCase().includes(lower) ||
+            l.plainText.toLowerCase().includes(lower) ||
+            lTags.some((t) => t.toLowerCase().includes(lower))
+          );
+        })
+        .slice(0, 48)
+        .map((l) => ({
+          id: `leaf:${l.id}`,
+          kind: 'leaf' as const,
+          leafId: l.id,
+          title: l.title,
+          snippet: l.plainText.slice(0, 110)
+        }));
+    }
+    if (scope === 'all') return remoteHits;
+    return remoteHits.filter((h) => (h.kind ?? 'leaf') === scope);
+  }, [activeTag, scope, query, leaves, tagsByLeafId, remoteHits]);
+
+  const handleSelectHit = (h: MobileSearchHit) => {
+    haptic(8);
+    const kind = h.kind ?? 'leaf';
+    if ((kind === 'source' || kind === 'annotation') && h.sourceId) {
+      setOpen(false);
+      openSourceReader(h.sourceId, h.page ?? null);
+      return;
+    }
+    const p = h.leafId ? placements.find((x) => x.leafId === h.leafId) : null;
+    if (p) {
+      jumpToPlacement(p.id);
+    } else if (h.leafId) {
+      setOpen(false);
+      setEditingLeafId(h.leafId);
+    }
+  };
 
   return (
     <AnimatePresence>
@@ -102,7 +153,9 @@ export function SearchSheet() {
                 autoFocus={!initialSearchTag}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder={activeTag ? `在 #${activeTag} 中筛选…` : '搜索所有白板、卡片与标签…'}
+                placeholder={
+                  activeTag ? `在 #${activeTag} 中筛选…` : '搜索卡片、文献 (@citekey)、PDF 批注与标签…'
+                }
                 className="min-w-0 flex-1 bg-transparent text-[15px] text-ink placeholder:text-ink-faint focus:outline-none"
               />
               {query && (
@@ -124,6 +177,33 @@ export function SearchSheet() {
               取消
             </button>
           </div>
+
+          {/* Entity Type Filter Facets (`全部 | 卡片 | 文献 | 批注`) */}
+          {!activeTag && (
+            <div className="flex shrink-0 items-center gap-1.5 border-b border-[var(--hairline)] px-4 py-2">
+              {SCOPE_OPTIONS.map((opt) => {
+                const active = scope === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      haptic(6);
+                      setScope(opt.id);
+                    }}
+                    className="min-h-[34px] rounded-full px-3 text-[12px] font-semibold transition-colors"
+                    style={{
+                      backgroundColor: active ? 'var(--accent-seal)' : 'var(--surface-paper)',
+                      color: active ? 'var(--ink-on-seal)' : 'var(--ink-secondary)',
+                      boxShadow: active ? 'none' : 'inset 0 0 0 1px var(--hairline)'
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {/* Hierarchical `#父标签/子标签` drill-down strip */}
           {flatTagNodes.length > 0 && (
@@ -169,31 +249,51 @@ export function SearchSheet() {
 
           <div className="cure-no-scrollbar flex-1 space-y-2 overflow-y-auto px-4 py-3">
             {(query.trim() || activeTag) && displayedHits.length === 0 && (
-              <div className="py-12 text-center text-[13.5px] text-ink-muted">未找到相关卡片</div>
+              <div className="py-12 text-center text-[13.5px] text-ink-muted">未找到相关结果</div>
             )}
-            {displayedHits.map((h) => {
-              const cardTags = tagsByLeafId.get(h.leafId) ?? [];
+            {displayedHits.map((h, idx) => {
+              const kind = h.kind ?? 'leaf';
+              const cardTags = kind === 'leaf' ? tagsByLeafId.get(h.leafId) ?? [] : [];
+              const KindIcon =
+                kind === 'source' ? BookOpen : kind === 'annotation' ? Highlighter : FileText;
               return (
                 <button
-                  key={h.leafId}
+                  key={h.id ?? `${kind}-${h.leafId}-${idx}`}
                   type="button"
-                  onClick={() => {
-                    const p = placements.find((x) => x.leafId === h.leafId);
-                    if (p) {
-                      jumpToPlacement(p.id);
-                    } else {
-                      setOpen(false);
-                      setEditingLeafId(h.leafId);
-                    }
-                  }}
+                  onClick={() => handleSelectHit(h)}
                   className="cure-paper-card block w-full rounded-[14px] px-4 py-3 text-left"
                 >
-                  <div className="truncate text-[14.5px] font-semibold text-ink">
-                    {h.title || '未命名卡片'}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <KindIcon
+                        size={13.5}
+                        className="shrink-0"
+                        style={{
+                          color: kind === 'leaf' ? 'var(--ink-muted)' : 'var(--accent-indigo)'
+                        }}
+                      />
+                      <div className="truncate text-[14.5px] font-semibold text-ink">
+                        {renderSafeHighlightedText(h.title || '未命名条目', query)}
+                      </div>
+                    </div>
+                    {h.citekey && (
+                      <span className="shrink-0 rounded-full bg-[var(--accent-indigo-soft)] px-2 py-0.5 text-[12px] font-medium text-[var(--accent-indigo)]">
+                        @{h.citekey}
+                      </span>
+                    )}
+                    {kind === 'annotation' && h.page && (
+                      <span className="cure-tabular shrink-0 rounded-full bg-sunken px-2 py-0.5 text-[12px] font-medium text-ink-secondary">
+                        第 {h.page} 页
+                      </span>
+                    )}
                   </div>
+
                   {h.snippet && (
-                    <div className="mt-1 line-clamp-2 text-[12.5px] text-ink-muted">{h.snippet}</div>
+                    <div className="mt-1 line-clamp-2 text-[12.5px] text-ink-muted">
+                      {renderSafeHighlightedText(h.snippet, query)}
+                    </div>
                   )}
+
                   {cardTags.length > 0 && (
                     <div className="mt-2 flex flex-wrap gap-1">
                       {cardTags.slice(0, 4).map((t) => (

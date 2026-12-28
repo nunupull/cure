@@ -13,6 +13,7 @@ import { generateSaltBase64 } from '@cure/sync-protocol';
 import { formatFileSize } from '@cure/core';
 import { useMobileStore } from '../../store/mobileStore';
 import type { ParsedMobilePairing } from '../../sync/pairingCodec';
+import { OfflineCacheManager } from './OfflineCacheManager';
 
 export function CloudServerSyncTab({
   prefill
@@ -239,6 +240,8 @@ export function CloudServerSyncTab({
             {cachingBlobs ? '缓存中…' : '离线缓存附件'}
           </button>
         </div>
+
+        <OfflineCacheManager activeTargetKey={cloudSession.syncTargetKey} />
 
         <button
           type="button"

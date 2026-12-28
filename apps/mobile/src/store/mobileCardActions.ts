@@ -9,7 +9,6 @@ import type { MobileCloudSyncClient } from '../sync/cloudSyncEngine';
 import {
   buildBinaryAssetCardMutation,
   buildCaptureCardMutation,
-  buildCreateDeskMutation,
   buildDailyJournalLeafMutation,
   buildUpdateLeafMutation,
   todayIsoDate
@@ -17,12 +16,12 @@ import {
 import { offlineVaultCache, type QueuedLanRequest } from '../sync/offlineVaultCache';
 import { safeRandomUUID, safeSha256Hex } from '../utils/ids';
 import { resolveLanEndpointUrl } from '../utils/mobileHttp';
+import { createMobileDeskAndSearchActions } from './mobileDeskAndSearchActions';
 import {
   enqueueS3OutboxOps,
   enqueueWebDavOutboxOps,
   getOrCreateDeviceId,
   type MobileCachedSyncMeta,
-  type MobileSearchHit,
   type MobileState
 } from './mobileTransport';
 
@@ -47,6 +46,10 @@ export function createMobileCardActions(
   MobileState,
   | 'ensureDailyJournal'
   | 'createDesk'
+  | 'createSubDeskPortal'
+  | 'renameDesk'
+  | 'deleteDesk'
+  | 'movePlacementToDesk'
   | 'captureCard'
   | 'uploadBinaryCard'
   | 'uploadFileCard'
@@ -90,7 +93,20 @@ export function createMobileCardActions(
     return false;
   };
 
+  const deskAndSearch = createMobileDeskAndSearchActions({
+    get,
+    set,
+    cloudClient,
+    getCachedMeta,
+    apiFetch,
+    persistCurrentVault,
+    enqueueRemoteOps,
+    enqueueLanMutation
+  });
+
   return {
+    ...deskAndSearch,
+
     ensureDailyJournal: async (dateIso = todayIsoDate()) => {
       const existing = get().leaves.find((l) => l.daybookDate === dateIso);
       if (existing) return existing;
@@ -119,38 +135,6 @@ export function createMobileCardActions(
         await enqueueLanMutation({ method: 'POST', path: '/api/mobile/journal', body: { date: dateIso } });
       }
       return leaf;
-    },
-
-    createDesk: async (title) => {
-      const clean = title.trim() || '新白板';
-      if (get().connectionMode === 'lan') {
-        try {
-          const res = await apiFetch('/api/mobile/desks', {
-            method: 'POST',
-            body: JSON.stringify({ title: clean })
-          });
-          if (res.ok) {
-            const data = (await res.json()) as { deskId: string };
-            await get().refreshSnapshot();
-            set({ activeDeskId: data.deskId, deskTrailIds: [data.deskId], walletOpen: false });
-            return data.deskId;
-          }
-        } catch {
-          // offline fallback below
-        }
-      }
-      const { desk, ops } = buildCreateDeskMutation(cloudClient, clean);
-      set((s) => ({
-        desks: [...s.desks, desk],
-        activeDeskId: desk.id,
-        deskTrailIds: [desk.id],
-        walletOpen: false
-      }));
-      await persistCurrentVault();
-      if (!(await enqueueRemoteOps(ops)) && get().token) {
-        await enqueueLanMutation({ method: 'POST', path: '/api/mobile/desks', body: { title: clean } });
-      }
-      return desk.id;
     },
 
     captureCard: async ({ contentMd, folioId, flowRole, attachToPlacementId, sourceId, sourcePage }) => {
@@ -245,7 +229,7 @@ export function createMobileCardActions(
       return true;
     },
 
-    uploadBinaryCard: async ({ bytes, filename, mime, caption }) => {
+    uploadBinaryCard: async ({ bytes, filename, mime, caption, durationSec }) => {
       const deskId = get().activeDeskId ?? get().desks[0]?.id ?? null;
       if (!deskId || bytes.byteLength === 0) return false;
       const safeName = filename.trim() || '附件';
@@ -300,7 +284,8 @@ export function createMobileCardActions(
         filename: safeName,
         mime: safeMime,
         size: bytes.byteLength,
-        caption
+        caption,
+        durationSec
       });
       getCachedMeta().yjsByLeaf[built.leaf.id] = [built.yjsB64];
 
@@ -354,14 +339,15 @@ export function createMobileCardActions(
       });
     },
 
-    updateLeaf: async (leafId, contentMd) => {
+    updateLeaf: async (leafId, contentMd, options) => {
       const existing = get().leaves.find((l) => l.id === leafId);
       if (!existing) return;
 
+      const shouldRecordRev = options?.recordRevision !== false;
       const prevNorm = existing.contentMd.replace(/\r\n?/g, '\n');
       const nextNorm = contentMd.replace(/\r\n?/g, '\n');
       const deviceId = getOrCreateDeviceId();
-      if (prevNorm !== nextNorm && prevNorm.trim().length > 0) {
+      if (shouldRecordRev && prevNorm !== nextNorm && prevNorm.trim().length > 0) {
         await offlineVaultCache.recordRevision({
           leafId,
           title: existing.title,
@@ -383,7 +369,7 @@ export function createMobileCardActions(
         leaves: s.leaves.map((l) => (l.id === leafId ? built.leaf : l))
       }));
       await persistCurrentVault();
-      if (nextNorm.trim().length > 0) {
+      if (shouldRecordRev && nextNorm.trim().length > 0) {
         await offlineVaultCache.recordRevision({
           leafId,
           title: built.leaf.title,
@@ -580,6 +566,7 @@ export function createMobileCardActions(
     },
 
     deletePlacement: async (placementId) => {
+      const removed = get().placements.find((p) => p.id === placementId);
       set((s) => ({
         placements: s.placements.filter((p) => p.id !== placementId)
       }));
@@ -603,29 +590,36 @@ export function createMobileCardActions(
           cloudClient.makeFieldOps('placement', placementId, { deletedAtHlc: delHlc })
         );
       }
-    },
 
-    searchVault: async (query) => {
-      const q = query.trim();
-      if (!q) return [];
-      if (get().connectionMode === 'lan') {
-        try {
-          const res = await apiFetch(`/api/mobile/search?q=${encodeURIComponent(q)}`);
-          if (res.ok) {
-            const data = (await res.json()) as { hits?: MobileSearchHit[] };
-            return data.hits ?? [];
+      if (removed) {
+        const snapshot: Placement = { ...removed, deletedAtHlc: null };
+        get().showBanner({
+          message: '卡片已移出白板',
+          undoLabel: '撤销',
+          onUndo: async () => {
+            set((s) => ({
+              placements: s.placements.some((p) => p.id === snapshot.id)
+                ? s.placements
+                : [...s.placements, snapshot]
+            }));
+            await persistCurrentVault();
+            await enqueueRemoteOps(
+              cloudClient.makeFieldOps('placement', snapshot.id, {
+                deskId: snapshot.deskId,
+                leafId: snapshot.leafId,
+                folioId: snapshot.folioId,
+                x: snapshot.x,
+                y: snapshot.y,
+                width: snapshot.width,
+                height: snapshot.height,
+                flowRole: snapshot.flowRole,
+                orderKey: snapshot.orderKey,
+                deletedAtHlc: null
+              })
+            );
           }
-        } catch {
-          // fallback to instant local cached search
-        }
+        });
       }
-      const lower = q.toLowerCase();
-      return get()
-        .leaves.filter(
-          (l) => l.title.toLowerCase().includes(lower) || l.plainText.toLowerCase().includes(lower)
-        )
-        .slice(0, 24)
-        .map((l) => ({ leafId: l.id, title: l.title, snippet: l.plainText.slice(0, 100) }));
     },
 
     resolveBlobUrl: (blobId) => {

@@ -51,6 +51,7 @@ export function MobileLazyOverlays({
   const journalOpen = useMobileStore((s) => s.journalOpen);
   const syncSettingsOpen = useMobileStore((s) => s.syncSettingsOpen);
   const readingLeafId = useMobileStore((s) => s.readingLeafId);
+  const readingSourceTarget = useMobileStore((s) => s.readingSourceTarget);
   const lightboxImage = useMobileStore((s) => s.lightboxImage);
   const captureOpen = useMobileStore((s) => s.captureOpen);
   const editingLeafId = useMobileStore((s) => s.editingLeafId);
@@ -97,7 +98,7 @@ export function MobileLazyOverlays({
     if (walletOpen) next.wallet = true;
     if (journalOpen) next.journal = true;
     if (syncSettingsOpen) next.sync = true;
-    if (readingLeafId) next.reader = true;
+    if (readingLeafId || readingSourceTarget) next.reader = true;
     if (lightboxImage) next.lightbox = true;
     if (captureOpen) next.capture = true;
     if (editingLeafId) next.editor = true;
@@ -113,6 +114,7 @@ export function MobileLazyOverlays({
     journalOpen,
     syncSettingsOpen,
     readingLeafId,
+    readingSourceTarget,
     lightboxImage,
     captureOpen,
     editingLeafId,
@@ -136,7 +138,9 @@ export function MobileLazyOverlays({
       {(walletOpen || mounted.wallet) && <LazyWalletDeck />}
       {(journalOpen || mounted.journal) && <LazyJournalSheet />}
       {(syncSettingsOpen || mounted.sync) && <LazyMobileSyncSheet />}
-      {(readingLeafId !== null || mounted.reader) && <LazyDocumentReaderSheet />}
+      {(readingLeafId !== null || readingSourceTarget !== null || mounted.reader) && (
+        <LazyDocumentReaderSheet />
+      )}
       {(lightboxImage !== null || mounted.lightbox) && <LazyImageLightbox />}
       {(captureOpen || mounted.capture) && <LazyTearCaptureSheet />}
       {(editingLeafId !== null || mounted.editor) && <LazyCardEditorSheet />}

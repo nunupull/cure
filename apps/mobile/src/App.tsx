@@ -2,14 +2,7 @@ import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { usePinch } from '@use-gesture/react';
 import {
-  CalendarDays,
-  ChevronDown,
-  Layers,
-  Maximize2,
-  Plus,
-  Search,
-  Sparkles,
-  Wifi
+  CalendarDays, ChevronDown, Layers, Maximize2, Plus, Search, Sparkles, Wifi
 } from 'lucide-react';
 import { buildBacklinksIndex, projectDeskToManuscript } from '@cure/core';
 import { useMobileStore } from './store/mobileStore';
@@ -23,12 +16,8 @@ import { useNativeIntentBridge } from './utils/nativeIntents';
 import { toggleNthTaskCheckbox } from './utils/taskCheckbox';
 import { useAndroidBackButton } from './utils/useAndroidBackButton';
 
-const LazySpatialOverview = lazy(() =>
-  import('./components/SpatialOverview').then((m) => ({ default: m.SpatialOverview }))
-);
-const LazyLanPairingScreen = lazy(() =>
-  import('./components/sync/LanPairingScreen').then((m) => ({ default: m.LanPairingScreen }))
-);
+const LazySpatialOverview = lazy(() => import('./components/SpatialOverview').then((m) => ({ default: m.SpatialOverview })));
+const LazyLanPairingScreen = lazy(() => import('./components/sync/LanPairingScreen').then((m) => ({ default: m.LanPairingScreen })));
 
 export function App() {
   useAndroidBackButton();
@@ -450,6 +439,20 @@ export function App() {
             <div className="cure-elevated pointer-events-auto inline-flex max-w-full items-center gap-2.5 rounded-full px-4 py-2 text-[12.5px] font-medium text-ink">
               <Wifi size={12.5} className="shrink-0 text-[var(--sem-success)]" />
               <span className="truncate">{banner.message}</span>
+              {banner.onUndo && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    haptic(8);
+                    const undoFn = banner.onUndo;
+                    clearBanner();
+                    void undoFn?.();
+                  }}
+                  className="shrink-0 rounded-full bg-[var(--accent-seal-soft)] px-2.5 py-0.5 text-[12px] font-semibold text-[var(--accent-seal)] active:scale-95"
+                >
+                  {banner.undoLabel || '撤销'}
+                </button>
+              )}
               {banner.canRefile && banner.placementId && deskFolios.length > 1 && (
                 <button
                   type="button"

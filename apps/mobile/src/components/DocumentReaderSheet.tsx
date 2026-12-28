@@ -12,11 +12,17 @@ import {
   MessageSquarePlus,
   X
 } from 'lucide-react';
-import { parseLeafAssetData, type Annotation } from '@cure/core';
+import {
+  buildBibSummaryMarkdown,
+  extractSourceBibMeta,
+  parseLeafAssetData,
+  type Annotation
+} from '@cure/core';
 import { useMobileStore } from '../store/mobileStore';
 import { mobileFetch, resolveLanEndpointUrl } from '../utils/mobileHttp';
 import { extractSmartPdfQuoteFromPage } from '../utils/mobilePdfSelection';
 import { haptic } from '../utils/haptic';
+import { renderMobileMarkdownHtml } from './MarkdownBody';
 import { MobilePdfAnnotationsDrawer } from './MobilePdfAnnotationsDrawer';
 
 const LazyMobilePdfViewer = lazy(() => import('./MobilePdfViewer'));
@@ -38,7 +44,8 @@ interface PreviewData {
 
 export function DocumentReaderSheet() {
   const readingLeafId = useMobileStore((s) => s.readingLeafId);
-  const setReadingLeafId = useMobileStore((s) => s.setReadingLeafId);
+  const readingSourceTarget = useMobileStore((s) => s.readingSourceTarget);
+  const closeDocumentReader = useMobileStore((s) => s.closeDocumentReader);
   const leaves = useMobileStore((s) => s.leaves);
   const placements = useMobileStore((s) => s.placements);
   const sources = useMobileStore((s) => s.sources);
@@ -50,10 +57,15 @@ export function DocumentReaderSheet() {
   const ensureBlobCachedOffline = useMobileStore((s) => s.ensureBlobCachedOffline);
   const captureCard = useMobileStore((s) => s.captureCard);
 
-  const leaf = readingLeafId ? leaves.find((l) => l.id === readingLeafId) ?? null : null;
+  const directSource = readingSourceTarget ? sources.find((s) => s.id === readingSourceTarget.sourceId) ?? null : null;
+  const leaf = readingLeafId
+    ? leaves.find((l) => l.id === readingLeafId) ?? null
+    : directSource ? leaves.find((l) => l.sourceId === directSource.id && !l.deletedAtHlc) ?? null : null;
+  const isOpen = Boolean(leaf || directSource);
   const placement = leaf ? placements.find((p) => p.leafId === leaf.id) ?? null : null;
   const asset = leaf?.kind === 'asset' ? parseLeafAssetData(leaf.widgetData) : null;
-  const linkedSource = leaf?.sourceId ? sources.find((s) => s.id === leaf.sourceId) ?? null : null;
+  const linkedSource = directSource ?? (leaf?.sourceId ? sources.find((s) => s.id === leaf.sourceId) ?? null : null);
+  const initialReaderPage = readingSourceTarget?.page ?? leaf?.sourcePage ?? 1;
 
   const targetBlobId = asset?.blobId ?? linkedSource?.blobId ?? null;
   const docTitle = linkedSource?.title || leaf?.title || asset?.filename || '文档阅读';
@@ -87,7 +99,7 @@ export function DocumentReaderSheet() {
   );
 
   const loadDocument = useCallback(async () => {
-    if (!leaf) return;
+    if (!leaf && !linkedSource) return;
     setLoading(true);
     setPdfFetchError(null);
     try {
@@ -118,8 +130,32 @@ export function DocumentReaderSheet() {
         }
       }
 
-      // 2. Non-PDF or uncached fallback: LAN preview endpoint (with full lanServerUrl support)
-      if (connectionMode === 'lan') {
+      // 2. Full offline Source body (`contentMd` / `contentHtml` / `<!--cure-bib:...-->` literature summary)
+      if (linkedSource) {
+        const cleanHtml = (linkedSource.contentHtml || '')
+          .replace(/<!--\s*cure-bib:[\s\S]*?-->/g, '')
+          .trim();
+        const fullMd = (linkedSource.contentMd || '').trim();
+        if (fullMd || cleanHtml || (linkedSource.contentHtml || '').includes('cure-bib:')) {
+          const bibSummaryHtml =
+            !fullMd && !cleanHtml
+              ? renderMobileMarkdownHtml(buildBibSummaryMarkdown(extractSourceBibMeta(linkedSource)))
+              : '';
+          setPreview({
+            title: docTitle,
+            formatLabel: asset?.formatLabel || linkedSource.kind.toUpperCase(),
+            sourceId: linkedSource.id,
+            blobId: targetBlobId,
+            url: asset?.url ?? linkedSource.url ?? null,
+            pages: [],
+            html: fullMd ? renderMobileMarkdownHtml(fullMd) : cleanHtml || bibSummaryHtml
+          });
+          return;
+        }
+      }
+
+      // 3. Non-PDF or uncached fallback: LAN preview endpoint
+      if (connectionMode === 'lan' && leaf) {
         const previewUrl = resolveLanEndpointUrl(
           lanServerUrl,
           `/api/mobile/preview?leafId=${encodeURIComponent(leaf.id)}`
@@ -134,45 +170,37 @@ export function DocumentReaderSheet() {
         }
       }
 
-      const fallbackText = linkedSource?.excerpt || leaf.plainText || '';
+      const fallbackText = linkedSource?.excerpt || leaf?.plainText || '';
       setPreview({
         title: docTitle,
         formatLabel: asset?.formatLabel || linkedSource?.kind?.toUpperCase() || '文档',
         sourceId: linkedSource?.id ?? null,
         blobId: targetBlobId,
         url: asset?.url ?? linkedSource?.url ?? null,
-        pages: fallbackText ? [{ page: leaf.sourcePage ?? 1, text: fallbackText }] : []
+        pages: fallbackText ? [{ page: initialReaderPage, text: fallbackText }] : []
       });
     } finally {
       setLoading(false);
     }
-  }, [
-    leaf?.id,
-    isPdfDoc,
-    targetBlobId,
-    docTitle,
-    connectionMode,
-    lanServerUrl,
-    token,
-    ensureBlobCachedOffline
-  ]);
+  }, [leaf?.id, linkedSource?.id, isPdfDoc, targetBlobId, docTitle, initialReaderPage, connectionMode, lanServerUrl, token, ensureBlobCachedOffline]);
 
   useEffect(() => {
-    if (!leaf) {
-      setPdfBytes(null);
-      setPdfFetchError(null);
-      setPreview(null);
-      setSelectedQuote(null);
-      setAnnotationsOpen(false);
-      setJumpRequest(null);
+    if (!isOpen) {
+      setPdfBytes(null); setPdfFetchError(null); setPreview(null);
+      setSelectedQuote(null); setAnnotationsOpen(false); setJumpRequest(null);
       return;
     }
     void loadDocument();
-  }, [leaf?.id, loadDocument]);
+  }, [isOpen, leaf?.id, linkedSource?.id, loadDocument]);
+
+  useEffect(() => {
+    if (!readingSourceTarget?.page || !pdfBytes) return;
+    setJumpRequest({ page: Math.max(1, readingSourceTarget.page), nonce: Date.now() });
+  }, [readingSourceTarget?.sourceId, readingSourceTarget?.page, pdfBytes]);
 
   // Detect highlighted sentence inside the mobile reader for 1-tap whiteboard excerpt / marginalia
   useEffect(() => {
-    if (!leaf) return;
+    if (!isOpen) return;
     const onSel = () => {
       const sel = window.getSelection();
       const text = sel?.toString().replace(/\s+/g, ' ').trim() ?? '';
@@ -192,12 +220,12 @@ export function DocumentReaderSheet() {
     };
     document.addEventListener('selectionchange', onSel);
     return () => document.removeEventListener('selectionchange', onSel);
-  }, [leaf?.id]);
+  }, [isOpen]);
 
   const submitExcerpt = async (role: 'body' | 'aside', pageOverride?: number) => {
     if (extracting) return;
     const activeTitle = preview?.title || docTitle;
-    const page = pageOverride ?? selectedQuote?.page ?? leaf?.sourcePage ?? 1;
+    const page = pageOverride ?? selectedQuote?.page ?? initialReaderPage;
     const quoteText = selectedQuote?.text?.trim();
     const contentMd = quoteText
       ? `> ${quoteText}\n\n— 摘自《${activeTitle}》 第 ${page} 页`
@@ -250,7 +278,7 @@ export function DocumentReaderSheet() {
 
   return (
     <AnimatePresence>
-      {leaf && (
+      {isOpen && (
         <motion.div
           initial={{ y: '100%' }}
           animate={{ y: 0 }}
@@ -309,7 +337,7 @@ export function DocumentReaderSheet() {
               <button
                 type="button"
                 aria-label="关闭阅读器"
-                onClick={() => setReadingLeafId(null)}
+                onClick={closeDocumentReader}
                 className="flex h-11 w-11 items-center justify-center rounded-full bg-sunken text-ink-muted active:bg-paper"
               >
                 <X size={17} />
@@ -330,7 +358,7 @@ export function DocumentReaderSheet() {
                 <LazyMobilePdfViewer
                   pdfBytes={pdfBytes}
                   title={preview?.title || docTitle}
-                  initialPage={leaf.sourcePage ?? 1}
+                  initialPage={initialReaderPage}
                   offlineCached
                   annotations={docAnnotations}
                   jumpRequest={jumpRequest}
